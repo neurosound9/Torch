@@ -1,0 +1,2 @@
+The encoder of LAME 3.100 (LGPL, see COPYING), from https://lame.sourceforge.io. Left out: the program, the decoder,
+the assembler parts and the build files. Added: config.h. Nothing else is changed.

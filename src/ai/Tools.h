@@ -1,0 +1,97 @@
+#pragma once
+#include "../core/Document.h"
+#include "../core/Loop.h"
+#include <functional>
+#include <optional>
+
+/** What a neural network can do in the program: a short list of tools with plain arguments.
+
+    A small model on somebody's own computer has to get along with them. So tracks and plugins are given by
+    name or number, places by bar, and whatever comes as a text instead of a number is understood as well.
+    Every answer says in words what happened, or why nothing did.
+*/
+namespace nd::ai
+{
+/** The program, as far as the tools need more than the document. */
+struct Desk
+{
+    virtual ~Desk() = default;
+
+    /** A new request begins. */
+    virtual void begin() {}
+    virtual const Document& doc() const = 0;
+    /** Everything during one request is one step for undo. */
+    virtual void perform (Changes) = 0;
+    virtual void undo() = 0;
+
+    struct Now
+    {
+        double beat = 0;
+        bool playing = false, recording = false, click = false;
+        Loop loop;
+        String track;                       ///< the selected one
+        std::set<String> clips;             ///< the selected ones
+        std::set<String> solo, armed;
+    };
+    virtual Now now() const = 0;
+
+    virtual void play() = 0;
+    virtual void stop() = 0;
+    virtual void record() = 0;              ///< begins or ends it
+    virtual void locate (double beat) = 0;
+    virtual void setLoop (const Loop&) = 0;
+    virtual void setClick (bool) = 0;
+    virtual void setSolo (const String& track, bool) = 0;
+    virtual void setArmed (const String& track, bool) = 0;
+    /** Not while somebody records. */
+    virtual bool canChangeTempo() = 0;
+
+    /** Everything that can be put into a slot: the "effect" of an insert and its name. */
+    struct Plugin { String effect, name; };
+    virtual std::vector<Plugin> plugins() const = 0;
+    struct Knob { String key, name, text; };
+    virtual std::vector<Knob> knobs (const String& insert) const = 0;
+    /** The place of the knob, 0..1, that shows this text. */
+    virtual std::optional<double> placeOf (const String& insert, const String& key, const String& text) const = 0;
+    virtual String textOf (const String& insert, const String& key, double place) const = 0;
+
+    /** What the menus offer. */
+    virtual juce::StringArray menu() const = 0;
+    virtual bool choose (const String& menuItem) = 0;
+    /** What cannot be taken back. The person is asked first, by the program. */
+    virtual bool asksFirst (const String&) const            { return false; }
+    /** The same with the menu they are in and their keys. */
+    virtual juce::StringArray menuPlaces() const            { return menu(); }
+
+    /** Tracks, clips, or a stretch of tracks in beats. Whatever is empty is left as it is. */
+    virtual void select (const std::vector<String>& /*tracks*/, const std::set<String>& /*clips*/, juce::Range<double> /*beats*/) {}
+    virtual bool openPlugin (const String& /*insert*/)      { return false; }
+    virtual void freeze (const std::vector<String>&, bool)  {}
+    virtual void hide (const std::vector<String>&, bool)    {}
+    virtual bool splitToMono (const std::vector<String>&)   { return false; }
+    /** The notes of clips, onto a grid of this many beats. */
+    virtual void quantise (const std::set<String>& /*clips*/, double /*grid*/) {}
+    struct Render { juce::Range<double> beats; String format; bool plugins = true; };
+    /** Into the folder for renders. Says what went wrong, or nothing. */
+    virtual String render (const Render&)                   { return "it can't be rendered here"; }
+    virtual void chat (const String&)                       {}
+};
+
+/** As the "tools" of a chat request. */
+var tools (const Desk&);
+bool isTool (const String& name);
+/** Does it. The answer is for the model; it begins with "ERROR" if nothing was done. */
+String run (Desk&, const String& tool, const var& arguments);
+
+/** Where a knob shows this, from 0 to 1: "-18", "1.2 kHz" or "Saw". Nothing if it never does, or not nearly. */
+std::optional<double> placeFor (const String& wanted, const std::function<String (double)>& textAt);
+
+/** What the model is told before anything else. */
+String instructions (const Desk&);
+/** Whether an answer asks for something, instead of saying that it is done. */
+bool isQuestion (const String& answer);
+/** Whether it asks which kind of music this is to be. TORCH's assistant has no need to know. */
+bool asksForGenre (const String& answer);
+/** The song as it is now, short enough for a small model. */
+String describe (const Desk&);
+} // namespace nd::ai

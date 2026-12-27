@@ -1,0 +1,315 @@
+#include "AiPanel.h"
+#include "Touch.h"
+
+using namespace juce;
+using namespace nd;
+using Said = ai::Assistant::Line;
+
+/** What was said and done, below each other. */
+class AiPanel::Lines : public Component
+{
+public:
+    explicit Lines (Session& s) : session (s) {}
+
+    void rebuild (int width)
+    {
+        items.clear();
+        int y = 10;
+        for (auto& l : session.assistant().lines())
+        {
+            Item i;
+            i.line = l;
+            const bool small = l.kind == Said::Kind::done || l.kind == Said::Kind::failed;
+            const auto colour = l.kind == Said::Kind::person ? look::text : l.kind == Said::Kind::answer ? look::text : l.kind == Said::Kind::problem ? look::yellow : look::dim;
+            AttributedString s;
+            s.append (l.text, look::font (small ? 11.5f : 13.0f, false), colour);
+            s.setLineSpacing (2);
+            s.setWordWrap (AttributedString::byWord);
+            const auto left = l.kind == Said::Kind::person ? 26 : small ? 30 : 14;
+            i.layout.createLayout (s, (float) (width - left - 18));
+            if (l.kind == Said::Kind::person)
+                y += 8;
+            i.area = { left, y, width - left - 18, (int) std::ceil (i.layout.getHeight()) + 2 };
+            y = i.area.getBottom() + (small ? 4 : 8);
+            if (l.help != Said::Help::none)
+            {
+                i.button = { 14, y, jmin (width - 28, 220), 24 };
+                y += 34;
+            }
+            if (l.kind == Said::Kind::person)
+                y += 4;
+            items.push_back (std::move (i));
+        }
+        setSize (width, items.empty() ? 220 : y + 8);
+        repaint();
+    }
+
+    void paint (Graphics& g) override
+    {
+        if (items.empty())
+        {
+            g.setColour (look::dim);
+            g.setFont (look::font (12, false));
+            g.drawFittedText (String (CharPointer_UTF8 ("Say or write what should happen, in your own words:\n\n\xe2\x80\x9cTurn the vocals down by 3 dB\xe2\x80\x9d\n\xe2\x80\x9cMake a reverb bus and send all guitars to it\xe2\x80\x9d\n\xe2\x80\x9cLoop bars 9 to 17 and play\xe2\x80\x9d\n\xe2\x80\x9cWhere is the wave zoom?\xe2\x80\x9d\n\nIt asks first if something can't be undone.")),
+                              getLocalBounds().reduced (24, 20).withHeight (190), Justification::topLeft, 12);
+            return;
+        }
+        for (auto& i : items)
+        {
+            const auto a = i.area.toFloat();
+            if (i.line.kind == Said::Kind::person)
+                look::drawPanel (g, a.expanded (10, 6), look::raised, 6);
+            else if (i.line.kind == Said::Kind::done || i.line.kind == Said::Kind::failed)
+            {
+                g.setColour (i.line.kind == Said::Kind::done ? look::green : look::red);
+                g.fillEllipse (17, a.getY() + 5, 5, 5);
+            }
+            i.layout.draw (g, a);
+            if (! i.button.isEmpty())
+            {
+                look::drawPanel (g, i.button.toFloat(), look::control, 5);
+                g.setColour (look::orange);
+                g.setFont (look::font (11));
+                g.drawText (i.line.help == Said::Help::startServer ? "START LM STUDIO" : i.line.help == Said::Help::moreRoom ? "GIVE THE MODEL MORE ROOM" : "DOWNLOAD, " + String (ai::Speech::megabytes) + " MB",
+                            i.button, Justification::centred);
+            }
+        }
+    }
+
+    void mouseMove (const MouseEvent& e) override       { setMouseCursor (buttonAt (e.getPosition()) != nullptr ? MouseCursor::PointingHandCursor : MouseCursor::NormalCursor); }
+
+    void mouseUp (const MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            for (auto& i : items)
+                if (e.y >= i.area.getY() && e.y < i.area.getBottom())
+                {
+                    PopupMenu m;
+                    m.addItem ("Copy text", [text = i.line.text] { SystemClipboard::copyTextToClipboard (text); });
+                    m.showMenuAsync (touch::menuHere());
+                }
+            return;
+        }
+        if (auto* i = buttonAt (e.getPosition()))
+        {
+            const auto help = i->line.help;
+            session.assistant().help (help);
+            if (help == Said::Help::speechModel)
+                session.speech().download();
+        }
+    }
+
+private:
+    struct Item
+    {
+        Said line;
+        TextLayout layout;
+        Rectangle<int> area, button;
+    };
+    Session& session;
+    std::vector<Item> items;
+
+    const Item* buttonAt (Point<int> p) const
+    {
+        for (auto& i : items)
+            if (i.button.contains (p))
+                return &i;
+        return nullptr;
+    }
+};
+
+//==============================================================================
+AiPanel::AiPanel (Session& s, std::function<void()> showDevices) : session (s), lines (std::make_unique<Lines> (s))
+{
+    viewport.setViewedComponent (lines.get(), false);
+    viewport.setScrollBarsShown (true, false);
+    viewport.setScrollBarThickness (8);
+    for (auto* c : std::initializer_list<Component*> { &model, &devices, &forget, &viewport, &input, &talk, &send })
+        addAndMakeVisible (c);
+
+    model.onClick = [this] { showMenu(); };
+    devices.onClick = std::move (showDevices);
+    forget.onClick = [this] { session.stopTalking(); session.assistant().forget(); };
+    talk.onClick = [this] { session.talkToAssistant(); };
+
+    input.setMultiLine (true);
+    input.setReturnKeyStartsNewLine (true);
+    input.setFont (look::font (13, false));
+    input.setTextToShowWhenEmpty ("What should I do?", look::faint);
+    input.setColour (TextEditor::backgroundColourId, look::control);
+    input.setColour (TextEditor::outlineColourId, look::outline);
+    input.setColour (TextEditor::focusedOutlineColourId, look::orange);
+    input.setIndents (8, 7);
+    input.setInputRestrictions (2000);
+    input.onEscapeKey = [this]
+    {
+        if (session.isTalking())                    session.stopTalking();
+        else if (session.assistant().isBusy())      session.assistant().cancel();
+        else if (auto* p = getParentComponent())    p->grabKeyboardFocus();
+    };
+    input.onSend = [this]
+    {
+        if (session.assistant().isBusy() || input.getText().trim().isEmpty())
+            return;
+        session.stopTalking();
+        session.assistant().ask (input.getText());
+        input.clear();
+    };
+    send.onClick = [this]
+    {
+        if (session.assistant().isBusy())   session.assistant().cancel();
+        else                                input.onSend();
+        input.grabKeyboardFocus();
+    };
+
+    session.addChangeListener (this);
+    session.assistant().addChangeListener (this);
+    session.speech().addChangeListener (this);
+    startTimerHz (15);
+    refresh();
+}
+
+AiPanel::~AiPanel()
+{
+    session.stopTalking();
+    session.speech().removeChangeListener (this);
+    session.assistant().removeChangeListener (this);
+    session.removeChangeListener (this);
+}
+
+void AiPanel::resized()
+{
+    auto r = getLocalBounds();
+    auto row = r.removeFromTop (34).reduced (13, 4);
+    model.setBounds (row.removeFromLeft (70));
+    row.removeFromLeft (6);
+    devices.setBounds (row.removeFromLeft (76));
+    forget.setBounds (row.removeFromRight (60));
+    auto bottom = r.removeFromBottom (72).reduced (9, 8);
+    auto right = bottom.removeFromRight (52);
+    send.setBounds (right.removeFromBottom (26));
+    right.removeFromBottom (4);
+    talk.setBounds (right.removeFromBottom (26));
+    bottom.removeFromRight (6);
+    input.setBounds (bottom);
+    r.removeFromBottom (22);        // what is going on
+    r.removeFromTop (4);
+    viewport.setBounds (r);
+    refresh();
+}
+
+void AiPanel::paint (Graphics& g)
+{
+    g.setColour (look::outline);
+    g.drawHorizontalLine (viewport.getY() - 1, 0, (float) getWidth());
+
+    const auto& speech = session.speech();
+    auto r = Rectangle<int> (14, viewport.getBottom(), getWidth() - 28, 20);
+    String text;
+    auto colour = look::orange;
+    if (session.isTalking())
+    {
+        text = "I AM LISTENING";
+        colour = look::red;
+        const auto level = jlimit (0.0f, 1.0f, std::sqrt (session.loudnessOfTalk()) * 1.6f);
+        const auto bar = r.removeFromRight (120).withSizeKeepingCentre (120, 4).toFloat();
+        g.setColour (look::control);
+        g.fillRoundedRectangle (bar, 2);
+        g.setColour (look::red);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * level), 2);
+    }
+    else if (speech.isRecognising())            text = "UNDERSTANDING";
+    else if (session.assistant().isBusy())      text = session.assistant().status();
+    else if (speech.isDownloading())            text = "DOWNLOADING THE SPEECH MODEL  " + String (roundToInt (speech.progress() * 100)) + "%";
+    if (text.isEmpty())
+        return;
+    g.setColour (colour);
+    g.setFont (look::font (10));
+    g.drawText (text + String::repeatedString (".", dots / 5), r, Justification::centredLeft);
+}
+
+void AiPanel::timerCallback()
+{
+    dots = (dots + 1) % 20;
+    if (isShowing())
+        repaint (0, viewport.getBottom(), getWidth(), 22);
+}
+
+void AiPanel::refresh()
+{
+    const auto& a = session.assistant();
+    send.setButtonText (a.isBusy() ? "STOP" : "SEND");
+    talk.setToggleState (session.isTalking(), dontSendNotification);
+    talk.setEnabled (! a.isBusy() && ! session.speech().isRecognising());
+    if (const auto e = session.speech().error(); e.isNotEmpty())
+        talk.setTooltip (e);
+    if (viewport.getWidth() > 0)
+    {
+        lines->rebuild (viewport.getWidth() - viewport.getScrollBarThickness());
+        // stays where it is while somebody reads further up
+        const auto count = a.lines().size();
+        if (count != shown || viewport.getViewPositionY() + viewport.getViewHeight() >= lines->getHeight() - 90)
+            viewport.setViewPosition (0, jmax (0, lines->getHeight() - viewport.getViewHeight()));
+        shown = count;
+    }
+    repaint();
+}
+
+//==============================================================================
+void AiPanel::showMenu()
+{
+    if (session.assistant().isBusy())
+        return;
+    SafePointer<AiPanel> safe (this);
+    models.clear();
+    session.assistant().findModels ([safe] (StringArray names, String current)
+    {
+        if (safe == nullptr)
+            return;
+        safe->models = names;
+        safe->currentModel = current;
+        safe->openMenu();
+    });
+}
+
+void AiPanel::openMenu()
+{
+    PopupMenu m;
+    m.addSectionHeader (models.isEmpty() ? "No model found. Is LM Studio running, with its server on?" : "Model");
+    const auto now = session.assistant().settings();
+    if (! models.isEmpty())
+        m.addItem ("The one that is loaded", true, now.model.isEmpty(), [this, now] { auto s = now; s.model.clear(); session.setAssistant (s); });
+    for (int i = 0; i < jmin (40, models.size()); ++i)
+        m.addItem (models[i] + (now.model.isEmpty() && models[i] == currentModel ? "   (loaded)" : ""), true, models[i] == now.model,
+                   [this, now, name = models[i]] { auto s = now; s.model = name; session.setAssistant (s); });
+    m.addSeparator();
+    m.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this)] { if (safe != nullptr) safe->askForAddress(); });
+    PopupMenu languages;
+    const auto chosen = session.spokenLanguage();
+    for (auto& [code, name] : std::initializer_list<std::pair<const char*, const char*>> { { "ru", "Russian" }, { "en", "English" }, { "de", "German" }, { "uk", "Ukrainian" }, { "any", "Any language (slower)" } })
+        languages.addItem (name, true, chosen == code || (chosen.isEmpty() && String (code) == "any"), [this, c = String (code)] { session.setPreference ("aiLanguage", c); });
+    m.addSubMenu ("I speak", languages);
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (model));
+}
+
+void AiPanel::askForAddress()
+{
+    const auto now = session.assistant().settings();
+    auto* w = new AlertWindow ("Where the neural network runs", "LM Studio on this computer: " + String (ai::Assistant::usualAddress) + "\nAny other server that is compatible with OpenAI works too. The song's names and settings are sent there, but no sound.\nThe key stays on this computer.", MessageBoxIconType::NoIcon);
+    w->addTextEditor ("address", now.address, "Address");
+    w->addTextEditor ("key", now.key, "Key, if it wants one", true);
+    w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
+    w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
+    w->enterModalState (true, ModalCallbackFunction::create ([w, now, safe = SafePointer<AiPanel> (this)] (int result)
+    {
+        if (result != 1 || safe == nullptr)
+            return;
+        auto s = now;
+        s.address = w->getTextEditorContents ("address").trim();
+        s.key = w->getTextEditorContents ("key").trim();
+        if (s.address != now.address)
+            s.model.clear();
+        safe->session.setAssistant (s);
+    }), true);
+}

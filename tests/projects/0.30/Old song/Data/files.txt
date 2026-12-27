@@ -1,0 +1,5 @@
+44d580dc3ab42134e13a0d0841c8f13fe9ccb8350ad85e62678ce6c9ac4d8d94.wav	Audio/Vocal.wav
+40db4e85ec4ee2fa99f72a99d2b7751545ec71cdb0fe074d068573061fa02523.wav	Audio/Pad.wav
+6bc7f279a50d1aa66a2285d6a16aaa1f5c1c417e2f3e780a18f613df5e38f76f.wav	Audio/Finished.wav
+34faf5dc43f46b6072c6d0983cc0b54625811fe20d96db074f5e930022ca30bf.state	Plugins/the settings of a plugin.state
+27361b828f8bd6d4fc7e5ce8e77362a2206616097d1d44033e29cf93e2c8ca32.state	Plugins/the settings it came with.state

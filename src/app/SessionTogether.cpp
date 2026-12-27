@@ -1,0 +1,981 @@
+#include "Session.h"
+#include "../core/Routing.h"
+
+/** What several people do at once: the modes, the shared picture, observers, pointers, clips in somebody's hand,
+    who records where, and hearing each other while playing. */
+
+using namespace juce;
+using namespace nd;
+
+//==============================================================================
+var Session::Place::toVar() const
+{
+    StringArray clips;
+    for (auto& c : keys.clips)
+        clips.add (c);
+    const auto notes = message ("keys", { { "open", keys.open }, { "clips", var (clips) }, { "active", keys.active }, { "zoom", keys.zoom }, { "first", keys.first },
+                                          { "top", keys.top }, { "row", keys.row }, { "lanes", var (keys.lanes) }, { "laneHeight", keys.laneHeight } });
+    return message ("place", { { "keys", notes }, { "zoom", zoom }, { "first", first }, { "waves", waves }, { "track", track }, { "offset", offset },
+                               { "mixer", mixer }, { "strip", strip }, { "stripOffset", stripOffset }, { "returns", returns }, { "scroll", scroll } });
+}
+
+Session::Place Session::Place::fromVar (const var& v)
+{
+    Place p;
+    p.zoom = jlimit (1.0, ViewState::closest, (double) v["zoom"]);
+    p.first = jlimit (0.0, 100000.0, (double) v["first"]);
+    p.waves = jlimit (1.0, 64.0, (double) v["waves"]);
+    p.track = v["track"].toString();
+    p.offset = jlimit (-10000, 10000, (int) v["offset"]);
+    p.mixer = v["mixer"];
+    p.strip = v["strip"].toString();
+    p.stripOffset = jlimit (-10000, 10000, (int) v["stripOffset"]);
+    p.returns = v["returns"];
+    p.scroll = jlimit (0, 2, (int) v["scroll"]);
+    const auto& k = v["keys"];
+    p.keys.open = k["open"];
+    if (auto* clips = k["clips"].getArray())
+        for (int i = 0; i < jmin (200, clips->size()); ++i)
+            p.keys.clips.insert (clips->getReference (i).toString());
+    p.keys.active = k["active"].toString();
+    p.keys.zoom = jlimit (2.0, 2000.0, (double) k["zoom"]);
+    p.keys.first = jlimit (0.0, 100000.0, (double) k["first"]);
+    p.keys.top = jlimit (0.0, 127.0, (double) k["top"]);
+    p.keys.row = jlimit (6.0, 40.0, (double) k["row"]);
+    if (auto* lanes = k["lanes"].getArray())
+        for (int i = 0; i < jmin (6, lanes->size()); ++i)
+            p.keys.lanes.addIfNotAlreadyThere (lanes->getReference (i).toString().substring (0, 16));
+    if (p.keys.lanes.isEmpty())
+        p.keys.lanes.add ("velocity");
+    p.keys.laneHeight = jlimit (30, 240, (int) k["laneHeight"]);
+    return p;
+}
+
+/** The part of the view that is not the place in the song. */
+static var columnsOf (const ViewState& v)
+{
+    auto c = v.toVar();
+    for (auto* key : { "zoom", "first", "waves" })
+        c.getDynamicObject()->removeProperty (key);
+    return c;
+}
+
+void Session::placeChanged()
+{
+    place.zoom = view.pixelsPerBeat;
+    place.first = view.firstBeat;
+    place.waves = view.waveZoom;
+    if (! joined || isObserver())
+        return;
+    if (const auto now = place.toVar(); JSON::toString (now, true) != JSON::toString (shared->sharedPlace(), true))
+        shared->sendPlace (now);
+}
+
+void Session::shareColumns()
+{
+    if (! sharesView() || isObserver())
+        return;
+    if (const auto now = columnsOf (view); JSON::toString (now, true) != JSON::toString (shared->sharedView(), true))
+        shared->sendView (now);
+}
+
+void Session::viewCame()
+{
+    if (! sharesView())
+        return;
+    if (! shared->sharedView().isObject())
+        return shareColumns();              // the first one here says what it looks like
+    const auto before = view;
+    view = ViewState::fromVar (shared->sharedView());
+    view.pixelsPerBeat = before.pixelsPerBeat;
+    view.firstBeat = before.firstBeat;
+    view.waveZoom = before.waveZoom;
+    viewWasChanged = true;
+    sendChangeMessage();
+}
+
+void Session::placeCame()
+{
+    if (! joined)
+        return;
+    if (! shared->sharedPlace().isObject())
+        return placeChanged();
+    place = Place::fromVar (shared->sharedPlace());
+    view.pixelsPerBeat = place.zoom;
+    view.firstBeat = place.first;
+    view.waveZoom = place.waves;
+    ++placesCome;
+    sendChangeMessage();
+}
+
+bool Session::leadsThePage() const
+{
+    if (! joined || shared->getOthers().empty())
+        return true;
+    if (isObserver())
+        return false;
+    // whoever pressed play turns the page for all, unless they are not here any more
+    const auto& by = shared->transport().by;
+    const auto& others = shared->getOthers();
+    const bool there = std::any_of (others.begin(), others.end(), [&] (auto& o) { return o.name == by && ! o.alone && ! o.observer; });
+    if (by == shared->userName() || there)
+        return by == shared->userName();
+    return std::none_of (others.begin(), others.end(), [&] (auto& o) { return ! o.alone && ! o.observer && o.id < shared->myId(); });
+}
+
+void Session::setTogether (bool on)
+{
+    if (! on && isObserver())
+        return showMessage (observerText);
+    joined = on;
+    followTransport (on || aloneShares ("Transport"));
+    if (on)
+    {
+        viewCame();
+        placeCame();
+    }
+    else if (sharesView())
+        viewCame();
+    lastPresenceText = {};
+    sendChangeMessage();
+}
+
+void Session::setAloneShares (const String& what, bool on)
+{
+    setPreference ("alone" + what, on ? "shared" : "");
+    if (joined)
+        return;
+    followTransport (aloneShares ("Transport"));
+    if (sharesView())
+        viewCame();
+    sendChangeMessage();
+}
+
+bool Session::mayNot()
+{
+    if (! isObserver())
+        return false;
+    showMessage (observerText);
+    return true;
+}
+
+void Session::peopleChanged()
+{
+    std::map<int, String> byArrival { { shared->myId(), shared->userName() } };
+    for (auto& o : shared->getOthers())
+        byArrival[o.id] = o.name;
+    StringArray names;
+    for (auto& [id, name] : byArrival)
+        names.add (name);
+    look::setPeople (names);
+
+    if (shared->isHushed() && ! hushed)
+        hushed = { talk->isRunning(), ! joined, armed };
+    if (std::exchange (wasObserver, isObserver()) != isObserver())
+    {
+        if (isObserver())
+        {
+            if (hushed && hushed->voice)
+                setVoice (false);
+            if (recordWanted)
+                audio->stopRecording();
+            endRecording();
+            if (! armed.empty())
+            {
+                armed.clear();
+                applyArmed();
+            }
+            setTogether (true);
+        }
+        showMessage (shared->isHushed() ? "TEN SECONDS WITHOUT VOICE CHAT AND WITHOUT EDITING" : isObserver() ? observerText : "YOU CAN EDIT AGAIN", 6000);
+    }
+    if (hushed && ! shared->isHushed())
+    {
+        const auto was = *std::exchange (hushed, std::nullopt);
+        if (was.voice)
+            setVoice (true);
+        if (! isObserver())
+        {
+            if (was.alone)
+                setTogether (false);
+            for (auto& t : was.armed)
+                if (doc().find (t) != nullptr && armed.count (t) == 0)
+                    toggleArmed (t);
+        }
+    }
+    for (auto i = pointers.begin(); i != pointers.end();)
+        i = shared->personCalled (i->first) != nullptr ? std::next (i) : pointers.erase (i);
+    for (auto i = holding.begin(); i != holding.end();)
+        if (shared->personCalled (i->first) != nullptr)
+            ++i;
+        else
+        {
+            i = holding.erase (i);
+            handsMoved = true;
+        }
+    sendChangeMessage();
+}
+
+//==============================================================================
+void Session::pointAt (const var& where)
+{
+    if (shared->getOthers().empty())
+        return;
+    const auto text = JSON::toString (where, true);
+    if (text == lastPointer)
+        return;
+    lastPointer = text;
+    shared->sendLive ("mouse", where);
+}
+
+void Session::showDrag (const Changes& changes)
+{
+    constexpr size_t tooMany = 4000;
+    if (shared->getOthers().empty() || changes.size() > tooMany || isObserver())
+        return;
+    myDrag = Transaction { "drag", shared->userName(), changes, 0 }.toVar();
+    shared->sendLive ("drag", myDrag);
+    dragSentAt = monotonicMs();
+}
+
+void Session::endDrag()
+{
+    if (! myDrag.isObject())
+        return;
+    myDrag = var();
+    shared->sendLive ("drag", {});
+}
+
+void Session::liveCame (int from, const String& key, const var& data)
+{
+    if (key == "mouse")
+    {
+        pointers[from] = { data, monotonicMs() };
+        return;
+    }
+    if (key == "transfers")
+    {
+        auto& told = theirTransfers[from];
+        told = { {}, monotonicMs() };
+        if (auto* list = data.getArray())
+            for (auto& v : *list)
+                if (told.files.size() < 20)
+                {
+                    FileSync::Transfer t;
+                    t.name = v["n"].toString().substring (0, 16);
+                    t.up = v["up"];
+                    t.state = (FileSync::Transfer::State) jlimit (0, 3, (int) v["s"]);
+                    t.size = jmax ((int64) 0, (int64) v["size"]);
+                    t.at = jlimit ((int64) 0, t.size, (int64) v["at"]);
+                    t.speed = jmax (0.0, (double) v["v"]);
+                    t.from = v["from"];
+                    told.files.push_back (t);
+                }
+        return ChangeBroadcaster::sendChangeMessage();
+    }
+    if (key.startsWith ("click:"))
+    {
+        const juce::Point<float> at ((float) (double) data["x"], (float) (double) data["y"]);
+        const auto insert = data["insert"].toString();
+        if (auto& waiting = pluginClicks[insert]; joined && doc().find (insert) != nullptr && juce::Rectangle<float> (1, 1).contains (at) && waiting.size() < 100)
+            waiting.push_back ({ at, monotonicMs() });
+        if (pluginClicks[insert].empty())
+            pluginClicks.erase (insert);
+        return;
+    }
+    if (key.startsWith ("wave:"))
+        return waveCame (key.substring (5), data);
+    if (key != "drag")
+        return;
+    Transaction t;
+    if (data.isObject() && Transaction::fromVar (data, t))
+    {
+        auto& h = holding[from];
+        h.changes = std::move (t.changes);
+        h.at = monotonicMs();
+    }
+    else
+        holding.erase (from);
+    handsMoved = true;
+    ++pictures;
+    ChangeBroadcaster::sendChangeMessage();
+}
+
+const Document& Session::shownDoc() const
+{
+    if (holding.empty())
+        return doc();
+    if (std::exchange (handsMoved, false))
+    {
+        inHands = doc();
+        for (auto& [id, h] : holding)
+            inHands.apply ({ "drag", {}, h.changes });
+    }
+    return inHands;
+}
+
+int Session::whoHolds (const String& entity) const
+{
+    for (auto& [id, h] : holding)
+        for (auto& c : h.changes)
+            if (c.id == entity)
+                return id;
+    return 0;
+}
+
+std::vector<String> Session::heldBy (int person) const
+{
+    std::vector<String> out;
+    if (const auto h = holding.find (person); h != holding.end())
+        for (auto& c : h->second.changes)
+            out.push_back (c.id);
+    return out;
+}
+
+void Session::followHandsOfOthers()
+{
+    const auto now = monotonicMs();
+    if (myDrag.isObject() && now - dragSentAt > 1000)
+    {
+        dragSentAt = now;
+        shared->sendLive ("drag", myDrag);          // still held
+    }
+    bool gone = false;
+    for (auto i = holding.begin(); i != holding.end();)
+        if (now - i->second.at > 4000)
+        {
+            i = holding.erase (i);
+            gone = true;
+        }
+        else ++i;
+    if (gone)
+    {
+        handsMoved = true;
+        sendChangeMessage();
+    }
+}
+
+//==============================================================================
+void Session::trackLost (const String& track, const String& by)
+{
+    if (armed.erase (track) == 0)
+        return;
+    applyArmed();
+    auto* t = doc().find (track);
+    const auto name = t != nullptr ? t->str ("name").toUpperCase() : String ("THIS TRACK");
+    showMessage (by.isNotEmpty() ? by.toUpperCase() + " ALREADY RECORDS ON " + name : "THE HOST HAS FREED " + name);
+}
+
+void Session::freeTrack (const String& track)
+{
+    auto* o = shared->ownerOf (track);
+    if (o == nullptr)
+        return;
+    if (! shared->amHost())
+        return showMessage (o->name.toUpperCase() + " HAS THIS TRACK. ONLY THE HOST CAN FREE IT");
+    if (o->recording.contains (track))
+        return showMessage (o->name.toUpperCase() + " IS RECORDING ON IT NOW");
+    shared->freeTrack (track);
+}
+
+/** With everybody in FULL COOP there is one record button, as there is one transport: it counts for all armed tracks. */
+void Session::tellRecording (bool on)
+{
+    if (joined)
+        shared->sendNote (0, "record", {}, on ? "on" : "off");
+}
+
+void Session::recordingTold (bool on)
+{
+    if (! joined || isObserver() || on == recordWanted || (on && (! readyToRecord() || slow)))
+        return;
+    if (! on)
+    {
+        if (counting.on)
+            return cancelCounting();
+        if (audio->isQuickPunching())
+        {
+            audio->punch (false);
+            punches.push_back ({ recordedFrom, getBeat() });
+        }
+        else if (audio->isRecording())
+            audio->stopRecording();
+        return endRecording();
+    }
+    recordWanted = true;
+    recordingToldAt = monotonicMs();
+    recordedFrom = getBeat();
+    if (audio->isQuickPunching())
+        audio->punch (true);
+    else if (audio->isPlaying())
+        beginRecording();
+    sendChangeMessage();                // otherwise it begins with the transport
+}
+
+//==============================================================================
+void Session::toggleListening (const String& track)
+{
+    if (listening.erase (track) == 0)
+        if (auto* o = shared->ownerOf (track))
+        {
+            listening[track] = o->name;
+            showMessage ("YOU HEAR WHAT " + o->name.toUpperCase() + " PLAYS HERE, A LITTLE LATE", 4000);
+        }
+    followInputs();
+    sendChangeMessage();
+}
+
+StringArray Session::listenersOf (const String& track) const
+{
+    StringArray names;
+    if (isArmed (track))
+        for (auto& o : shared->getOthers())
+            if (o.listens.count (track) != 0)
+                names.add (o.name);
+    return names;
+}
+
+/** Sends what somebody wants to hear, and fetches what I want to hear. */
+void Session::followInputs()
+{
+    const bool online = shared->getState() == Client::State::online;
+    std::map<String, InputShare::Source> out;
+    std::map<String, InputShare::Whose> in;
+    std::set<String> tracks;
+    if (online)
+    {
+        for (auto& t : armed)
+            if (auto* e = doc().find (t); e != nullptr && e->str ("kind") == "audio" && ! listenersOf (t).isEmpty())
+                if (auto channels = audio->channelsOf (inputOf (t).id); ! channels.empty())
+                    out[t] = { std::move (channels) };
+        for (auto i = listening.begin(); i != listening.end();)
+        {
+            auto* o = shared->ownerOf (i->first);
+            if (doc().find (i->first) == nullptr || (o != nullptr && o->name != i->second))
+            {
+                i = listening.erase (i);
+                continue;
+            }
+            if (o != nullptr)
+            {
+                in[i->first] = { o->id, false };
+                tracks.insert (i->first);
+            }
+            ++i;
+        }
+    }
+    followStreams (out, in, tracks);
+    inputShare->send (shared->myId(), out);
+    inputShare->hear (shared->myId(), in);
+    if (rendering == nullptr)
+        audio->setFilled (tracks, *inputShare);
+}
+
+void Session::shareMidi (const MidiMessage& m)
+{
+    if (m.getRawDataSize() > 3)
+        return;
+    for (auto& t : armed)
+        if (auto* e = doc().find (t); e != nullptr && e->str ("kind") == "midi")
+            for (auto& o : shared->getOthers())
+                if (o.listens.count (t) != 0)
+                    shared->sendNote (o.id, "midi", t, String::toHexString (m.getRawData(), m.getRawDataSize(), 0));
+}
+
+void Session::midiTold (int from, const String& track, const String& hex)
+{
+    const auto l = listening.find (track);
+    auto* o = shared->ownerOf (track);
+    MemoryBlock data;
+    data.loadFromHexString (hex);
+    if (l == listening.end() || o == nullptr || o->id != from || data.getSize() < 1 || data.getSize() > 3)
+        return;
+    const auto* bytes = static_cast<const uint8*> (data.getData());
+    if (bytes[0] < 0x80 || bytes[0] >= 0xf0 || (int) data.getSize() != MidiMessage::getMessageLengthFromFirstByte (bytes[0]))
+        return;
+    audio->playNote (track, MidiMessage (data.getData(), (int) data.getSize()));
+}
+
+//==============================================================================
+void Session::setInternet (bool on)
+{
+    settings.setValue ("internet", on ? "yes" : "");
+    if (! on || server == nullptr)
+    {
+        internet.reset();
+        if (server != nullptr)
+            server->setInternetId ({});
+    }
+    else if (internet == nullptr)
+        internet = std::make_unique<InternetHost> (server->getPort(), settings.getFile().withFileExtension ("linkkey"));
+    sendChangeMessage();
+}
+
+void Session::copyInvite()
+{
+    if (server == nullptr)
+        return;
+    if (! LinkProgram::isHere())
+        showMessage ("INVITE COPIED. IT WORKS IN YOUR NETWORK ONLY: TORCHLINK IS GONE. HAS AN ANTIVIRUS PROGRAM REMOVED IT?", 8000);
+    else if (internet == nullptr)
+        setInternet (true);
+    inviteWanted = monotonicMs();
+    followInternet();
+}
+
+void Session::followInternet()
+{
+    if (internet != nullptr && server != nullptr && internet->getId().isNotEmpty() && std::exchange (internetTold, internet->getId()) != internet->getId())
+        server->setInternetId (internet->getId());
+    if (inviteWanted <= 0)
+        return;
+    const bool known = internet != nullptr && internet->getId().isNotEmpty();
+    if (! known && LinkProgram::isHere() && monotonicMs() - inviteWanted < 6000)
+        return showMessage ("ONE MOMENT...", 1000);
+    inviteWanted = 0;
+    SystemClipboard::copyTextToClipboard (makeInvite());
+    if (known)
+        showMessage ("INVITE COPIED. SEND ALL OF IT TO YOUR COLLEAGUE", 6000);
+    else if (LinkProgram::isHere())
+        showMessage ("INVITE COPIED, BUT IT WORKS IN YOUR NETWORK ONLY: THE WAY OVER THE INTERNET DID NOT START", 8000);
+}
+
+String Session::internetText() const
+{
+    if (internet == nullptr)
+        return {};
+    if (const auto e = internet->getError(); e.isNotEmpty())
+        return "Internet: " + e;
+    if (! internet->isNetUp())
+        return "Internet: the meeting point cannot be reached. Is this computer online?";
+    if (internet->getId().isEmpty())
+        return "Internet: starting";
+    String s ("Internet: ready");
+    if (const int d = internet->getDirect(), r = internet->getRelayed(); d + r > 0)
+        s << ", " << d << " direct" << (r > 0 ? ", " + String (r) + " through a relay (files are slow there)" : String());
+    return s;
+}
+
+String Session::wayText() const
+{
+    if (server != nullptr)
+        return {};
+    const auto t = address.getTunnel();
+    const auto hosts = address.hosts();
+    if (t == nullptr || ! LinkProgram::isId (hosts[*address.good]))
+        return {};
+    return t->getWay() == InternetGuest::Way::direct ? "DIRECT" : t->getWay() == InternetGuest::Way::relay ? "RELAY, FILES ARE SLOW" : "";
+}
+
+//==============================================================================
+Colour Session::Health::colour() const
+{
+    if (weak)                           return look::red;
+    if (! known)                        return look::faint;
+    if (ms > 200 || loss > 5)           return look::red;
+    return ms > 90 || loss > 1.5 || way == "RELAY" ? look::yellow : look::green;
+}
+
+String Session::speedText (double bytes)
+{
+    return bytes >= 1.0e6 ? String (bytes / 1.0e6, 1) + " MB/s" : String (roundToInt (bytes / 1000)) + " KB/s";
+}
+
+String Session::sizeText (int64 bytes)
+{
+    const auto n = (double) bytes;
+    return n >= 1.0e9 ? String (n / 1.0e9, 2) + " GB" : n >= 1.0e7 ? String (roundToInt (n / 1.0e6)) + " MB" : n >= 1.0e5 ? String (n / 1.0e6, 1) + " MB" : String (jmax (1, roundToInt (n / 1000))) + " KB";
+}
+
+String Session::waitText (double seconds)
+{
+    if (seconds < 90)
+        return String (jmax (1, seconds < 10 ? roundToInt (seconds) : 5 * roundToInt (seconds / 5))) + " s";
+    const auto minutes = roundToInt (seconds / 60);
+    return minutes < 60 ? String (minutes) + " min" : String (minutes / 60) + " h " + String (minutes % 60) + " min";
+}
+
+/** "Still sending 3 files: 63% done, 37% left", and how much and how long that is. */
+static void addFiles (StringArray& lines, const String& doing, int files, int64 left, int64 all, double speed)
+{
+    if (files == 0)
+        return;
+    const auto done = all > 0 ? jlimit (0, 99, (int) (100 * (1.0 - (double) left / (double) all))) : 0;
+    lines.add (doing + " " + String (files) + (files == 1 ? " file" : " files") + (all > 0 ? ": " + String (done) + "% done, " + String (100 - done) + "% left" : String()));
+    if (all <= 0)
+        return;
+    lines.add (Session::sizeText (left) + " left" + (speed > 0 ? ", " + Session::speedText (speed) + ", about " + Session::waitText ((double) left / speed) : String()));
+}
+
+StringArray Session::Health::lines() const
+{
+    if (weak)
+        return { "Weak connection: nothing has arrived from them for a moment", "They stay in the project. Changes and files follow by themselves" };
+    if (! known)
+        return { "Nothing is known yet" };
+    StringArray s;
+    s.add (host ? String ("The project runs on this computer") : "Ping " + String (ms) + " ms, to the host and back");
+    if (! host)
+        s.add (way == "DIRECT" ? "Direct connection over the internet" : way == "RELAY" ? "Through a relay: files are slow" : "In the same network");
+    if (sound)
+        s.add ("Lost sound packets: " + (loss < 0.05 ? String ("none") : String (loss, 1) + "%"));
+    if (filesFirst)
+        s.add ("Files sync priority mode: no voice chat until it is off");
+    if (consolidates)
+        s.add ("Renders what was consolidated");
+    if (inSync())
+        s.add ("All files are in sync");
+    addFiles (s, "Still sending", toSend, upLeft, upAll, up);
+    addFiles (s, "Still receiving", toGet, downLeft, downAll, down);
+    return s;
+}
+
+var Session::Health::toVar() const
+{
+    return message ("health", { { "host", host }, { "ms", ms }, { "way", way }, { "loss", roundToInt (loss * 10) }, { "sound", sound }, { "send", toSend }, { "get", toGet }, { "filesFirst", filesFirst }, { "consolidates", consolidates },
+                                { "up", roundToInt (up / 1000) }, { "down", roundToInt (down / 1000) },
+                                { "upLeft", upLeft }, { "upAll", upAll }, { "downLeft", downLeft }, { "downAll", downAll } });
+}
+
+Session::Health Session::Health::fromVar (const var& v)
+{
+    Health h;
+    h.known = v.isObject();
+    if (! h.known)
+        return h;
+    h.host = v["host"];
+    h.ms = jlimit (0, 99999, (int) v["ms"]);
+    h.way = v["way"].toString().substring (0, 10);
+    h.loss = jlimit (0.0, 100.0, (double) v["loss"] / 10);
+    h.sound = v["sound"];
+    h.filesFirst = v["filesFirst"];
+    h.consolidates = v["consolidates"];
+    h.toSend = jmax (0, (int) v["send"]);
+    h.toGet = jmax (0, (int) v["get"]);
+    h.upAll = jmax ((int64) 0, (int64) v["upAll"]);
+    h.upLeft = jlimit ((int64) 0, h.upAll, (int64) v["upLeft"]);
+    h.downAll = jmax ((int64) 0, (int64) v["downAll"]);
+    h.downLeft = jlimit ((int64) 0, h.downAll, (int64) v["downLeft"]);
+    h.up = jmax (0.0, (double) v["up"] * 1000);
+    h.down = jmax (0.0, (double) v["down"] * 1000);
+    return h;
+}
+
+Session::Health Session::healthOf (int person) const
+{
+    if (person == 0)
+        return health;
+    auto* p = shared->personCalled (person);
+    if (p == nullptr)
+        return {};
+    auto h = Health::fromVar (p->health);
+    h.weak = p->weak;
+    return h;
+}
+
+void Session::measureHealth()
+{
+    lastHealth = monotonicMs();
+    if (shared->getState() != Client::State::online)
+    {
+        health = {};
+        return;
+    }
+    Health h;
+    h.known = true;
+    h.host = shared->amHost();
+    h.ms = roundToInt (shared->getPing());
+    const auto way = wayText();
+    h.way = way.startsWith ("RELAY") ? String ("RELAY") : way;
+    const auto files = shared->files().getProgress(), chat = shared->chatFiles().getProgress();
+    h.toSend = files.uploads + chat.uploads;
+    h.toGet = files.downloads + chat.downloads;
+    h.up = files.up + chat.up;
+    h.down = files.down + chat.down;
+    h.upLeft = files.upLeft + chat.upLeft;
+    h.upAll = files.upAll + chat.upAll;
+    h.downLeft = files.downLeft + chat.downLeft;
+    h.downAll = files.downAll + chat.downAll;
+    // what live sound arrives here: the voice chat
+    h.loss = health.loss;
+    h.filesFirst = isFilesFirst();
+    h.consolidates = consolidating > 0;
+    if (auto* l = talk->getLink())
+    {
+        const auto lost = l->getLost(), arrived = l->getArrived();
+        const auto newLost = lost - std::exchange (lostBefore, lost), newArrived = arrived - std::exchange (arrivedBefore, arrived);
+        h.sound = l->isConnected();
+        if (newLost >= 0 && newArrived > 20)
+            h.loss = health.loss * 0.5 + 50.0 * newLost / (newLost + newArrived);
+        else if (newArrived <= 0)
+            h.loss *= 0.5;
+    }
+    else
+    {
+        lostBefore = arrivedBefore = 0;
+        h.loss = 0;
+    }
+    if (h.toVar() != health.toVar() && JSON::toString (h.toVar(), true) != JSON::toString (health.toVar(), true))
+        ChangeBroadcaster::sendChangeMessage();
+    health = h;
+    if (transfersText().isNotEmpty())
+        learnTitles();
+    tellTransfers();
+}
+
+/** The others see what goes on here. */
+void Session::tellTransfers()
+{
+    juce::Array<var> list;
+    for (auto* sync : { &shared->files(), &shared->chatFiles() })
+        for (auto& t : sync->getTransfers())
+            if (list.size() < 12 && t.state != FileSync::Transfer::State::done)
+                list.add (message ("file", { { "n", t.name.substring (0, 12) }, { "up", t.up }, { "s", (int) t.state }, { "size", t.size }, { "at", t.at },
+                                             { "v", roundToInt (t.speed) }, { "from", t.from } }));
+    if (! list.isEmpty() || toldTransfers)
+        shared->sendLive ("transfers", list);
+    toldTransfers = ! list.isEmpty();
+}
+
+void Session::learnTitles()
+{
+    // a file is called what its clips are called
+    for (auto& [id, e] : doc().all())
+    {
+        const auto name = [&] (const String& file, const String& title) { if (file.isNotEmpty()) titles[file.substring (0, 12)] = title; };
+        if (e.type == "audio")
+            name (e.str ("file"), e.str ("name"));
+        else if (e.type == "track")
+            name (e.str ("frozen"), e.str ("name") + ", frozen");
+        else if (e.type == "insert")
+            for (auto* key : { "state", "origin" })
+                name (e.str (key), "Settings of " + e.str ("name"));
+    }
+    for (auto& m : shared->chat())
+        if (m.file.isNotEmpty())
+            titles[m.file.substring (0, 12)] = m.title + " (chat)";
+}
+
+std::vector<Session::Transfer> Session::getTransfers() const
+{
+    int host = 0;
+    for (auto& o : shared->getOthers())
+        if (o.host)
+            host = o.id;
+    std::vector<Transfer> out;
+    const auto put = [&] (const FileSync::Transfer& t, int person, int me)
+    {
+        const auto giver = t.from == 0 ? host : t.from == me ? 0 : t.from;
+        const auto title = titles.find (t.name.substring (0, 12));
+        const auto place = shared->folder().placeOf (t.name).fromLastOccurrenceOf ("/", false, false);
+        out.push_back ({ title != titles.end() ? title->second : place.isNotEmpty() ? place : String ("A file that is no longer used"),
+                         t.up ? person : giver, t.up ? host : person, t.state, t.size, t.at, t.speed });
+    };
+    const auto me = shared->myId();
+    for (auto* sync : { &shared->files(), &shared->chatFiles() })
+        for (auto& t : sync->getTransfers())
+            put (t, 0, me);
+    for (auto& [person, told] : theirTransfers)
+        if (monotonicMs() - told.at < 6000 && shared->personCalled (person) != nullptr)
+            for (auto& t : told.files)
+                put (t, person, me);
+    std::stable_sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.state < b.state; });
+    return out;
+}
+
+String Session::transfersText() const
+{
+    int files = 0;
+    int64 left = 0, all = 0;
+    double speed = 0, longest = 0;
+    const auto add = [&] (const Health& h)
+    {
+        files += h.toSend + h.toGet;
+        left += h.upLeft + h.downLeft;
+        all += h.upAll + h.downAll;
+        speed += h.up + h.down;
+        if (h.up > 0)       longest = jmax (longest, (double) h.upLeft / h.up);
+        if (h.down > 0)     longest = jmax (longest, (double) h.downLeft / h.down);
+    };
+    add (health);
+    for (auto& o : shared->getOthers())
+        add (healthOf (o.id));
+    if (files == 0)
+        return {};
+    return String (files) + (files == 1 ? " file" : " files") + " to go"
+         + (all > 0 ? ", " + String (jlimit (0, 99, (int) (100 * (1.0 - (double) left / (double) all)))) + "% done, " + sizeText (left) + " left" : String())
+         + (speed > 0 ? ", " + speedText (speed) + ", about " + waitText (longest) : String());
+}
+
+/** The connection has gone, or is back. */
+void Session::stateChanged()
+{
+    const auto state = shared->getState();
+    if (state == Client::State::offline && offlineSince <= 0 && loaded)
+    {
+        offlineSince = monotonicMs();
+        showMessage ("THE CONNECTION IS GONE. GO ON WORKING: EVERYTHING IS SENT WHEN IT IS BACK", 8000);
+    }
+    else if (state == Client::State::online && offlineSince > 0)
+    {
+        const auto seconds = roundToInt ((monotonicMs() - std::exchange (offlineSince, 0.0)) / 1000);
+        showMessage ("CONNECTED AGAIN AFTER " + (seconds < 100 ? String (seconds) + " SECONDS" : String (seconds / 60) + " MINUTES") + ". EVERYTHING IS SENT", 6000);
+    }
+    measureHealth();
+    sendChangeMessage();
+}
+
+//==============================================================================
+void Session::tellTyping()
+{
+    if (shared->getOthers().empty() || monotonicMs() - toldTyping < 1500)
+        return;
+    toldTyping = monotonicMs();
+    shared->sendNote (0, "typing", {});
+}
+
+StringArray Session::whoTypes() const
+{
+    StringArray names;
+    for (auto& [person, at] : typing)
+        if (auto* p = shared->personCalled (person))
+            names.add (p->name);
+    return names;
+}
+
+void Session::followTyping()
+{
+    for (auto i = typing.begin(); i != typing.end();)
+        i = monotonicMs() - i->second > 3500 || shared->personCalled (i->first) == nullptr ? typing.erase (i) : std::next (i);
+    if (std::exchange (seenTyping, (int) typing.size()) != (int) typing.size())
+        ChangeBroadcaster::sendChangeMessage();
+}
+
+//============================================================================== another host
+void Session::handOver (int person)
+{
+    const auto* p = shared->personCalled (person);
+    if (server == nullptr || p == nullptr || handing.to != 0)
+        return;
+    const auto& others = shared->getOthers();
+    if (recordWanted || audio->isRecording() || std::any_of (others.begin(), others.end(), [] (auto& o) { return ! o.recording.isEmpty(); }))
+        return showMessage ("NOT WHILE SOMEBODY RECORDS");
+    handing = {};
+    handing.to = person;
+    handing.since = monotonicMs();
+    showMessage (p->name.toUpperCase() + " GETS READY TO BE THE HOST...", 20000);
+    shared->sendNote (person, "becomeHost", {}, internet != nullptr ? "internet" : "");
+}
+
+void Session::handingTold (const Client::Note& n)
+{
+    const auto* p = shared->personCalled (n.from);
+    if (p == nullptr)
+        return;
+    if (n.what == "becomeHost" && server == nullptr && p->host)
+    {
+        handing = {};
+        handing.asked = n.from;
+        handing.since = monotonicMs();
+        handing.overInternet = n.text == "internet" && LinkProgram::isHere();
+        // the port has to be known now, because it is part of the invite
+        StreamingSocket probe;
+        handing.port = probe.createListener (defaultPort) ? defaultPort : 0;
+        if (handing.port == 0 && probe.createListener (0))
+            handing.port = probe.getBoundPort();
+        probe.close();
+        if (handing.overInternet)
+            soon = std::make_unique<InternetHost> (handing.port, settings.getFile().withFileExtension ("linkkey"));
+    }
+    else if (n.what == "readyToHost" && server != nullptr && n.from == handing.to)
+    {
+        ServerAddress a;
+        const auto name = p->name;
+        if (readInvite (n.text, a) != InviteProblem::none)
+        {
+            handing = {};
+            return showMessage (name.toUpperCase() + " CANNOT BE THE HOST");
+        }
+        server->setClosing (true);          // what came until now reaches everybody before the next message
+        shared->sendNote (0, "newHost", String (n.from), n.text);
+        handing.moving = true;
+        handing.to = 0;
+        handingTo (name, a);
+    }
+    else if (n.what == "newHost" && server == nullptr && p->host)
+    {
+        ServerAddress a;
+        if (n.track.getIntValue() == shared->myId())
+        {
+            if (handing.asked != n.from || copyFile == File())
+                return;
+            handing.moving = true;
+            keepCopy (true);
+            settings.setValue ("internet", handing.overInternet ? "yes" : settings.getValue ("internet"));
+            Settings s;
+            s.userName = shared->userName();
+            s.hostFolder = copyFile.getParentDirectory();
+            s.project = copyFile;
+            s.address.password = settings.getValue ("hostPassword");
+            s.address.port = std::abs (handing.port);
+            soon.reset();
+            showMessage ("YOU ARE THE HOST NOW. ONE MOMENT...", 20000);
+            switchTo (s, 300);
+        }
+        else if (const auto* next = shared->personCalled (n.track.getIntValue()); next != nullptr && readInvite (n.text, a) == InviteProblem::none)
+            handingTo (next->name, a);
+    }
+}
+
+/** Goes to the new host, who needs a moment to open the project. */
+void Session::handingTo (const String& name, const ServerAddress& a)
+{
+    showMessage (name.toUpperCase() + " IS THE HOST NOW. ONE MOMENT...", 20000);
+    Settings s;
+    s.userName = shared->userName();
+    s.address = a;
+    setPreference ("handedOver", server != nullptr ? shared->projectId() : String());
+    switchTo (s, 2500);
+}
+
+void Session::switchTo (const Settings& s, int ms)
+{
+    if (talk->isRunning())
+        setPreference ("voiceAgain", "yes");
+    if (server == nullptr)
+        keepCopy (true);
+    Timer::callAfterDelay (ms, [weak = WeakReference<Session> (this), s] { if (weak != nullptr && weak->onSwitch) weak->onSwitch (s); });
+}
+
+void Session::followHanding()
+{
+    if (talkAgain && shared->getState() == Client::State::online)
+    {
+        talkAgain = false;
+        setVoice (true);
+    }
+    const auto waited = monotonicMs() - handing.since;
+    if (handing.to != 0 && (waited > 20000 || shared->personCalled (handing.to) == nullptr))
+    {
+        handing = {};
+        return showMessage ("NO ANSWER, SO YOU STAY THE HOST", 6000);
+    }
+    if (handing.asked == 0 || handing.port <= 0 || shared->getNumUnsent() > 0 || copyFile == File())
+        return;
+    const auto id = soon != nullptr ? soon->getId() : String();
+    if (handing.overInternet && id.isEmpty() && waited < 8000)
+        return;
+    if (settings.getValue ("hostPassword").isEmpty())
+        settings.setValue ("hostPassword", randomChallenge().substring (0, 16));
+    auto addresses = ownAddresses();
+    if (addresses.isEmpty())
+        addresses.add ("127.0.0.1");
+    ServerAddress a { addresses[0], settings.getValue ("hostPassword"), handing.port };
+    addresses.remove (0);
+    if (id.isNotEmpty())
+        addresses.add (id);
+    a.more = addresses;
+    a.computer = thisComputer();
+    shared->sendNote (handing.asked, "readyToHost", {}, inviteFor (a));
+    handing.port = -handing.port;        // told once
+}

@@ -1,0 +1,22 @@
+[package]
+name = "torch-link"
+version = "1.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Carries Torch's own connections from one computer to another over the internet"
+
+[[bin]]
+name = "TORCHLink"
+path = "src/main.rs"
+
+[dependencies]
+iroh = "1.7"
+bytes = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

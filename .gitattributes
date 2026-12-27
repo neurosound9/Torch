@@ -1,0 +1,7 @@
+* text=auto
+*.bat text eol=crlf
+*.command text eol=lf
+*.torch -text
+*.state -text
+*.journal -text
+tests/projects/** -text
