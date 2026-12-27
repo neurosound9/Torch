@@ -3053,19 +3053,23 @@ void Timeline::paintRuler (Graphics& g)
 
     Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (area);
-    if (const auto& l = loopPart != LoopPart::none && dragging ? draggedLoop : session.loop(); l.hasRange())
+    const auto stretch = [&] (double from, double to, Colour colour)
     {
-        const Rectangle<float> band (xOf (l.from), (float) markerHeight + 1, xOf (l.to) - xOf (l.from), 8);
-        g.setColour (l.on ? look::green : look::faint);
+        const Rectangle<float> band (xOf (from), (float) markerHeight + 1, jmax (2.0f, xOf (to) - xOf (from)), 8);
+        g.setColour (colour);
         g.fillRoundedRectangle (band.withHeight (4), 2);
         g.fillRect (band.withWidth (2));
         g.fillRect (band.withLeft (band.getRight() - 2));
-        if (l.on)
-        {
-            g.setColour (look::green.withAlpha (0.10f));
-            g.fillRect (band.withBottom ((float) rulerHeight - 1));
-        }
-    }
+        g.setColour (colour.withAlpha (0.10f));
+        g.fillRect (band.withBottom ((float) rulerHeight - 1));
+    };
+    // grey: what is selected. Green: the loop
+    if (const auto& line = session.lineRange; ! line.isEmpty())
+        stretch (line.from, line.to, look::dim);
+    else if (! session.range.isEmpty())
+        stretch (edits::secondsToBeats (session.doc(), session.range.seconds.start), edits::secondsToBeats (session.doc(), session.range.seconds.end), look::dim);
+    if (const auto& l = loopPart != LoopPart::none && dragging ? draggedLoop : session.loop(); l.on && l.hasRange())
+        stretch (l.from, l.to, look::green);
     g.setFont (look::font (9.5f));
     int number = 0;
     for (auto* m : session.markers())

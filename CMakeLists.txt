@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # has to be known before project()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Torch VERSION 0.32.0 LANGUAGES C CXX)
+project(Torch VERSION 0.33.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -192,7 +192,7 @@ set(ND_CORE_SOURCES
     src/core/Effects.cpp
     src/core/Freeze.cpp
     src/core/ProjectImport.cpp src/core/ReaperImport.cpp src/core/AbletonImport.cpp src/core/StudioOneImport.cpp src/core/ProToolsImport.cpp src/core/FlStudioImport.cpp
-    src/core/Routing.cpp src/core/Warp.cpp src/core/ControlMap.cpp
+    src/core/Routing.cpp src/core/Warp.cpp src/core/ControlMap.cpp src/core/LiveKeys.cpp
     src/net/Wire.cpp src/net/Air.cpp src/net/Invite.cpp src/net/Internet.cpp src/net/Nearby.cpp
     src/net/Server.cpp src/net/ChatLog.cpp
     src/net/Client.cpp

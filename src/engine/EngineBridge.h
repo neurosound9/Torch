@@ -76,7 +76,7 @@ public:
         bool armed = false;
         /** Heard through the plugins and the fader of the track, and then its clips are not. Notes are heard on an armed track anyway. */
         bool monitored = false;
-        /** Audio: goes the same way, but only into the streams, not to this sound card. */
+        /** Goes only to the others: audio through the plugins into the streams, notes through onPlayed. It is not heard here. */
         bool onlyOthers = false;
         bool operator== (const TrackInput&) const = default;
     };
@@ -192,6 +192,8 @@ public:
 
     /** Everything that comes from the MIDI controllers of this computer, a moment later on the message thread. */
     std::function<void (const juce::MidiMessage&)> onMidi;
+    /** What is played now into the tracks that have a MIDI input, in this order. On the message thread. */
+    std::function<void (const std::vector<std::pair<String, juce::MidiMessage>>&)> onPlayed;
 
     /** Renders the song, or one track of it, to a 24-bit WAV. Blocks. */
     bool render (const juce::File&, double lengthSeconds, const String& onlyTrack = {});

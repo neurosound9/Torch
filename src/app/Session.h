@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/LiveKeys.h"
 #include "../net/Nearby.h"
 #include "../engine/CarryOver.h"
 #include "../engine/RenderJob.h"
@@ -208,6 +209,11 @@ public:
     /** Input monitoring: the input is heard through the track, armed or not. On a MIDI track notes go through. Personal. */
     bool isMonitored (const juce::String& trackId) const    { return monitored.count (trackId) != 0; }
     void toggleMonitored (const juce::String& trackId);
+    /** MIDI tracks: everybody else hears what I play here, through the plugins on their own computers. */
+    bool isStreaming (const juce::String& trackId) const    { return streamed.count (trackId) != 0; }
+    void toggleStreaming (const juce::String& trackId);
+    /** Who plays for everybody on this track now. */
+    juce::StringArray streamersOf (const juce::String& trackId) const;
     /** MIDI tracks: 1 to 16, or 0 for all channels of the device. */
     int inputChannel (const juce::String& trackId) const    { const auto i = inputChannels.find (trackId); return i != inputChannels.end() ? i->second : 0; }
     void setInputChannel (const juce::String& trackId, int channel);
@@ -778,8 +784,17 @@ private:
     std::unique_ptr<nd::InputShare> inputShare;     // so is this
     std::map<juce::String, juce::String> listening; ///< tracks, and whom I hear there
     void followInputs();
-    void shareMidi (const juce::MidiMessage&);
-    void midiTold (int from, const juce::String& track, const juce::String& hex);
+    std::set<juce::String> streamed;                ///< MIDI tracks that I play for everybody
+    std::map<juce::String, nd::playing::Sender> keysOut;
+    struct KeysIn
+    {
+        nd::playing::Receiver receiver;
+        bool forAll = false;                        ///< not only for those who listen to an armed track
+    };
+    std::map<std::pair<int, juce::String>, KeysIn> keysIn;      ///< by person and track
+    void played (const std::vector<std::pair<juce::String, juce::MidiMessage>>&);
+    void followKeys();
+    void keysTold (int from, const juce::String& track, const juce::String& text);
     void trackLost (const juce::String& track, const juce::String& by);
     void tellRecording (bool on);
     void recordingTold (bool on);

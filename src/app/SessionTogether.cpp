@@ -463,6 +463,8 @@ void Session::followInputs()
             }
             ++i;
         }
+        for (auto& [whose, k] : keysIn)
+            tracks.insert (whose.second);
     }
     followStreams (out, in, tracks);
     inputShare->send (shared->myId(), out);
@@ -471,29 +473,100 @@ void Session::followInputs()
         audio->setFilled (tracks, *inputShare);
 }
 
-void Session::shareMidi (const MidiMessage& m)
+StringArray Session::streamersOf (const String& track) const
 {
-    if (m.getRawDataSize() > 3)
-        return;
-    for (auto& t : armed)
-        if (auto* e = doc().find (t); e != nullptr && e->str ("kind") == "midi")
-            for (auto& o : shared->getOthers())
-                if (o.listens.count (t) != 0)
-                    shared->sendNote (o.id, "midi", t, String::toHexString (m.getRawData(), m.getRawDataSize(), 0));
+    StringArray names;
+    for (auto& [whose, k] : keysIn)
+        if (k.forAll && whose.second == track)
+            names.add (nameOfPerson (whose.first));
+    return names;
 }
 
-void Session::midiTold (int from, const String& track, const String& hex)
+void Session::played (const std::vector<std::pair<String, MidiMessage>>& all)
 {
-    const auto l = listening.find (track);
-    auto* o = shared->ownerOf (track);
-    MemoryBlock data;
-    data.loadFromHexString (hex);
-    if (l == listening.end() || o == nullptr || o->id != from || data.getSize() < 1 || data.getSize() > 3)
+    if (rendering != nullptr)
         return;
-    const auto* bytes = static_cast<const uint8*> (data.getData());
-    if (bytes[0] < 0x80 || bytes[0] >= 0xf0 || (int) data.getSize() != MidiMessage::getMessageLengthFromFirstByte (bytes[0]))
+    for (auto& [track, m] : all)
+        if (const auto k = keysOut.find (track); k != keysOut.end())
+            k->second.feed (m);
+    followKeys();
+}
+
+/** Sends what is played live on a MIDI track: to everybody, or to those who listen to an armed one. Ends the notes of whoever is heard no more. */
+void Session::followKeys()
+{
+    const auto now = monotonicMs();
+    const bool online = shared->getState() == Client::State::online;
+    const auto isPlayable = [this] (const String& track) { auto* t = doc().find (track); return t != nullptr && t->str ("kind") == "midi"; };
+    std::map<String, std::vector<int>> to;          // 0: everybody
+    if (online && ! isObserver())
+    {
+        for (auto& t : armed)
+            if (isPlayable (t) && streamed.count (t) == 0)
+                for (auto& o : shared->getOthers())
+                    if (o.listens.count (t) != 0)
+                        to[t].push_back (o.id);
+        for (auto& t : streamed)
+            if (isPlayable (t))
+                to[t] = { 0 };
+    }
+    for (auto k = keysOut.begin(); k != keysOut.end();)
+    {
+        if (to.count (k->first) != 0)
+        {
+            ++k;
+            continue;
+        }
+        shared->sendNote (0, "keys", k->first, "end");
+        k = keysOut.erase (k);
+    }
+    for (auto& [track, people] : to)
+        if (const auto text = keysOut[track].take (now); text.isNotEmpty())
+            for (auto person : people)
+                shared->sendNote (person, "keys", track, (person == 0 ? "all|" : "one|") + text);
+
+    for (auto k = keysIn.begin(); k != keysIn.end();)
+    {
+        const auto& [person, track] = k->first;
+        const bool wanted = online && isPlayable (track) && (k->second.forAll || isListening (track)) && ! k->second.receiver.isGone (now);
+        for (auto& m : wanted ? k->second.receiver.check (now) : k->second.receiver.end())
+            audio->playNote (track, m);
+        k = wanted ? std::next (k) : keysIn.erase (k);
+    }
+}
+
+void Session::keysTold (int from, const String& track, const String& text)
+{
+    const auto key = std::pair (from, track);
+    const auto known = keysIn.find (key);
+    if (text == "end")
+    {
+        if (known != keysIn.end())
+        {
+            for (auto& m : known->second.receiver.end())
+                audio->playNote (track, m);
+            keysIn.erase (known);
+            sendChangeMessage();
+        }
         return;
-    audio->playNote (track, MidiMessage (data.getData(), (int) data.getSize()));
+    }
+    const bool forAll = text.startsWith ("all|");
+    const auto* t = doc().find (track);
+    const auto* owner = shared->ownerOf (track);
+    if (t == nullptr || t->str ("kind") != "midi" || (! forAll && (! isListening (track) || owner == nullptr || owner->id != from)))
+        return;
+    const bool fresh = known == keysIn.end();
+    auto& k = keysIn[key];
+    if (fresh || k.forAll != forAll)
+    {
+        k.forAll = forAll;
+        followInputs();             // the track has to be ready for it
+        if (forAll)
+            showMessage (nameOfPerson (from).toUpperCase() + " PLAYS LIVE ON " + t->str ("name").toUpperCase());
+        sendChangeMessage();
+    }
+    for (auto& m : k.receiver.receive (text.fromFirstOccurrenceOf ("|", false, false), monotonicMs()))
+        audio->playNote (track, m);
 }
 
 //==============================================================================

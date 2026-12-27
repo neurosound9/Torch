@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.32. It works in one session with 0.31; older versions need to be updated.
+A multi-user DAW: several people work in one project at the same time. Version 0.33. It works in one session with 0.31 and 0.32, but only those who have 0.33 hear each other's live MIDI. Older versions need to be updated.
 
 ## Getting started
 
@@ -115,7 +115,7 @@ A clip dragged onto another covers it. What lies under it is trimmed, and a 5 ms
 
 **Grid.** The **GRID** button: from a bar down to 1/64, triplets and dotted notes. F4 or a right-click on the button switches the grid off and on. While Ctrl is held, dragging ignores the grid.
 
-**Loop.** Drag the mouse along the ruler with the bar numbers. If the loop is off, this selects a range on all tracks. If it is on, it sets the green loop, which can be moved and pulled by its edges. **LOOP** among the line modes (Ctrl+Shift+L or 4 on the numeric keypad) switches it on and off, and if something is selected, takes the selection. While the loop is on, it follows a new selection. In FULL COOP the loop is shared by everyone.
+**Loop.** Drag the mouse along the ruler with the bar numbers. If the loop is off, this selects a range on all tracks, shown grey on the ruler. If it is on, it sets the green loop, which can be moved and pulled by its edges. **LOOP** among the line modes (Ctrl+Shift+L or 4 on the numeric keypad) switches it on and off, and if something is selected, takes the selection. While the loop is on, it follows a new selection. In FULL COOP the loop is shared by everyone.
 
 **The keys** are the same as in Pro Tools wherever both programs have the command. In the keys window (**F1**) another layout can be chosen at the top: Reaper, Studio One, FL Studio or Ableton Live. Where TORCH has no such command, the key is empty. Your changes are stored separately for each layout. The table below is for Pro Tools. Num is the numeric keypad on the right. A Russian or Ukrainian keyboard layout does not get in the way. On the Mac, Cmd works in place of Ctrl.
 
@@ -183,7 +183,7 @@ Half speed does not work together with LINK, EXT, during recording, or in FULL C
 - Below the notes are lanes for values: velocity, pitch bend, pedal and other controllers.
 - Choosing a key highlights its notes.
 - **Retrig** in the NOTES menu (right-click a note) gives a note a step from 1/4 to 1/64, including triplets. Then use Alt and the wheel over that note: forward adds copies along the grid, back removes them. Every note has its own step. Anywhere else, Alt and the wheel change the height of the rows.
-- Delete and Backspace delete notes. **STOP** silences everything that is still sounding.
+- Delete and Backspace delete notes. **STOP** silences everything that is still sounding, even if nothing is playing.
 - Quantising (Ctrl+0) works with the selected notes in the editor and with whole clips in Edit: grid, strength, swing, starts and ends. **AS PLAYED** brings back what was played. A right-click on **QUANTISE** opens the settings. The **Q** button on a MIDI track aligns notes already while recording; a right-click on it chooses the grid and strength.
 - **A right-click on a note** opens the **NOTES** menu right below it. **Transpose...** moves the selected notes (or all of them) by a number of semitones, up or down.
 - In **FULL COOP** the editor is open for everyone, and you can see a colleague moving notes.
@@ -283,6 +283,8 @@ So that the volume does not jump, the controller's knob starts to act when it re
 2. Press **REC**. Pressing it again ends the recording, and playback goes on.
 
 **Hearing the input.** The **I** button on the track plays the sound of the input through its plugins. On a MIDI track it lets the notes from the keyboard through. The buttons are hidden through **VIEW**: **MON** is monitoring, **INPUT** is the choice of the sound card input.
+
+**Playing for everyone over MIDI.** Right-click **I** on a MIDI track, then **Stream MIDI to others**. Everyone in the session hears at once what you play on the keyboard, through the plugin of this track on their own computer. There is no need to record or to press the red button. An orange dot on **I** means that sending is on. The others see a dot in your colour there. TORCH constantly compares which keys and pedals you are holding, so a lost note or its end is put right at once. If the connection breaks, the notes end by themselves.
 
 **Recording a colleague.** Right-click the red dot: choose the colleague and an input of their sound card. The first time in a session they have to press **Allow**, and they can see that their track is ready to record.
 

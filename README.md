@@ -32,6 +32,7 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - Record a colleague's input remotely, after they allow it, and hear them while they play
 - Several people can record at the same time, each on their own audio interface
 - **Remote tracks** stream live playing or a full mix, in a low-latency or a high-quality mode
+- **Live MIDI:** play a keyboard for everyone in the session; the notes run through the track's plugin on each person's own computer
 - Built-in voice chat with neural noise removal, text chat with files, camera and screen sharing
 - Observer role, host handover, and clear conflict rules: if two people change the same thing at once, the host's version stays
 - Undo history of your own, which leaves other people's later changes alone
@@ -82,7 +83,7 @@ The source also contains a build script for macOS 11 and newer. Ready-made build
 
 ## Installation
 
-1. Download `TORCH-0.32.0-Windows.zip` from [Releases](../../releases).
+1. Download `TORCH-0.33.0-Windows.zip` from [Releases](../../releases).
 2. Unpack it and start `TORCH.exe`. There is no installer.
 3. If Windows Firewall asks, allow TORCH on your private network so that others can find your project.
 
@@ -100,13 +101,13 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 2. Click the torch at the top right and choose **Copy the invite**.
 3. Your partner pastes it on the start screen and presses **JOIN**.
 
-An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; 0.32 also works with 0.31.
+An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; 0.33 also works with 0.31 and 0.32, except for live MIDI, which needs 0.33 on both sides.
 
 **Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md)
 
 ## Good to know
 
-- TORCH is at version 0.32 and under active development. Keep backups of important work.
+- TORCH is at version 0.33 and under active development. Keep backups of important work.
 - The project is reachable while the host has it open, or permanently through `TORCHServer`.
 - Audio is computed 150 ms ahead so that heavy plugins do not interrupt playback. The buffer is bypassed on record-ready tracks.
 - Direct connections depend on both networks. Through a relay, edits work normally but large files are slow.

@@ -1,5 +1,6 @@
 #include "aaf/AafExport.h"
 #include "ai/Assistant.h"
+#include "core/LiveKeys.h"
 #include "app/Keymap.h"
 #include "app/Gif.h"
 #include "app/WaveMaps.h"
@@ -291,6 +292,74 @@ static void testWarp()
     m.apply (tx (edits::forPartners (m, setTempo (m, "k", 90))));
     m.apply (tx (edits::forPartners (m, quantise (m, "k", { 0.6, 1.4 }, 1))));
     CHECK (m.find ("o")->str ("pins").isNotEmpty() && m.find ("o")->str ("pins") == m.find ("k")->str ("pins") && m.find ("o")->num ("tempo") == 90);
+}
+
+static void testLiveKeys()
+{
+    using juce::MidiMessage;
+    const auto on = [] (int pitch, int channel = 1) { return MidiMessage::noteOn (channel, pitch, (juce::uint8) 90); };
+    const auto off = [] (int pitch, int channel = 1) { return MidiMessage::noteOff (channel, pitch); };
+
+    // the end of a note comes with the next message, whatever got lost
+    {
+        playing::Sender s;
+        playing::Receiver r;
+        s.feed (on (60));
+        CHECK (r.receive (s.take (0), 0).size() == 1);
+        s.feed (off (60));
+        CHECK (s.take (10).isNotEmpty());                   // lost
+        CHECK (s.take (100).isEmpty());                     // nothing new, not yet
+        const auto ends = r.receive (s.take (250), 250);
+        CHECK (ends.size() == 1 && ends[0].isNoteOff() && ends[0].getNoteNumber() == 60);
+        CHECK (r.receive (s.take (460), 460).empty() && r.check (5000).empty() && ! r.isGone (5000) && r.isGone (7000));
+    }
+    // half of everything gets lost: in the end nothing sounds, and while keys are held just these do
+    {
+        juce::Random random (5);
+        playing::Sender s;
+        playing::Receiver r;
+        playing::Held there, here;
+        double now = 0;
+        const auto carry = [&] (bool sure)
+        {
+            if (const auto t = s.take (now); t.isNotEmpty() && (sure || random.nextBool()))
+                for (auto& m : r.receive (t, now))
+                    here.follow (m);
+            now += 20;
+        };
+        for (int i = 0; i < 4000; ++i)
+        {
+            const int pitch = 40 + random.nextInt (30), channel = 1 + random.nextInt (2), what = random.nextInt (8);
+            const auto m = what < 3 ? on (pitch, channel) : what < 6 ? off (pitch, channel)
+                         : what == 6 ? MidiMessage::controllerEvent (channel, 64, random.nextInt (128)) : MidiMessage::pitchWheel (channel, random.nextInt (16384));
+            there.follow (m);
+            s.feed (m);
+            carry (false);
+            if (i % 500 == 499)
+            {
+                for (int n = 0; n < 12; ++n)
+                    carry (true);
+                CHECK (here.notes == there.notes && here.controls == there.controls);
+            }
+        }
+        s.feed (MidiMessage::allNotesOff (1));
+        s.feed (MidiMessage::allNotesOff (2));
+        carry (true);
+        CHECK (here.notes.empty() && ! here.controls.empty());
+        for (auto& m : r.check (now + 2000))                // the line is cut
+            here.follow (m);
+        CHECK (here.isEmpty());
+        carry (true);                                       // and there again
+        for (int n = 0; n < 12; ++n)
+            carry (true);
+        CHECK (here.controls == there.controls);
+    }
+    // from outside: nothing old, nothing broken
+    {
+        playing::Receiver r;
+        CHECK (r.receive ("5|903c64|903c64", 0).size() == 1 && r.receive ("5|904064|", 0).empty() && r.receive ("4|904064|", 0).empty());
+        CHECK (r.receive ("x", 0).empty() && r.receive ("6|f07ef7 90 zz 903cff|903c64", 0).empty() && r.end().size() == 1);
+    }
 }
 
 static void testControls()
@@ -7434,6 +7503,29 @@ static void testLive()
     }
     CHECK (one.isNotEmpty() && allMidi.isNotEmpty());
 
+    // notes that somebody else plays: they sound while nothing plays, and STOP ends them, on whatever channel, with and without an input
+    for (int way = 0; way < 3; ++way)
+    {
+        if (way == 0)   { e.play (100); run (0.2); e.stop(); }
+        if (way == 1)   e.setFilled ({ keys }, others);
+        if (way == 2)   e.setInputs ({ { keys, { allMidi, 0, false, true } } });
+        run (0.3);
+        e.playNote (keys, juce::MidiMessage::noteOn (3, 60, (juce::uint8) 110));
+        run (0.6);
+        run (0.2);
+        const auto sounds = out;
+        if (way == 2)
+            e.setInputs ({});               // what was held is not forgotten when the input goes
+        else
+            e.stop();
+        run (1.0);
+        run (0.3);
+        std::cout << "a note from somebody else: " << sounds << ", ended: " << out << std::endl;
+        CHECK (sounds > 0.01f && out < 0.001f);
+        e.setFilled ({}, others);
+        run (0.2);
+    }
+
     // monitoring: heard through the track with its fader, armed or not. Its clips are silent meanwhile
     CHECK (out < 0.001f);
     e.setInputs ({ { live, { one, 0, false, true, false } } });
@@ -7685,6 +7777,48 @@ static void testRecording()
     CHECK (! e.record (0));                          // nothing is armed
     e.stop();
     run (0.1);
+    // notes come back also where a clip lies already, and from one channel only; the clip itself stays as it is
+    for (int full = 0; full < 3; ++full)
+        for (int channel : { 0, 2 })
+        {
+            auto now = d;
+            const auto clip = newId();
+            if (full > 0)
+                now.apply (tx ({ Change::add (clip, "midi", { { "parent", keys }, { "name", "c" }, { "start", 0 }, { "length", 16 } }) }));
+            if (full > 1)
+                now.apply (tx ({ edits::addNote (clip, { 40, 90, 1.0, 1.0 }) }));
+            e.sync (now);
+            e.setInputs ({ { keys, { idOf ("MIDI Input"), channel, true } } });
+            e.setBeat (0);
+            run (0.2);
+            got.clear();
+            CHECK (e.record (0));
+            run (0.5);
+            const auto at = e.getBeat();
+            midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 80), 0);
+            midi.addEvent (juce::MidiMessage::noteOn (2, 64, (juce::uint8) 101), 0);
+            run (0.25);
+            midi.addEvent (juce::MidiMessage::noteOff (1, 60), 10);
+            midi.addEvent (juce::MidiMessage::noteOff (2, 64), 10);
+            run (0.25);
+            midi.addEvent (juce::MidiMessage::noteOn (2, 67, (juce::uint8) 70), 0);      // still down at the end
+            run (0.25);
+            e.stop();
+            run (0.2);
+            midi.addEvent (juce::MidiMessage::noteOff (2, 67), 0);
+            CHECK (got.size() == 1);
+            for (auto& r : got)
+            {
+                CHECK (r.track == keys && r.notes.size() == (channel == 0 ? 3u : 2u));
+                for (auto& n : r.notes)
+                    CHECK (n.pitch == 67 ? isNear (n.start, at + 1, 0.12) && isNear (n.length, 0.5, 0.12) : isNear (n.start, at, 0.06) && isNear (n.length, 0.5, 0.12));
+            }
+            got.clear();
+            e.setInputs ({});
+            e.sync (d);
+            e.setBeat (0);
+            run (0.1);
+        }
     e.setInputs (armed ({ { to, idOf ("IN 1+2") }, { second, idOf ("IN 2") }, { keys, idOf ("MIDI Input") } }));
     run (0.2);
     io.clear();
@@ -9778,7 +9912,7 @@ int main (int argc, char** argv)
     if (juce::StringArray args (argv + 1, argc - 1); PluginLibrary::runScanner (args) || CarryOver::runHelper (args))
         std::_Exit (0);
     const String only = argc > 1 ? argv[1] : "";
-    const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
+    const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "livekeys", testLiveKeys }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
                                                          { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
     for (auto& [name, run] : suites)
         if (only.isEmpty() || only == name)

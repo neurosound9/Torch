@@ -52,6 +52,27 @@ void Session::toggleMonitored (const String& id)
     sendChangeMessage();
 }
 
+void Session::toggleStreaming (const String& id)
+{
+    auto* t = doc().find (id);
+    if (t == nullptr || t->str ("kind") != "midi")
+        return;
+    if (streamed.erase (id) == 0)
+    {
+        if (mayNot())
+            return;
+        if (inputOf (id).id.isEmpty())
+            return showMessage ("NO MIDI INPUT");
+        streamed.insert (id);
+        if (shared->ownerOf (id) == nullptr && ! isArmed (id))
+            monitored.insert (id);              // or the only one who does not hear it is the one who plays
+        showMessage ("THE OTHERS HEAR WHAT YOU PLAY INTO " + t->str ("name").toUpperCase());
+    }
+    applyInputs();
+    sync();
+    sendChangeMessage();
+}
+
 void Session::setInputChannel (const String& track, int channel)
 {
     inputChannels[track] = jlimit (0, 16, channel);
@@ -68,11 +89,12 @@ void Session::applyInputs (bool again)
     std::map<String, EngineBridge::TrackInput> wanted;
     auto all = armed;
     all.insert (monitored.begin(), monitored.end());
+    all.insert (streamed.begin(), streamed.end());
     for (auto& t : all)
         if (const auto i = inputOf (t); i.id.isNotEmpty())
         {
             const bool heard = monitored.count (t) != 0;
-            wanted[t] = { i.id, i.midi ? inputChannel (t) : 0, armed.count (t) != 0, heard, ! i.midi && ! heard && routedToSomebody (t) };
+            wanted[t] = { i.id, i.midi ? inputChannel (t) : 0, armed.count (t) != 0, heard, ! heard && (i.midi ? armed.count (t) == 0 : routedToSomebody (t)) };
         }
     audio->setInputs (wanted, again);
 }

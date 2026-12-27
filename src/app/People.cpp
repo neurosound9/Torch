@@ -106,14 +106,40 @@ void ArmButton::paintButton (Graphics& g, bool over, bool down)
 //==============================================================================
 MonitorButton::MonitorButton (Session& s, String id) : look::Button ("I", look::green), session (s), trackId (std::move (id))
 {
-    onClick = [this] { session.toggleMonitored (trackId); };
+    onClick = [this]
+    {
+        auto* t = session.doc().find (trackId);
+        if (! rightClick || t == nullptr || t->str ("kind") != "midi")
+            return session.toggleMonitored (trackId);
+        PopupMenu m;
+        m.addItem ("Stream MIDI to others", true, session.isStreaming (trackId), [weak = WeakReference<Session> (&session), id = trackId] { if (weak != nullptr) weak->toggleStreaming (id); });
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (this));
+    };
+}
+
+/** A dot in the corner: orange if my notes go out, or in the colour of somebody whose notes come in. */
+void MonitorButton::paintButton (Graphics& g, bool over, bool down)
+{
+    look::Button::paintButton (g, over, down);
+    const auto from = session.streamersOf (trackId);
+    if (! session.isStreaming (trackId) && from.isEmpty())
+        return;
+    const auto dot = getLocalBounds().toFloat().removeFromRight (8).removeFromTop (8);
+    g.setColour (look::background);
+    g.fillEllipse (dot);
+    g.setColour (session.isStreaming (trackId) ? look::orange : look::person (from[0]));
+    g.fillEllipse (dot.reduced (1.2f));
 }
 
 void MonitorButton::refresh()
 {
     auto* t = session.doc().find (trackId);
     setToggleState (session.isMonitored (trackId), dontSendNotification);
-    setTooltip (t != nullptr && t->str ("kind") == "midi" ? "Input monitoring: notes from your keyboard go through this track, to its instrument and to its MIDI output"
+    const auto from = session.streamersOf (trackId);
+    if (const int state = (session.isStreaming (trackId) ? 1 : 0) + 2 * from.size(); std::exchange (shown, state) != state)
+        repaint();
+    setTooltip (t != nullptr && t->str ("kind") == "midi" ? "Input monitoring: notes from your keyboard go through this track, to its instrument and to its MIDI output.\nRight-click: stream MIDI to others, who then hear what you play through the plugins on their own computers"
+                                                              + (session.isStreaming (trackId) ? String ("\nThe others hear you now") : String()) + (from.isEmpty() ? String() : "\n" + from.joinIntoString (", ") + " plays here live")
                                                           : "Input monitoring: you hear your sound card's input through this track and its plugins, also without recording");
 }
 

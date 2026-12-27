@@ -167,6 +167,7 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
     session->audio->onRecorded    = [raw] (auto r) { raw->recorded (std::move (r)); };
     session->controlMap = ControlMap::fromVar (JSON::parse (props.getValue ("controls")));
     session->audio->onMidi        = [raw] (auto& m) { raw->midiCame (m); };
+    session->audio->onPlayed      = [raw] (auto& all) { raw->played (all); };
     session->audio->onLinkTempo   = [raw] (double bpm) { raw->setBpm (bpm); };
     session->audio->onAraPosition = [raw] (double beat) { raw->locate (beat); };
     session->audio->onLinkPlay    = [raw] (bool p) { if (p != raw->isPlaying()) { if (p) raw->play(); else raw->stop(); } };
@@ -613,12 +614,12 @@ void Session::playHalfSpeed()
 
 void Session::stopAt (double beat)
 {
+    if (! isPlaying())
+        audio->endNotes();                  // STOP also ends a note that hangs, for an observer too
     if (mayNot())
         return;
     if (counting.on)
         return cancelCounting();
-    if (! isPlaying())
-        audio->endNotes();                  // STOP also ends a note that hangs
     if (slow)
     {
         localPlaying = false;
@@ -1169,7 +1170,6 @@ void Session::midiCame (const MidiMessage& m)
 {
     if (rendering != nullptr)
         return;
-    shareMidi (m);
     if (isObserver())
         return;
     if (mapping)
@@ -1354,6 +1354,7 @@ void Session::timerCallback()
     followTalk();
     followHandsOfOthers();
     followInputs();
+    followKeys();
     followInternet();
     if (server != nullptr)
         if (auto now = server->getVisitors(); now != visitors)
@@ -3606,8 +3607,8 @@ bool Session::canFreeze (const String& id) const
 
 void Session::noteArrived (const Client::Note& n)
 {
-    if (n.what == "midi")
-        return midiTold (n.from, n.track, n.text);
+    if (n.what == "keys")
+        return keysTold (n.from, n.track, n.text);
     if (n.what == "record")
         return recordingTold (n.text == "on");
     if (n.what == "typing")

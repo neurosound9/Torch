@@ -271,7 +271,7 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     invite.onClick = [this] { inviteMenu().showMenuAsync (PopupMenu::Options().withTargetComponent (invite)); };
     toStart.onClick = [this] { session->locate (0); };
     playButton.onClick = [this] { if (session->isPlaying() || session->isCounting()) session->stop(); else session->play(); };
-    stopButton.onClick = [this] { if (session->isPlaying() || session->isRecording() || session->isCounting()) session->stop(); };
+    stopButton.onClick = [this] { if (session->isPlaying() || session->isRecording() || session->isCounting()) session->stop(); else session->engine().endNotes(); };       // a note that hangs is ended in any case
     recButton.onClick = [this]
     {
         if (! recButton.rightClick)

@@ -28,8 +28,10 @@ class MonitorButton : public look::Button
 public:
     MonitorButton (Session&, juce::String trackId);
     void refresh();
+    void paintButton (juce::Graphics&, bool over, bool down) override;
 
 private:
+    int shown = 0;
     Session& session;
     const juce::String trackId;
 };
