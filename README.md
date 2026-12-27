@@ -100,6 +100,8 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 
 An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; 0.32 also works with 0.31.
 
+**Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md)
+
 ## Good to know
 
 - TORCH is at version 0.32 and under active development. Keep backups of important work.
@@ -112,7 +114,7 @@ An invite is the key to your project, so send it only to people you want inside.
 **Windows:** run `build-windows.bat`. It needs Visual Studio 2022 or newer with "Desktop development with C++".
 **macOS:** run `build-mac.command`.
 
-The first build downloads the libraries and takes a while. The full manual is in [docs/MANUAL.ru.md](docs/MANUAL.ru.md) and the design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), both in Russian.
+The first build downloads the libraries and takes a while. The design is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), in Russian.
 
 ## Licence
 
