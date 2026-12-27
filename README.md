@@ -11,6 +11,8 @@ Several people, one session, one timeline, in real time.</p>
 
 TORCH is a desktop DAW in which a whole team works inside the same project at the same moment. Everybody records, edits, mixes and turns plugin knobs together, over the local network or the internet. Each computer runs its own audio engine, so playback stays local while the edits travel.
 
+![TORCH: tracks with waveforms and markers above, the mixer with folders and buses below](docs/images/edit-and-mixer.png)
+
 ## Why TORCH
 
 | | |
