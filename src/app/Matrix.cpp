@@ -1,4 +1,5 @@
 #include "Matrix.h"
+#include "../core/Pads.h"
 #include "../core/Routing.h"
 
 using namespace juce;
@@ -93,6 +94,25 @@ Matrix::Matrix (Session& s) : session (s), grid (std::make_unique<Grid> (*this))
         view.setViewPosition (0, view.getViewPositionY());
         refresh();
     };
+    card.onClick = [this]
+    {
+        PopupMenu m;
+        const auto choose = [safe = SafePointer<Matrix> (this)] (const String& name)
+        {
+            if (safe == nullptr)
+                return;
+            safe->whose = name;
+            safe->timerCallback();
+            safe->refresh();
+        };
+        m.addItem ("My sound card", true, whose.isEmpty(), [choose] { choose ({}); });
+        for (auto& o : session.client().getOthers())
+            m.addItem (o.name, ! o.observer, whose == o.name, [choose, name = o.name] { choose (name); });
+        m.showMenuAsync (PopupMenu::Options().withTargetComponent (card));
+    };
+    session.onCard = [this] (int p) { if (p == person()) refresh(); };
+    startTimer (2000);
+    addAndMakeVisible (card);
     view.setViewedComponent (grid.get(), false);
     view.setScrollBarThickness (10);
     view.onMove = [this] { repaint(); };
@@ -103,7 +123,44 @@ Matrix::Matrix (Session& s) : session (s), grid (std::make_unique<Grid> (*this))
     setSize (jlimit (560, 1100, namesWidth + 30 + (int) columns.size() * cellWidth), jlimit (360, 720, top + headHeight + 60 + (int) rows.size() * cellHeight));
 }
 
-Matrix::~Matrix()               { session.removeChangeListener (this); }
+Matrix::~Matrix()               { session.onCard = nullptr; session.removeChangeListener (this); }
+
+int Matrix::person() const
+{
+    for (auto& o : session.client().getOthers())
+        if (o.name == whose)
+            return o.id;
+    return 0;
+}
+
+const Session::Card* Matrix::theirs() const                             { return whose.isEmpty() ? nullptr : session.cardOf (person()); }
+std::vector<EngineBridge::Input> Matrix::cardInputs() const             { return whose.isEmpty() ? session.inputs() : theirs() != nullptr ? theirs()->inputs : std::vector<EngineBridge::Input>(); }
+std::vector<EngineBridge::Output> Matrix::cardOutputs() const           { return whose.isEmpty() ? session.engine().getOutputs() : theirs() != nullptr ? theirs()->outputs : std::vector<EngineBridge::Output>(); }
+String Matrix::masterIn() const                                         { return whose.isEmpty() ? session.engine().getMasterOutput().id : theirs() != nullptr ? theirs()->master : String(); }
+
+static String at (const std::map<String, String>& all, const String& track)
+{
+    const auto i = all.find (track);
+    return i != all.end() ? i->second : String();
+}
+String Matrix::inputIn (const String& track) const      { return whose.isEmpty() ? session.inputOf (track).id : theirs() != nullptr ? at (theirs()->in, track) : String(); }
+String Matrix::outputIn (const String& track) const
+{
+    if (whose.isEmpty())
+        return session.outputOf (track).id;
+    return track == Document::masterId ? masterIn() : theirs() != nullptr ? at (theirs()->out, track) : String();
+}
+
+/** They may change it themselves. */
+void Matrix::timerCallback()
+{
+    if (whose.isEmpty())
+        return;
+    if (const auto p = person(); p != 0)
+        return session.askCardOf (p);
+    whose = {};
+    refresh();
+}
 
 void Matrix::refresh()
 {
@@ -111,10 +168,13 @@ void Matrix::refresh()
     rows.clear();
     columns.clear();
     const auto page = pages.get();
+    card.setButtonText (whose.isEmpty() ? String ("MY SOUND CARD") : whose.toUpperCase() + "'S SOUND CARD");
+    card.setToggleState (whose.isNotEmpty(), dontSendNotification);
+    card.setVisible (page != sends);
 
     if (page == inputs)
     {
-        for (auto& i : session.inputs())
+        for (auto& i : cardInputs())
             columns.push_back ({ i.id, i.name, true, -1 });
     }
     else if (page == outputs)
@@ -129,15 +189,15 @@ void Matrix::refresh()
         if (routing::isRemote (*p.track) && (page == inputs || session.isMyRemote (p.track->id)))
             continue;                   // it has no input, and mine is not heard here
         const Row r { p.track->id, p.track->str ("name"), p.depth, (int) p.track->num ("colour"), routing::isBus (*p.track), kind == "midi" };
-        if (page != inputs || ! r.bus)
+        if (page != inputs || ! (r.bus || pads::isPad (d, r.id)))
             rows.push_back (r);
-        if (page != inputs && r.bus)
+        if (page != inputs && (r.bus || (page == outputs && routing::isRack (*p.track) && ! pads::all (d, r.id).empty())))
             columns.push_back ({ r.id, r.name, false, r.colour });
     }
     if (page == outputs)
     {
-        for (auto& card : session.engine().getOutputs())
-            columns.push_back ({ card.id, card.name, true, -1 });
+        for (auto& o : cardOutputs())
+            columns.push_back ({ o.id, o.name, true, -1 });
     }
 
     float longest = 40;
@@ -161,10 +221,10 @@ Matrix::Cell Matrix::cellOf (const Row& r, const Column& c) const
     const auto& d = session.doc();
     if (pages.get() == inputs)
     {
-        for (auto& i : session.inputs())
+        for (auto& i : cardInputs())
             if (i.id == c.id && i.midi != r.midi)
                 return Cell::impossible;
-        return session.inputOf (r.id).id == c.id ? Cell::connected : Cell::possible;
+        return inputIn (r.id) == c.id ? Cell::connected : Cell::possible;
     }
     if (r.id == c.id)
         return Cell::impossible;
@@ -176,16 +236,16 @@ Matrix::Cell Matrix::cellOf (const Row& r, const Column& c) const
         return edits::addSend (d, r.id, c.id).empty() ? Cell::impossible : Cell::possible;
     }
 
-    const auto card = session.outputOf (r.id).id;
+    const auto direct = outputIn (r.id);
     if (c.personal)
-        return card == c.id ? Cell::connected
-             : r.id != Document::masterId && c.id == session.engine().getMasterOutput().id ? Cell::impossible : Cell::possible;     // there through the master
+        return direct == c.id ? Cell::connected
+             : r.id != Document::masterId && c.id == masterIn() ? Cell::impossible : Cell::possible;     // there through the master
     if (r.id == Document::masterId)
         return Cell::impossible;
     const auto folder = routing::folderOf (d, r.id), set = d.find (r.id)->str ("output");
     const auto now = d.find (set) != nullptr ? set : folder.isNotEmpty() ? folder : String (Document::masterId);
     if (now == c.id)
-        return card.isEmpty() ? Cell::connected : Cell::possible;
+        return direct.isEmpty() ? Cell::connected : Cell::possible;
     return c.id == folder || c.id == Document::masterId || ! edits::setOutput (d, r.id, c.id).empty() ? Cell::possible : Cell::impossible;
 }
 
@@ -209,13 +269,21 @@ void Matrix::toggle (int row, int column, bool connect)
         after.apply ({ "scratch", {}, changes });
         all.insert (all.end(), changes.begin(), changes.end());
     };
+    const auto setOut = [this] (const String& track, const String& id)
+    {
+        if (whose.isEmpty())                session.setOutput (track, id);
+        else if (outputIn (track) != id)    session.connectAt (person(), track, true, id);
+    };
     for (auto& r : meant)
     {
         const auto state = cellOf (r, c);
         if (state == Cell::impossible || (state == Cell::connected) == connect)
             continue;
         if (page == inputs)
-            session.setInput (r.id, c.id);
+        {
+            if (whose.isEmpty())    session.setInput (r.id, c.id);
+            else                    session.connectAt (person(), r.id, false, c.id);
+        }
         else if (page == sends && connect)
             also (edits::addSend (after, r.id, c.id));
         else if (page == sends)
@@ -225,10 +293,10 @@ void Matrix::toggle (int row, int column, bool connect)
                     also ({ Change::del (s->id) });
         }
         else if (c.personal)
-            session.setOutput (r.id, connect ? c.id : String());
+            setOut (r.id, connect ? c.id : String());
         else if (connect)               // it always goes somewhere: a connection is only replaced by another one
         {
-            session.setOutput (r.id, {});
+            setOut (r.id, {});
             const auto folder = routing::folderOf (after, r.id);
             also (edits::setOutput (after, r.id, c.id == folder || (folder.isEmpty() && c.id == Document::masterId) ? String() : c.id));
         }
@@ -249,7 +317,8 @@ void Matrix::hover (Point<int> cell)
 
 void Matrix::resized()
 {
-    pages.setBounds (12, 10, 270, 26);
+    pages.setBounds (12, 10, 250, 26);
+    card.setBounds (270, 10, 170, 26);
     view.setBounds (getLocalBounds().withTrimmedTop (top + headHeight).withTrimmedLeft (namesWidth).withTrimmedBottom (6).withTrimmedRight (6));
 }
 
@@ -261,7 +330,7 @@ void Matrix::paint (Graphics& g)
 
     // what the colours mean
     g.setFont (look::font (9.5f));
-    int x = 300;
+    int x = pages.get() == sends ? 270 : 452;
     const auto legend = [&] (const String& text, Colour colour)
     {
         g.setColour (colour);
@@ -273,7 +342,7 @@ void Matrix::paint (Graphics& g)
     if (pages.get() != inputs)
         legend ("FOR EVERYBODY", look::orange);
     if (pages.get() != sends)
-        legend ("ONLY YOUR SOUND CARD", look::cyan);
+        legend (whose.isEmpty() ? String ("ONLY YOU") : "ONLY " + whose.toUpperCase(), look::cyan);
 
     {
         // names of the columns, leaning

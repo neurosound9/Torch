@@ -42,22 +42,19 @@ bool eachPiece (juce::int64 length, Visit visit)
     return true;
 }
 
-/** All channels, or only one of them. */
-bool convert (juce::AudioFormatReader& in, juce::AudioFormat& format, const File& target, int bits, int only = -1)
+bool convert (juce::AudioFormatReader& in, juce::AudioFormat& format, const File& target, int bits)
 {
     target.deleteFile();
     auto stream = std::make_unique<juce::FileOutputStream> (target);
     if (! stream->openedOk())
         return false;
-    std::unique_ptr<juce::AudioFormatWriter> out (format.createWriterFor (stream.get(), in.sampleRate, only >= 0 ? 1 : in.numChannels, bits, {}, 5));
+    std::unique_ptr<juce::AudioFormatWriter> out (format.createWriterFor (stream.get(), in.sampleRate, in.numChannels, bits, {}, 5));
     if (out == nullptr)
         return false;
     stream.release();
 
     Block block ((int) in.numChannels);
     std::vector<const int*> from (block.pointers.begin(), block.pointers.end());
-    if (only >= 0)
-        from = { block.pointers[(size_t) only] };
     from.push_back (nullptr);
     return eachPiece (in.lengthInSamples, [&] (juce::int64 at, int n) { return block.read (in, at, n) && out->write (from.data(), n); });
 }
@@ -94,20 +91,6 @@ bool toFlac (const File& source, const File& target)
         return true;
     target.deleteFile();
     return false;
-}
-
-bool toMono (const File& source, int channel, const File& target)
-{
-    auto in = open (source);
-    if (in == nullptr || in->lengthInSamples <= 0 || ! juce::isPositiveAndBelow (channel, (int) in->numChannels))
-        return false;
-    target.getParentDirectory().createDirectory();
-    juce::WavAudioFormat wav;
-    // 32 bits in a WAV are floating point numbers
-    const bool worked = convert (*in, wav, target, in->usesFloatingPointData ? 32 : juce::jlimit (16, 24, (int) in->bitsPerSample), channel);
-    if (! worked)
-        target.deleteFile();
-    return worked;
 }
 
 bool toWav (const File& source, const File& target)

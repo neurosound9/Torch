@@ -14,6 +14,12 @@ double barLength (const Document& d)
 double beatsToSeconds (const Document& d, double beats)       { return d.tempo().secondsAt (beats); }
 double secondsToBeats (const Document& d, double seconds)     { return d.tempo().beatAt (seconds); }
 
+int channelOf (const Entity& clip, int channels)
+{
+    const int side = juce::roundToInt (clip.num ("side"));
+    return side > 0 && channels > 1 ? side - 1 : -1;
+}
+
 Span spanOf (const Document& d, const Entity& c)
 {
     return { beatsToSeconds (d, c.num ("start")),
@@ -61,6 +67,11 @@ Changes addTrack (const Document& d, const String& kind, const String& name, Str
     Changes out { Change::add (track, "track", { { "name", name }, { "kind", kind }, { "order", nextOrder (tracks) },
                                                  { "colour", (double) (tracks.size() % 6) },
                                                  { "playlist", kind == "audio" ? playlist : String() } }) };
+    if (kind == "pads")
+    {
+        out.front().props["kind"] = "midi";
+        out.front().props["rack"] = true;
+    }
     if (kind == "audio")
         out.push_back (Change::add (playlist, "playlist", { { "parent", track }, { "name", name + ".01" } }));
     return out;
@@ -680,7 +691,7 @@ Changes heal (const Document& d, const std::set<String>& clips)
             if (fits && c->type == "audio")
             {
                 fits = std::abs (last->num ("offset") + last->num ("length") - c->num ("offset")) < 1.0e-4;
-                for (auto* key : { "file", "gain", "eq", "warp", "tempo", "stretch", "pitch", "pins" })
+                for (auto* key : { "file", "side", "gain", "eq", "warp", "tempo", "stretch", "pitch", "pins" })
                     fits = fits && last->str (key) == c->str (key) && std::abs (last->num (key) - c->num (key)) < 1.0e-9;
             }
             if (! fits)

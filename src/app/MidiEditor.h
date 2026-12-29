@@ -99,6 +99,8 @@ private:
     juce::String held, heldClip, laneKey;           ///< the note in the hand, and the lane that is being drawn in
     juce::String justMade;                          ///< the note that the last click made
     int laneIndex = -1, lastScreenY = 0;
+    bool drawsRange = false;                        ///< on the ruler
+    nd::Loop newLoop;
     bool copying = false, justOne = false, together = false, inHand = false;
     std::map<juce::String, juce::String> copies;
     std::map<double, double> dots;                  ///< drawn in a lane: beats of the clip and values
@@ -145,7 +147,10 @@ private:
     const nd::Entity* noteAt (juce::Point<float>, Part* = nullptr) const;
     const nd::Entity* clipFor (double beat) const;
 
+    juce::String rack() const;
     void collectRows();
+    /** There is a scale, and it is not in it. */
+    bool isOutside (int pitch) const;
     void fitNotes();
     void moved();                                   ///< zoom or place were changed here
     void layoutBars();

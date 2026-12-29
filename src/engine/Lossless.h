@@ -20,9 +20,6 @@ bool toFlac (const File& source, const File& target);
 /** Writes a WAV with exactly the same samples. */
 bool toWav (const File& source, const File& target);
 
-/** Writes one channel as a mono WAV with exactly the same samples. */
-bool toMono (const File& source, int channel, const File& target);
-
 /** Whether two files hold exactly the same samples, whatever they are packed in. */
 bool same (const File&, const File&);
 

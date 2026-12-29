@@ -33,10 +33,13 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - Several people can record at the same time, each on their own audio interface
 - **Remote tracks** stream live playing or a full mix, in a low-latency or a high-quality mode
 - **Live MIDI:** play a keyboard for everyone in the session; the notes run through the track's plugin on each person's own computer
+- **MULTI REC:** one REC button starts recording for everyone at once
+- Change the inputs and outputs of a colleague's sound card, after they allow it, and run a connection check before the session
+- Take tracks, clips and plugins from your own variant of the project into the shared one
 - Built-in voice chat with neural noise removal, text chat with files, camera and screen sharing
 - Observer role, host handover, and clear conflict rules: if two people change the same thing at once, the host's version stays
 - Undo history of your own, which leaves other people's later changes alone
-- Files pass from person to person in a chain, are verified by hash, and yield bandwidth to voice and edits
+- Files arrive in pieces from everyone who already has them, are verified by hash, and yield bandwidth to voice and edits
 
 ## Editing and recording
 
@@ -45,7 +48,9 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - Pencil for automation, tempo and the waveform itself, down to single samples; source files are never altered
 - Warp with tempo detection, hits to grid, markers and three stretch modes, plus transposition
 - Six-band EQ on every clip, silence removal, consolidate
-- MIDI editor with velocity and controller lanes, quantise with swing, scale highlighting and note retrigger
+- **Pad Rack:** drum pads with a sampler, choke groups and a mixer channel per pad
+- Computer keyboard as a MIDI input, `.mid` export
+- MIDI editor with velocity and controller lanes, quantise with swing, scale view and note retrigger
 - Tempo curve, markers, grid down to 1/64 with triplets and dotted values
 - Key layouts modelled on Pro Tools, Reaper, Studio One, FL Studio and Ableton Live, all remappable
 - Touch screen support on Windows
@@ -56,6 +61,8 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - ARA 2 for plugins such as Melodyne
 - Folders that act as buses, aux tracks, pre and post fader sends, groups, routing matrix, multiple hardware outputs
 - Automation of volume, pan, sends and plugin parameters, with live writing
+- Sidechain for plugins that have the input
+- MIDI Clock output per device, OSC in and out, and a TouchDesigner plugin that receives sound, notes and mixer state
 - Track freeze, MIDI mapping, Ableton Link, and following external MIDI Clock and MTC
 - Rendering of mix, tracks and buses to WAV, FLAC or MP3, with LUFS or peak targets and a true-peak report
 
@@ -63,14 +70,14 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 
 | Direction | Formats |
 | --- | --- |
-| Import | Pro Tools `.ptx` (10 and newer), Reaper `.rpp`, Ableton Live `.als`, Studio One `.song`, FL Studio `.flp` and `.zip` (12 and newer) |
+| Import | Pro Tools `.ptx` (10 and newer), Reaper `.rpp`, Ableton Live `.als`, Studio One `.song`, FL Studio `.flp` and `.zip` (12 and newer), Cubase `.dawproject` (14 and newer) |
 | Export | AAF with embedded 24-bit audio, fades, clip gain and volume automation |
 
 Tracks, clips, fades, MIDI, levels, sends, markers and VST3 settings are carried over where the source format allows it. After an import TORCH lists whatever could not be transferred. Built-in devices of other DAWs have no counterpart here.
 
 ## Assistant
 
-Type or say what should happen, such as "vocal down 3 dB" or "loop bars 9 to 17". TORCH carries it out, shows each action, and undoes the whole request in one step. It works with a local model in LM Studio or any server with an OpenAI-compatible API. Speech is recognised on your own computer by Whisper, with a one-time model download of 547 MB.
+Type or say what should happen, such as "vocal down 3 dB" or "loop bars 9 to 17". TORCH carries it out, shows each action, and undoes the whole request in one step. It works with a local model in LM Studio, with ChatGPT or Claude through your own API key, or with any server with an OpenAI-compatible API. Speech is recognised on your own computer by Whisper, with a one-time model download of 547 MB.
 
 ## Requirements
 
@@ -83,7 +90,7 @@ The source also contains a build script for macOS 11 and newer. Ready-made build
 
 ## Installation
 
-1. Download `TORCH-0.33.0-Windows.zip` from [Releases](../../releases).
+1. Download `TORCH-0.34.0-Windows.zip` from [Releases](../../releases).
 2. Unpack it and start `TORCH.exe`. There is no installer.
 3. If Windows Firewall asks, allow TORCH on your private network so that others can find your project.
 
@@ -94,6 +101,7 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 | `TORCH.exe` | The DAW |
 | `TORCHLink.exe` | The internet connection, started by TORCH when needed |
 | `TORCHServer.exe` | Optional: keeps a project available on an always-on computer |
+| `TORCH-TouchDesigner.dll` | Optional: the plugin for TouchDesigner |
 
 ## First session
 
@@ -101,13 +109,13 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 2. Click the torch at the top right and choose **Copy the invite**.
 3. Your partner pastes it on the start screen and presses **JOIN**.
 
-An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; 0.33 also works with 0.31 and 0.32, except for live MIDI, which needs 0.33 on both sides.
+An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; 0.34 does not share a session with older versions. Projects from 0.30 and newer open.
 
 **Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md)
 
 ## Good to know
 
-- TORCH is at version 0.33 and under active development. Keep backups of important work.
+- TORCH is at version 0.34 and under active development. Keep backups of important work.
 - The project is reachable while the host has it open, or permanently through `TORCHServer`.
 - Audio is computed 150 ms ahead so that heavy plugins do not interrupt playback. The buffer is bypassed on record-ready tracks.
 - Direct connections depend on both networks. Through a relay, edits work normally but large files are slow.
@@ -125,4 +133,6 @@ Copyright © 2026 Vladyslav Rybalkin (neurosound).
 
 TORCH is licensed under the [GNU General Public License, version 3 or later](LICENSE). It comes **without any warranty**, and the author is not liable for damages arising from its use, to the extent permitted by applicable law; see sections 15 to 17 of the licence. The components it is built on are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Pro Tools, Reaper, Ableton Live, Studio One, FL Studio, Melodyne and other product names are trademarks of their owners. They are mentioned only to describe compatibility; TORCH is not affiliated with or endorsed by them. VST and ASIO are trademarks of Steinberg Media Technologies GmbH.
+The TouchDesigner plugin in [touchdesigner/](touchdesigner/) is a separate program that shares no code with TORCH. It is under the MIT licence, except the files in `touchdesigner/derivative`, which belong to Derivative Inc. and are under their Shared Use License; see [touchdesigner/LICENSE.txt](touchdesigner/LICENSE.txt).
+
+Pro Tools, Reaper, Ableton Live, Studio One, FL Studio, Cubase, TouchDesigner, ChatGPT, Claude, Melodyne and other product names are trademarks of their owners. They are mentioned only to describe compatibility; TORCH is not affiliated with or endorsed by them. VST and ASIO are trademarks of Steinberg Media Technologies GmbH.

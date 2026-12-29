@@ -53,6 +53,74 @@ std::vector<MidiPart> readMidiFile (const juce::File& f, double bpm)
     return out;
 }
 
+bool writeMidiFile (const Document& d, const std::vector<String>& clips, bool fromStart, const juce::File& to)
+{
+    constexpr int ticks = 960;
+    std::map<String, std::vector<const Entity*>> byTrack;
+    std::vector<String> order;
+    double from = 1.0e12;
+    for (auto& id : clips)
+        if (auto* c = d.find (id); c != nullptr && c->type == "midi")
+        {
+            auto* holder = d.find (c->parent());
+            const auto track = holder != nullptr && holder->type == "playlist" ? holder->parent() : c->parent();
+            if (byTrack.count (track) == 0)
+                order.push_back (track);
+            byTrack[track].push_back (c);
+            from = juce::jmin (from, c->num ("start"));
+        }
+    if (byTrack.empty())
+        return false;
+    if (fromStart)
+        from = 0;
+    const auto at = [from] (juce::MidiMessage m, double beat) { m.setTimeStamp (juce::jmax (0.0, std::round ((beat - from) * ticks))); return m; };
+
+    juce::MidiFile file;
+    file.setTicksPerQuarterNote (ticks);
+    juce::MidiMessageSequence master;
+    const auto& tempo = d.tempo();
+    master.addEvent (juce::MidiMessage::timeSignatureMetaEvent (juce::jmax (1, (int) d.project().num ("sigNum")), juce::jmax (1, (int) d.project().num ("sigDen"))));
+    master.addEvent (juce::MidiMessage::tempoMetaEvent (juce::roundToInt (6.0e7 / tempo.bpmAt (from))));
+    for (auto& s : tempo.steps())
+        if (s.beat > from)
+            master.addEvent (at (juce::MidiMessage::tempoMetaEvent (juce::roundToInt (6.0e7 / s.bpm)), s.beat));
+    file.addTrack (master);
+
+    for (auto& id : order)
+    {
+        auto* track = d.find (id);
+        juce::MidiMessageSequence out;
+        if (track != nullptr)
+            out.addEvent (juce::MidiMessage::textMetaEvent (3, track->str ("name")));
+        for (auto* c : byTrack[id])
+        {
+            const auto start = c->num ("start"), length = c->num ("length");
+            for (auto* e : d.childrenOfType (c->id, "cc"))
+                if (e->num ("start") < length)
+                    out.addEvent (at (midi::messageOf (e->str ("key"), e->num ("value"), 1), start + e->num ("start")));
+            for (auto* n : d.childrenOfType (c->id, "note"))
+                if (n->num ("start") < length)
+                {
+                    const auto pitch = juce::jlimit (0, 127, (int) n->num ("pitch"));
+                    const auto begin = at (juce::MidiMessage::noteOn (1, pitch, (juce::uint8) juce::jlimit (1, 127, juce::roundToInt (n->num ("velocity")))), start + n->num ("start"));
+                    auto end = at (juce::MidiMessage::noteOff (1, pitch), start + juce::jmin (length, n->num ("start") + n->num ("length")));
+                    end.setTimeStamp (juce::jmax (end.getTimeStamp(), begin.getTimeStamp() + 1));
+                    out.addEvent (begin);
+                    out.addEvent (end);
+                }
+        }
+        out.sort();
+        file.addTrack (out);
+    }
+    juce::TemporaryFile temporary (to);
+    {
+        juce::FileOutputStream stream (temporary.getFile());
+        if (! stream.openedOk() || ! file.writeTo (stream, 1))
+            return false;
+    }
+    return temporary.overwriteTargetFileWithTemporary();
+}
+
 Changes edits::addMidiParts (const Document& d, const std::vector<MidiPart>& parts, const String& trackId, double beat, std::set<String>* added)
 {
     Changes out;

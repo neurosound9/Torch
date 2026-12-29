@@ -437,7 +437,7 @@ juce::Result ProjectFolder::saveCopy (const Document& d, const File& target) con
     int missing = 0;
     std::set<String> done;
     for (auto& [id, e] : d.all())
-        for (auto* key : { "file", "state", "origin", "frozen" })
+        for (auto* key : { "file", "state", "origin", "sample", "frozen" })
             if (const auto name = e.str (key); Document::isValidSharedFile (name) && done.insert (name).second)
             {
                 const auto source = fileFor (name), part = copy.partFor (name);

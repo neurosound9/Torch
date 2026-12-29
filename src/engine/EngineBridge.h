@@ -21,6 +21,16 @@ struct StreamSink
     virtual void stream (const String& remote, const juce::AudioBuffer<float>&, int numSamples, double sampleRate, double age) = 0;
 };
 
+/** Gets what single tracks play, for other programs. */
+struct ShowSink
+{
+    virtual ~ShowSink() = default;
+    /** On the audio thread: a track or the master behind its fader. "due": monotonicMs() when its beginning is heard. */
+    virtual void sound (const String& track, const juce::AudioBuffer<float>&, int numSamples, double sampleRate, double due) = 0;
+    /** On any of the audio threads: a note or controller, from a clip or played live. An allNotesOff when the song jumps. */
+    virtual void note (const String& track, const juce::MidiMessage&, double due) = 0;
+};
+
 /** Adds sound to a track from outside, before its plugins. */
 struct TrackFiller
 {
@@ -65,8 +75,17 @@ public:
     {
         String id, name;
         bool midi = false;
+        bool stereo = false;
     };
     std::vector<Input> getInputs();
+    /** The id of the computer keyboard among them. What is played on it comes in here, from any thread. */
+    static constexpr const char* computerKeys = "torch-computer-keyboard";
+    void playKeys (const juce::MidiMessage&);
+
+    /** What each MIDI device may say, whether its clock counts, and which of them are led. By the id of the device. */
+    struct MidiDevice { String id, name; };
+    std::vector<MidiDevice> getMidiDevices (bool outputs) const;
+    void setMidiRules (std::map<String, MidiRules> inputs, std::map<String, MidiRules> outputs);
 
     /** What this person does with the input of a track. Everybody records with their own sound card. */
     struct TrackInput
@@ -90,6 +109,10 @@ public:
     std::vector<LivePeak> takeLivePeaks (const String& track);
     static constexpr int livePeakSize = 256;    ///< samples
 
+    /** The notes that have come in since the recording began, where they will be. One that is still held grows. */
+    struct LiveNote { int pitch = 60; double start = 0, length = 0; bool held = false; };
+    std::vector<LiveNote> getLiveNotes (const String& track);
+
     /** What goes to the others over a remote track, mixed together. */
     struct Stream
     {
@@ -100,6 +123,8 @@ public:
     };
     /** The sink has to outlive this. */
     void setStreams (std::map<String, Stream>, StreamSink&);
+    /** The sink has to outlive this, or is taken away with nullptr. */
+    void setShow (std::set<String> soundOf, std::set<String> notesOf, ShowSink*);
     /** These tracks go straight to the output of the master, past its plugins and its fader. */
     void setPastMaster (std::set<String> tracks);
     /** If there are any, nothing else is heard. Like a solo, beside that of the person. */
@@ -251,6 +276,8 @@ public:
     /** By how many samples a plugin delays what goes through it. The engine makes up for that everywhere else, also while
         the plugin is bypassed, so that nothing jumps. */
     int delayOf (const String& insertId) const;
+    /** Whether another track can feed a sidechain input of it. */
+    bool hasSidechain (const String& insertId) const;
     /** What it is working at now. */
     double sampleRate() const;
 

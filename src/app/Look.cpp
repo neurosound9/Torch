@@ -521,6 +521,17 @@ void paintRecordSign (Graphics& g, Rectangle<float> r, const RecordSign& mode, C
         g.setFont (font (8.5f));
         g.drawText (String (mode.bars), r.reduced (3, 2), Justification::topRight, false);
     }
+    if (mode.multi)
+    {
+        g.setColour (ink);
+        g.setFont (font (8.5f));
+        g.drawText ("M", r.reduced (3, 2), Justification::topLeft, false);
+    }
+    if (mode.person.isNotEmpty())
+    {
+        g.setColour (person (mode.person));
+        g.fillRoundedRectangle (r.withTrimmedLeft (5).withTrimmedRight (5).removeFromBottom (5).removeFromTop (3), 1.5f);
+    }
 }
 
 void RecordButton::paintButton (Graphics& g, bool over, bool down)

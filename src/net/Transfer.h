@@ -39,7 +39,7 @@ private:
     /** How much came in the last so many ms. */
     struct Came
     {
-        const double span;
+        double span;
         std::deque<std::pair<double, double>> parts;
         double bytes = 0;
         double add (double now, double n);              // gives back the bytes in a second
@@ -87,6 +87,7 @@ struct Taking
     std::function<void (int bytes, juce::int64 at)> moved;
     std::shared_ptr<ProjectFolder::Arriving> arriving;  ///< if others may have it before it is complete
     std::function<Room()> room;                         ///< what this side of the line has to keep free
+    std::function<bool (const void*, size_t)> into;     ///< takes the bytes instead of the file
 
     bool run();
 };
@@ -95,7 +96,8 @@ struct Taking
 std::function<int (juce::int64, void*, int)> readerFor (ProjectFolder&, const juce::String& name, juce::int64& size, juce::String& place);
 /** Whether the content of a file is the one its name says. A long one takes seconds: "goOn" can end that, and then it is false. */
 bool isWhatItSays (const juce::File& content, const juce::String& name, const std::function<bool()>& goOn);
-/** Answers {"get"}: "missing", or "sending" and the file. False if the connection cannot be used any more. */
+/** "until": only that far; 0 is all of it. "pace": what is known of this connection from before, if it is kept.
+    Answers {"get"}: "missing", or "sending" and the file. False if the connection cannot be used any more. */
 bool giveFile (FrameSocket&, ProjectFolder&, const juce::String& name, juce::int64 offset, const std::function<bool()>& goOn,
-               const std::function<Room()>& room, const std::function<void (int bytes, juce::int64 at)>& moved, const juce::var& more = {});
+               const std::function<Room()>& room, const std::function<void (int bytes, juce::int64 at)>& moved, juce::int64 until = 0, Pace* pace = nullptr);
 } // namespace nd

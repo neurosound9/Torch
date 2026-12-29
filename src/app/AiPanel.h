@@ -27,7 +27,7 @@ private:
     Session& session;
     look::Button model { "MODEL", look::text, "Which neural network, where it runs and which language you speak" };
     look::Button devices { "DEVICES", look::text, "The microphone: the one of the voice chat" };
-    look::Button forget { "CLEAR", look::text, "Begins a new conversation. What was done in the project stays" };
+    look::Button forget { "CLEAR", look::text, "Begins a new conversation and forgets this one. What was done in the project stays" };
     juce::Viewport viewport;
     std::unique_ptr<Lines> lines;
     Input input;
@@ -40,7 +40,7 @@ private:
     void refresh();
     void showMenu();
     void openMenu();
-    void askForAddress();
+    void askForAddress (const juce::String& address);
     void changeListenerCallback (juce::ChangeBroadcaster*) override     { refresh(); }
     void timerCallback() override;
 };

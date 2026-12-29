@@ -10,18 +10,8 @@ ArmButton::ArmButton (Session& s, String id)
 {
     onClick = [this]
     {
-        if (! rightClick)
-            return session.toggleArmed (trackId);
-        // their inputs are asked for each time, as sound cards come and go
-        bool known = true;
-        for (auto& o : session.client().getOthers())
-        {
-            known = known && ! session.inputsOf (o.id).empty();
-            session.askInputsOf (o.id);
-        }
-        if (known)
-            return showMenu();
-        Timer::callAfterDelay (500, [safe = SafePointer<ArmButton> (this)] { if (safe != nullptr) safe->showMenu(); });
+        if (rightClick)     showMenu();
+        else                session.toggleArmed (trackId);
     };
 }
 
@@ -50,7 +40,6 @@ void ArmButton::showMenu()
     auto* t = session.doc().find (trackId);
     if (t == nullptr)
         return;
-    const bool midi = t->str ("kind") == "midi";
     PopupMenu m;
     if (auto* o = session.client().ownerOf (trackId))
     {
@@ -62,19 +51,11 @@ void ArmButton::showMenu()
     m.addSectionHeader ("HOW THIS TRACK RECORDS");
     m.addItem ("As the main record button", true, ! session.hasOwnRecordMode (trackId), [weak, id = trackId] { if (weak != nullptr) weak->forgetRecordMode (id); });
     addRecordModes (m, session, trackId);
-    m.addSectionHeader ("RECORD WITH SOMEBODY ELSE'S " + String (midi ? "KEYBOARD" : "SOUND CARD"));
+    m.addSectionHeader ("SWITCH ON FOR");
+    const auto* there = session.theirInput (trackId);
     for (auto& o : session.client().getOthers())
-    {
-        if (o.observer)
-            continue;
-        PopupMenu theirs;
-        for (auto& i : session.inputsOf (o.id))
-            if (i.midi == midi)
-                theirs.addItem (i.name, [weak, id = trackId, who = o.id, input = i.id] { if (weak != nullptr) weak->armAt (who, id, input, true); });
-        if (theirs.getNumItems() == 0)
-            theirs.addItem (session.inputsOf (o.id).empty() ? "No answer yet. Try again" : midi ? "No MIDI device there" : "No input there", false, false, nullptr);
-        m.addSubMenu (o.name, theirs);
-    }
+        if (! o.observer)
+            m.addItem (o.name + (there != nullptr && there->person == o.name ? "  (" + there->name + ")" : String()), [weak, id = trackId, who = o.id] { if (weak != nullptr) weak->armThere (who, id); });
     if (session.client().getOthers().empty())
         m.addItem ("Nobody else is here", false, false, nullptr);
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (this));
@@ -88,7 +69,7 @@ void ArmButton::refresh()
     auto* t = session.doc().find (trackId);
     show ({ session.isMerging (trackId) && ! (t != nullptr && t->str ("kind") == "midi" && session.isAdding (trackId)), session.isQuickPunch (trackId) });
     const auto now = recordModeText (session, trackId).trim();
-    setTooltip (owner.isEmpty() ? "Ready to record: this track takes the next recording from your sound card." + (now.isNotEmpty() ? " Now: " + now + "." : String()) + " Right-click: how it records, and from a colleague's sound card"
+    setTooltip (owner.isEmpty() ? "Ready to record: this track takes the next recording from your sound card." + (now.isNotEmpty() ? " Now: " + now + "." : String()) + " Right-click: how it records, and to switch it on for a colleague"
                                 : owner + " records on this track. Right-click to let it go");
     repaint();
 }

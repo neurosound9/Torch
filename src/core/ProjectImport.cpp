@@ -1,5 +1,6 @@
 #include "ProjectImport.h"
 #include "Effects.h"
+#include "Pads.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <set>
@@ -141,6 +142,80 @@ String ImportedProject::Plugin::knobFor (const Move& move) const
     return {};
 }
 
+importing::Marks importing::marksOf (const std::vector<std::pair<double, double>>& m, double seconds)
+{
+    // both have to grow
+    std::vector<std::pair<double, double>> good;
+    for (auto& x : m)
+        if (good.empty() || (x.first > good.back().first + 1.0e-6 && x.second > good.back().second + 1.0e-6))
+            good.push_back (x);
+    Marks out;
+    if (good.size() < 2)
+        return out;
+
+    const auto speed = [&] (size_t i) { return (good[i + 1].first - good[i].first) / (good[i + 1].second - good[i].second); };      // beats for a second
+    const auto last = good.size() - 2;
+    const auto fileStart = good[0].first - good[0].second * speed (0);
+
+    // Is there only one tempo? Then the clip needs no pins
+    const auto even = (good[good.size() - 1].first - good[0].first) / (good[good.size() - 1].second - good[0].second);
+    if (std::all_of (good.begin(), good.end(), [&] (auto& x) { return std::abs (good[0].second + (x.first - good[0].first) / even - x.second) < 0.0005; })
+        && std::abs (speed (last) / even - 1) < 0.002)
+    {
+        out.tempo = (good.size() > 2 ? even : speed (0)) * 60;
+        out.first = good[0].first - good[0].second * out.tempo / 60;
+        return out;
+    }
+
+    out.tempo = juce::jlimit (1.0, 400.0, good.size() > 2 ? (good[last].first - good[0].first) / (good[last].second - good[0].second) * 60 : even * 60);
+    out.first = fileStart;
+    std::vector<std::pair<double, double>> ties { { fileStart, 0.0 } };
+    ties.insert (ties.end(), good.begin(), good.end() - 1);
+    if (seconds > good[last].second)
+        ties.push_back ({ good[last].first + (seconds - good[last].second) * speed (last), seconds });
+    for (auto& [beat, second] : ties)
+        if (second >= 0 && (out.pins.empty() || (out.timeOf (beat) - out.pins.back().time >= warp::closest && second - out.pins.back().source >= warp::closest)))
+            out.pins.push_back ({ juce::jmax (0.0, out.timeOf (beat)), second });
+    return out;
+}
+
+bool importing::readPreset (const juce::MemoryBlock& m, ImportedProject::Plugin& plugin)
+{
+    // "VST3", version, 32 digits of the class, where the list of parts is: "List", number, then name, place and size of each
+    juce::MemoryInputStream in (m, false);
+    char mark[4] {}, digits[32] {};
+    in.read (mark, 4);
+    in.readInt();
+    in.read (digits, 32);
+    const auto list = in.readInt64();
+    if (std::memcmp (mark, "VST3", 4) != 0 || list < 48 || list > (juce::int64) m.getSize() - 8)
+        return false;
+    plugin.uid = ImportedProject::Plugin::uidOf (String (digits, 32));
+    in.setPosition (list + 4);
+    const auto count = juce::jlimit (0, 64, in.readInt());
+    for (int i = 0; i < count; ++i)
+    {
+        in.read (mark, 4);
+        const auto from = in.readInt64(), size = in.readInt64();
+        if (from < 0 || size < 0 || from + size > (juce::int64) m.getSize())
+            return false;
+        if (std::memcmp (mark, "Comp", 4) == 0)
+            plugin.component = { juce::addBytesToPointer (m.getData(), from), (size_t) size };
+        else if (std::memcmp (mark, "Cont", 4) == 0)
+            plugin.controller = { juce::addBytesToPointer (m.getData(), from), (size_t) size };
+    }
+    return ! plugin.component.isEmpty();
+}
+
+File importing::emptyFolder()
+{
+    const auto folder = File::getSpecialLocation (File::tempDirectory).getChildFile ("Torch import");
+    folder.deleteRecursively();
+    const auto place = folder.getChildFile (juce::Uuid().toString());
+    place.createDirectory();
+    return place;
+}
+
 bool ImportedProject::Plugin::isSameName (const String& a, const String& b)
 {
     const auto plain = [] (String s)
@@ -159,7 +234,8 @@ namespace
 struct Program { const char* ending; const char* name; bool (*read) (const File&, ImportedProject&); };
 constexpr Program programs[] { { "rpp", "Reaper", importing::readReaper }, { "als", "Ableton Live", importing::readAbleton },
                                { "song", "Studio One", importing::readStudioOne }, { "ptx", "Pro Tools", importing::readProTools },
-                               { "flp", "FL Studio", importing::readFlStudio }, { "zip", "FL Studio", importing::readFlStudio } };
+                               { "flp", "FL Studio", importing::readFlStudio }, { "zip", "FL Studio", importing::readFlStudio },
+                               { "dawproject", "DAWproject", importing::readDawProject } };
 
 const Program* find (const File& f)
 {
@@ -170,7 +246,7 @@ const Program* find (const File& f)
 }
 } // namespace
 
-const char* ImportedProject::endings()                  { return "rpp;als;song;ptx;flp;zip"; }
+const char* ImportedProject::endings()                  { return "rpp;als;song;ptx;flp;zip;dawproject"; }
 bool ImportedProject::isProject (const File& f)         { return find (f) != nullptr; }
 String ImportedProject::programOf (const File& f)       { auto* p = find (f); return p != nullptr ? p->name : ""; }
 
@@ -212,7 +288,8 @@ bool ImportedProject::read (const File& f, ImportedProject& p)
     auto* from = find (f);
     if (from == nullptr || ! from->read (f, p))
         return false;
-    p.program = from->name;
+    if (p.program.isEmpty())
+        p.program = from->name;
     p.skipped = condensed (p.skipped);
     // Recorded movements have a point for every moment. A tenth of a dB does not need one
     for (auto& t : p.tracks)
@@ -264,10 +341,21 @@ bool ImportedProject::prepare (const File& f) const
 std::vector<File> ImportedProject::files() const
 {
     std::vector<File> out;
+    const auto take = [&out] (const File& f)
+    {
+        if (f != File() && std::find (out.begin(), out.end(), f) == out.end())
+            out.push_back (f);
+    };
     for (auto& t : tracks)
+    {
         for (auto& i : t.items)
-            if (std::find (out.begin(), out.end(), i.file) == out.end())
-                out.push_back (i.file);
+            take (i.file);
+        for (auto& x : t.plugins)
+            take (x.sound);
+        for (auto& pad : t.pads)
+            for (auto& x : pad.plugins)
+                take (x.sound);
+    }
     return out;
 }
 
@@ -327,21 +415,22 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
     enum class Which { all, effects, instrument };
     const auto insertAll = [&] (const std::vector<Plugin>& chain, const String& onto, const String& where, Which which)
     {
-        if (! inserter)
-            return;
         int count = 0;
         bool played = false;
         for (auto& p : chain)
         {
             if ((which == Which::effects && p.instrument) || (which == Which::instrument && ! p.instrument))
                 continue;
-            const auto made = inserter (p);
+            const bool sampler = p.sound != File();
+            if (! inserter && ! sampler)
+                continue;
+            const auto made = sampler ? Insert { pads::sampler, {}, {} } : inserter (p);
             if (made.note.isNotEmpty())
                 remark (made.note, where);
             const auto ref = PluginRef::parse (made.effect);
-            if (! ref)
+            if (! ref && ! sampler)
                 continue;
-            const bool instrument = ref->instrument;
+            const bool instrument = sampler || ref->instrument;
             if (instrument && (which == Which::effects || played))
                 { remark (p.name + (played ? ": a track has one instrument" : ": an instrument, and this is not a MIDI track"), where); continue; }
             if (count == edits::maxInserts)
@@ -353,6 +442,13 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
             if (made.state.isNotEmpty())
                 props["state"] = props["origin"] = made.state;
             const auto insert = newId();
+            if (sampler)
+            {
+                auto& all = Effect::find (pads::sampler)->knobs;
+                for (auto& [k, value] : p.sampler)
+                    props["p" + String (k)] = all[(size_t) k].toProportion (value);
+                places.samplers.push_back ({ p.sound.getFullPathName(), insert });
+            }
             out.push_back (Change::add (insert, "insert", props));
             ++count;
 
@@ -417,7 +513,7 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
             insertAll (t.plugins, folderIds[n], t.name, Which::effects);
         }
         // a track that only has an instrument is there to be played
-        const bool midi = t.isMidi || ! t.midi.empty() || (! t.isFolder && t.items.empty()
+        const bool midi = t.isMidi || ! t.pads.empty() || ! t.midi.empty() || (! t.isFolder && t.items.empty()
                                                && std::any_of (t.plugins.begin(), t.plugins.end(), [] (auto& p) { return p.instrument; }));
         const bool aux = ! t.isFolder && t.items.empty() && ! midi && (t.isBus || ! t.receives.empty());
         if (aux)
@@ -449,9 +545,19 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
         if (midi)
         {
             const auto track = add (t.name + (t.items.empty() ? "" : " MIDI"), "midi", ! t.isFolder, around);
+            if (! t.pads.empty())
+                out.push_back (Change::set (track, { { "rack", true } }));
             if (t.items.empty() && ! t.isFolder)
                 soundIds[n] = track;
-            insertAll (t.plugins, track, t.name, t.isFolder ? Which::instrument : Which::all);
+            insertAll (t.plugins, track, t.name, t.isFolder ? Which::instrument : t.pads.empty() ? Which::all : Which::effects);
+            for (auto& pad : t.pads)
+            {
+                const auto id = newId();
+                out.push_back (Change::add (id, "track", { { "name", pad.name }, { "kind", "midi" }, { "order", order++ }, { "folder", track }, { "pad", pad.note }, { "padKey", pad.key }, { "choke", pad.choke },
+                                                           { "colour", pad.colour >= 0 ? anyColour + pad.colour : t.colour >= 0 ? anyColour + t.colour : shade },
+                                                           { "volume", juce::jlimit (-60.0, 6.0, pad.volumeDb) }, { "pan", juce::jlimit (-1.0, 1.0, pad.pan) }, { "mute", pad.mute } }));
+                insertAll (pad.plugins, id, t.name + ": " + pad.name, Which::all);
+            }
             for (auto& m : t.midi)
             {
                 if (m.length < 0.001)
@@ -516,6 +622,9 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
 Changes ImportedProject::clipsOf (const File& file, const Shared& shared, const Places& places) const
 {
     Changes out;
+    for (auto& [path, insert] : places.samplers)
+        if (path == file.getFullPathName())
+            out.push_back (Change::set (insert, { { "sample", shared.name } }));
     for (size_t n = 0; n < tracks.size() && n < places.playlists.size(); ++n)
         for (auto& i : tracks[n].items)
         {

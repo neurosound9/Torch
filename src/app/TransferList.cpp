@@ -123,7 +123,39 @@ String TransferList::personText (int id) const
     return p != nullptr ? p->name : String ("Somebody who has left");
 }
 
+String TransferList::wayText (const Session::Transfer& t) const
+{
+    StringArray from, to;
+    for (auto g : t.from)
+        from.addIfNotAlreadyThere (personText (g));
+    for (auto& r : t.to)
+        to.addIfNotAlreadyThere (personText (r.person));
+    return from.joinIntoString (", ") + " to " + to.joinIntoString (", ");
+}
+
+String TransferList::eachText (const Session::Transfer& t) const
+{
+    StringArray lines;
+    for (auto& r : t.to)
+    {
+        const auto size = jmax (t.size, r.size);
+        lines.add (personText (r.person) + ": " + (size > 0 ? String (r.state == State::done ? 100 : jlimit (0, 99, (int) (100 * r.at / size))) + "%, " : String()) + stateOf (t, r).first
+                   + (r.state == State::active && r.speed > 0 ? ", " + Session::speedText (r.speed) : String()));
+    }
+    return lines.joinIntoString ("\n");
+}
+
 std::pair<String, Colour> TransferList::stateOf (const Session::Transfer& t) const
+{
+    // of those who are furthest from having it, the one where something moves
+    const Session::Transfer::Receiver* shown = nullptr;
+    for (auto& r : t.to)
+        if (r.state == t.state && (shown == nullptr || r.speed > shown->speed))
+            shown = &r;
+    return shown != nullptr ? stateOf (t, *shown) : std::pair (String(), look::dim);
+}
+
+std::pair<String, Colour> TransferList::stateOf (const Session::Transfer& all, const Session::Transfer::Receiver& t) const
 {
     switch (t.state)
     {
@@ -132,12 +164,11 @@ std::pair<String, Colour> TransferList::stateOf (const Session::Transfer& t) con
         case State::queued:     return { "In the queue", look::dim };
         case State::active:     break;
     }
-    for (auto id : { t.from, t.to })
-        if (const auto* p = session.client().personCalled (id); p != nullptr && p->weak)
-            return { "Weak connection", look::red };
+    if (const auto* p = session.client().personCalled (t.person); p != nullptr && p->weak)
+        return { "Weak connection", look::red };
     if (t.speed <= 0)
-        return { t.size > 0 && t.at >= t.size ? "Being checked" : "Waiting for data", look::yellow };
-    return { t.to == 0 ? "Receiving" : t.from == 0 ? "Sending" : "Under way", look::orange };
+        return { all.size > 0 && t.at >= all.size ? "Being checked" : "Waiting for data", look::yellow };
+    return { t.person == 0 ? "Receiving" : std::find (t.from.begin(), t.from.end(), 0) != t.from.end() ? "Sending" : "Under way", look::orange };
 }
 
 void TransferList::paintRowBackground (Graphics& g, int row, int, int, bool)
@@ -155,7 +186,7 @@ void TransferList::paintCell (Graphics& g, int row, int column, int w, int h, bo
     {
         if (t.size <= 0)
             return;
-        const auto part = jlimit (0.0, 1.0, (double) t.at / (double) t.size);
+        const auto part = jlimit (0.0, 1.0, t.part);
         const auto bar = Rectangle<float> (8, (float) h / 2 - 3, (float) w - 58, 6);
         g.setColour (look::control);
         g.fillRoundedRectangle (bar, 3);
@@ -171,8 +202,8 @@ void TransferList::paintCell (Graphics& g, int row, int column, int w, int h, bo
     const auto text = column == nameColumn ? t.name
                     : column == sizeColumn ? (t.size > 0 ? Session::sizeText (t.size) : String ("not known"))
                     : column == speedColumn ? (moves ? Session::speedText (t.speed) : String())
-                    : column == timeColumn ? (moves ? Session::waitText ((double) (t.size - t.at) / t.speed) : String())
-                    : column == wayColumn ? personText (t.from) + " to " + personText (t.to) : state;
+                    : column == timeColumn ? (moves ? Session::waitText ((double) t.left / t.speed) : String())
+                    : column == wayColumn ? wayText (t) : state;
     g.setColour (column == nameColumn ? look::text : column == stateColumn ? colour : look::dim);
     g.setFont (look::font (11.5f, column == nameColumn));
     g.drawText (text, 8, 0, w - 12, h, Justification::centredLeft);
@@ -183,5 +214,5 @@ String TransferList::getCellTooltip (int row, int column)
     if (! isPositiveAndBelow (row, (int) files.size()))
         return {};
     const auto& t = files[(size_t) row];
-    return column == nameColumn ? t.name : column == wayColumn ? personText (t.from) + " to " + personText (t.to) : column == stateColumn ? stateOf (t).first : String();
+    return t.name + "\n" + wayText (t) + "\n" + eachText (t);
 }

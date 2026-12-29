@@ -78,6 +78,9 @@ struct ImportedProject
             automation::Line line;
         };
         std::vector<Move> moves;
+        /** Not empty: a sound that is played from notes. It becomes TORCH's own sampler, with these values for its knobs, see SamplerKnob. */
+        juce::File sound;
+        std::map<int, double> sampler;
         struct Knob { String id, name; };
         std::vector<Knob> knobs;        ///< all that the VST3 on this computer has, in order. Needed for moves without an id
         /** Whether "knobs" is needed to know what moves. */
@@ -93,12 +96,23 @@ struct ImportedProject
         static bool isSameName (const String&, const String&);
     };
 
+    /** One pad of a rack of drums. */
+    struct Pad
+    {
+        String name;
+        int note = 36, key = 60, choke = 0, colour = -1;
+        double volumeDb = 0, pan = 0;
+        bool mute = false;
+        std::vector<Plugin> plugins;
+    };
+
     enum { asUsual = -1, toMaster = -2 };           ///< outputs: into the folder around it, or past it
 
     struct Track
     {
         String name;
         std::vector<Plugin> plugins;
+        std::vector<Pad> pads;          ///< with any, it becomes a Pad Rack
         double volumeDb = 0, pan = 0;
         bool mute = false;
         bool inactive = false;          ///< silent, and its plugins are not loaded
@@ -152,6 +166,7 @@ struct ImportedProject
     {
         TempoMap tempo;
         std::vector<std::vector<String>> playlists;     ///< by track, then by the item's playlist
+        std::vector<std::pair<String, String>> samplers;        ///< the full path of a sound, and the insert that plays it
     };
     /** What becomes of a plugin: an insert's "effect", empty if it cannot be used, its "state", and what the person should know. */
     struct Insert { String effect, state, note; };
@@ -175,10 +190,27 @@ bool readAbleton (const juce::File&, ImportedProject&);
 bool readStudioOne (const juce::File&, ImportedProject&);
 bool readProTools (const juce::File&, ImportedProject&);
 bool readFlStudio (const juce::File&, ImportedProject&);
+bool readDawProject (const juce::File&, ImportedProject&);
 bool isPackedFlStudio (const juce::File&);      ///< a .zip with a project of FL Studio in it, the way that program exports one
 
 double toDb (double gain);              ///< from -60 dB on
 bool isAudio (const String& fileName);  ///< one of the formats that Torch reads
+
+/** Beats and seconds of the file. In the end of a warped clip it goes on as between the last two marks. */
+struct Marks
+{
+    double tempo = 0;           ///< 0: there are not enough of them
+    warp::Pins pins;
+    double first = 0;           ///< the beat of clip time 0
+
+    double timeOf (double beat) const   { return (beat - first) * 60 / tempo; }
+};
+/** From pairs of a beat and a second of the file, in order. The file has so many seconds, 0 if that is not known. */
+Marks marksOf (const std::vector<std::pair<double, double>>&, double seconds);
+/** What is in a .vstpreset. */
+bool readPreset (const juce::MemoryBlock&, ImportedProject::Plugin&);
+/** For what is unpacked from a project. The one of the import before goes away. */
+juce::File emptyFolder();
 
 /** Finds the audio of a project that may have been moved. */
 class Finder

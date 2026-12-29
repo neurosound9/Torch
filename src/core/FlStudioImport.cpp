@@ -975,10 +975,8 @@ struct Reader
 File unpacked (const File& zip)
 {
     juce::ZipFile archive (zip);
-    const auto folder = File::getSpecialLocation (File::tempDirectory).getChildFile ("Torch import");
-    folder.deleteRecursively();
-    const auto place = folder.getChildFile (juce::Uuid().toString());
-    if (! place.createDirectory())
+    const auto place = importing::emptyFolder();
+    if (! place.isDirectory())
         return {};
     File project;
     for (int i = 0; i < archive.getNumEntries(); ++i)

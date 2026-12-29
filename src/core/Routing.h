@@ -15,6 +15,12 @@ namespace nd::routing
 /** What somebody sends to the others live. Its owner chooses what goes in; for the others it is a channel without an input. */
 bool isRemote (const Entity& track);
 bool isBus (const Entity& track);
+/** A MIDI track: it holds clips with notes. */
+bool playsNotes (const Entity& track);
+/** A MIDI track whose notes are played by the pads inside it, see Pads.h. It sums them like a folder. */
+bool isRack (const Entity& track);
+/** Whether there are tracks inside: a folder or a rack. */
+bool holds (const Entity& track);
 /** Silent and without its plugins, by itself or with a folder around it. */
 bool isInactive (const Document&, const String& trackId);
 
@@ -35,6 +41,7 @@ struct Graph
 {
     std::map<String, String> output;        ///< track -> bus. The master itself is not in it
     std::vector<const Entity*> sends;       ///< those that lead somewhere
+    std::vector<const Entity*> keyed;       ///< inserts whose sidechain input is fed by another track, "keyFrom"
 
     /** Whether the sound of one track arrives at the other one. */
     bool reaches (const String& from, const String& to) const;
@@ -53,6 +60,12 @@ std::vector<String> partners (const Document&, const String& clipId);
 namespace nd::edits
 {
 constexpr int maxSends = 20;
+
+/** The sound of this track, behind its inserts and its fader, feeds the sidechain input of an insert. Its own mute does not matter.
+    Nothing as the track: its input is free again. Empty if it would lead in a circle. */
+Changes setSidechain (const Document&, const String& insertId, const String& trackId);
+/** Whether a plugin on this track listens to another track. */
+bool isKeyed (const Document&, const String& trackId);
 
 /** "master" is written down as well, so that a track in a folder can go past it. Nothing: the folder it is in. */
 Changes setOutput (const Document&, const String& trackId, const String& busId);
@@ -75,11 +88,10 @@ Changes duplicateTracks (const Document&, const std::vector<String>& tracks);
 
 /** The files of an audio track's clips, in all its playlists. */
 std::set<String> filesOf (const Document&, const String& trackId);
-/** What was made of a file with two channels. */
-struct Sides { String left, right; };
 /** Two tracks for one with stereo files, below it: the left channel, heard on the left, and the right one. They sound as loud as
-    the original without its plugins, which stay there. The original is muted. Files that are not in "made" are used as they are. */
-Changes splitToMono (const Document&, const String& trackId, const std::map<String, Sides>& made);
+    the original without its plugins, which stay there. The original is muted. The clips play one channel of the same files, so nothing has to be made or sent.
+    Files in "mono" have only one channel anyway. */
+Changes splitToMono (const Document&, const String& trackId, const std::set<String>& mono);
 
 Changes groupTracks (const Document&, const std::vector<String>& tracks, const String& name);
 /** Takes tracks out of their groups. Groups that have less than two tracks then go away. */

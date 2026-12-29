@@ -30,12 +30,11 @@ juce::int64 soundingLength (const juce::File& raw, juce::int64 least)
 /** All effects are off, and frozen tracks play from their clips again: the finished sound has the effects in it. */
 Document withoutEffects (const Document& d)
 {
-    const auto plays = [] (const String& effect) { const auto p = PluginRef::parse (effect); return p && p->instrument; };
     Transaction t;
     t.uid = "dry";
     for (auto& [id, e] : d.all())
     {
-        if (e.type == "insert" && ! plays (e.str ("effect")))
+        if (e.type == "insert" && ! isInstrument (e.str ("effect")))
             t.changes.push_back (Change::set (id, { { "on", false } }));
         if (e.type == "track" && e.flag ("freeze"))
             t.changes.push_back (Change::set (id, { { "freeze", false } }));

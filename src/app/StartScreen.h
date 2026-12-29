@@ -23,7 +23,12 @@ private:
     class NetworkList;
 
     juce::PropertiesFile& settings;
-    juce::TextEditor name, invite;
+    juce::TextEditor name;
+    /** An address is no text to work in: two clicks take all of it, not one of its words. */
+    struct InviteEditor : juce::TextEditor
+    {
+        void mouseDoubleClick (const juce::MouseEvent&) override    { selectAll(); }
+    } invite;
     look::Button create { "NEW PROJECT" }, openOther { "OPEN..." }, join { "JOIN" }, place { "CHANGE", look::text, "Another folder for new projects and for copies of colleagues' projects. The projects you have stay where they are" };
     juce::Viewport viewport;
     std::unique_ptr<RecentList> recent;

@@ -1,13 +1,17 @@
 #pragma once
+#include "Claude.h"
 #include "Tools.h"
 #include <juce_events/juce_events.h>
 #include <memory>
 
 namespace nd::ai
 {
+/** Whether a model with this name can be trusted with more: to ask back, to plan longer work, to remember everything. "room": its tokens, or 0. */
+bool isStrong (const String& model, int room);
+
 /** Talks with a neural network and lets it use the tools.
 
-    Any program or service that speaks the "chat completions" language will do. Without further settings that is
+    Any program or service that speaks the "chat completions" language will do, and Claude in its own. Without further settings that is
     LM Studio on this computer. Everything except the network happens on the message thread.
 */
 class Assistant : public juce::ChangeBroadcaster
@@ -20,6 +24,8 @@ public:
         String address = usualAddress;
         String key;                 ///< for services that want one. Stays on this computer
         String model;               ///< empty: the one that is loaded, or a fitting one
+        enum class Level { automatic, strong, weak } level = Level::automatic;
+        bool otherProjects = false; ///< a model that is not on this computer may see them, and what was said there
     };
 
     explicit Assistant (Desk&);
@@ -35,6 +41,16 @@ public:
     /** What is going on, for people who wait. */
     String status() const                       { return doing; }
     void forget();
+    /** Where the conversation of this project is kept. */
+    void setFile (const juce::File&);
+    /** How well the model understands: a weak one is led by the hand and only sees the last few requests. */
+    bool isStrong() const;
+    bool mayLookIntoOtherProjects() const       { return isStrong() && (isOnThisComputer() || wanted.otherProjects); }
+    bool isOnThisComputer() const;
+    /** The one in use, once it is known. */
+    String currentModel() const                 { return model.isNotEmpty() ? model : wanted.model; }
+    /** What was said in the conversation in this file. */
+    static String read (const juce::File&);
 
     struct Line
     {
@@ -74,6 +90,8 @@ private:
     struct Http;
     void request (const String& path, const var& body, int timeoutMs, std::function<void (int status, String body)> done, std::function<void (const var&)> piece = {});
     void prepare (std::function<void()> then);
+    void prepareService (std::function<void()> then);
+    bool isAService() const                     { return speaksClaude() || base().startsWith ("https"); }
     void load (const String& model, int most, std::function<void()> then);
     String withWhatWasAsked (const String& text);
     void next();
@@ -82,8 +100,13 @@ private:
     void problem (const String&, Line::Help = Line::Help::none);
     void say (Line::Kind, const String&);
     String base() const;
-    bool isOnThisComputer() const;
+    bool speaksClaude() const;
     juce::Array<var> messages() const;
+    void beginRequest (const String&);
+    /** The last request leaves no trace in the conversation, apart from what was done. */
+    void dropRequest();
+    int lengthFrom (size_t) const;
+    void keep() const;
 
     Desk& desk;
     Settings wanted;
@@ -93,11 +116,17 @@ private:
     String doing;
     std::vector<Line> said;
     std::vector<var> conversation;
-    String song;                                ///< as it was when the request began
+    // as they were when the request began: they stay the same until its end
+    String song, told;
+    var toolList;
+    size_t keptFrom = 0;                        ///< a strong model gets the conversation from here on
+    bool withoutThinking = false;               ///< some models of OpenAI want tools and thinking only apart
+    juce::File file;
     int rounds = 0;
     bool answersBack = false;                   ///< this request answers a question of the model
     bool acted = false, pushed = false;         ///< it has used a tool; it was told to stop asking
     Answer answer;
+    claude::Reader reader;
     bool answerShown = false;
 
     std::shared_ptr<Http> running;

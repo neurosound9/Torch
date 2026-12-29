@@ -46,6 +46,8 @@ Changes roll (const Document&, const String& note, int by);
 
 // ---- other things
 Changes transpose (const Document&, const std::vector<String>& notes, int semitones);
+/** To the next note of the scale up (1) or down (-1), all of them or none. */
+Changes stepInScale (const Document&, const std::vector<String>& notes, int by, int root, int scale);
 /** Each note lasts up to the next one. */
 Changes legato (const Document&, const std::vector<String>& notes);
 /** Small random differences: up to "time" beats and "velocity" steps to each side. */

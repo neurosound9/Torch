@@ -16,6 +16,10 @@ bool isMidiFile (const juce::File&);
 /** Empty if it cannot be read or holds no notes. "bpm" is only needed for files that count in frames. */
 std::vector<MidiPart> readMidiFile (const juce::File&, double bpm);
 
+/** Writes these MIDI clips, each track as one of the file, with tempo and metre. "fromStart": the file begins with the song, and otherwise
+    with the first of the clips. Notes past the end of their clip are not heard, and so they are not written either. */
+bool writeMidiFile (const Document&, const std::vector<String>& clips, bool fromStart, const juce::File&);
+
 namespace edits
 {
 /** The first part goes onto the given MIDI track, every other one, and all of them without such a track, onto a new one.

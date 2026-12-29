@@ -218,7 +218,7 @@ private:
 //==============================================================================
 StartScreen::StartScreen (PropertiesFile& p) : settings (p)
 {
-    for (auto* e : { &name, &invite })
+    for (auto* e : std::initializer_list<TextEditor*> { &name, &invite })
     {
         e->setFont (look::font (14.0f, false));
         e->setIndents (10, 9);

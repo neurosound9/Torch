@@ -1,4 +1,7 @@
 #include "EngineBridge.h"
+#include "Sampler.h"
+#include "../core/Pads.h"
+#include "ClockOut.h"
 #include "../core/LiveKeys.h"
 #include "../core/Warp.h"
 #include "../core/ControlMap.h"
@@ -100,9 +103,11 @@ struct ControlData
 struct ClipData
 {
     String track, name, file, eq;
+    String rack;                ///< these are the notes of a pad, and this is the track that they stand on
     double start = 0, length = 0, offset = 0, gain = 0, fadeIn = 0, fadeOut = 0;
     int curveIn = 0, curveOut = 0;
     double centreIn = 0.5, centreOut = 0.5;
+    int side = 0;               ///< 1, 2: only this channel of the file, on both sides
     bool muted = false;
     /** The engine knows the plain ones, the others are done here. */
     bool shapedIn() const       { return fadeIn > 0 && (curveIn != 0 || centreIn != 0.5); }
@@ -151,14 +156,16 @@ struct ClickPlugin : te::Plugin
             return;
         if (onBlock != nullptr)
             onBlock (c.editTime.getStart().inSeconds(), c.bufferNumSamples / rate, c.isPlaying);
-        if (c.destBuffer == nullptr)
-            return;
         std::shared_ptr<const TempoMap> tempo;
         {
             const juce::SpinLock::ScopedLockType sl (lock);
             tempo = map;
         }
         const auto start = c.editTime.getStart().inSeconds();
+        if (onSong != nullptr)
+            onSong (*tempo, start, c.bufferNumSamples / rate, c.isPlaying, c.bufferNumSamples);
+        if (c.destBuffer == nullptr)
+            return;
         const auto from = tempo->beatAt (start), to = tempo->beatAt (start + c.bufferNumSamples / rate);
         metronome.process (*c.destBuffer, c.bufferStartSample, c.bufferNumSamples, from, (to - from) / juce::jmax (1, c.bufferNumSamples), c.isPlaying, { countFrom, countTo });
     }
@@ -183,6 +190,7 @@ struct ClickPlugin : te::Plugin
     double rate = 44100;
     std::atomic<double> countFrom { -1.0e9 }, countTo { -1.0e9 };       ///< beats that are counted before a recording
     std::function<void (double seconds, double length, bool playing)> onBlock;         ///< audio thread. Set it before anything plays
+    std::function<void (const TempoMap&, double seconds, double length, bool playing, int samples)> onSong;     ///< the same
 };
 
 te::TimeRange rangeOf (const ClipData& c)
@@ -340,7 +348,20 @@ struct MidiOutPlugin : te::Plugin
         if (c.isRendering || block == nullptr || c.bufferForMidiMessages == nullptr)
             return;
         const auto began = block->due + 1000.0 * place.next (*block, c.bufferNumSamples) / juce::jmax (1.0, block->rate);
+        {
+            const juce::SpinLock::ScopedTryLockType sl (showLock);
+            if (sl.isLocked() && show != nullptr)
+            {
+                if (c.bufferForMidiMessages->isAllNotesOff)
+                    show->note (track, juce::MidiMessage::allNotesOff (1), began);
+                for (auto& m : *c.bufferForMidiMessages)
+                    if (m.getChannel() != 0)
+                        show->note (track, m, began + 1000.0 * juce::jmax (0.0, m.getTimeStamp() + c.midiBufferOffset));
+            }
+        }
         const int to = device, on = channel;
+        if (to < 0)
+            return;
         if (c.bufferForMidiMessages->isAllNotesOff)
             outs->push (to, juce::MidiMessage::allNotesOff (on), began);
         for (auto& m : *c.bufferForMidiMessages)
@@ -356,11 +377,65 @@ struct MidiOutPlugin : te::Plugin
     const LiveBlock* block = nullptr;
     std::atomic<int> device { -1 }, channel { 1 };
 
+    void setShow (const String& id, ShowSink* s)
+    {
+        const juce::SpinLock::ScopedLockType sl (showLock);
+        track = id;
+        show = s;
+    }
+
 private:
     BlockPlace place;
+    juce::SpinLock showLock;
+    String track;
+    ShowSink* show = nullptr;
 };
 
 /** What one remote track sends, collected from several places during a block. */
+/** The instrument of a pad: plays one sound. */
+struct SamplerPlugin : te::Plugin
+{
+    explicit SamplerPlugin (te::PluginCreationInfo info) : te::Plugin (info)    {}
+    ~SamplerPlugin() override                                                   { notifyListenersOfDeletion(); }
+    static const char* getPluginName()                                          { return "Sampler"; }
+    static constexpr const char* xmlTypeName = "torchsampler";
+    String getName() const override                                             { return "Sampler"; }
+    String getPluginType() override                                             { return xmlTypeName; }
+    String getSelectableDescription() override                                  { return "Sampler"; }
+    void initialise (const te::PluginInitialisationInfo& i) override            { sampler.prepare (i.sampleRate); }
+    void deinitialise() override                                                {}
+    int getNumOutputChannelsGivenInputs (int n) override                        { return juce::jmax (2, n); }
+    bool producesAudioWhenNoAudioInput() override                               { return true; }
+    bool takesMidiInput() override                                              { return true; }
+    bool isSynth() override                                                     { return true; }
+    double getTailLength() const override                                       { return 5; }
+    void applyToBuffer (const te::PluginRenderContext& c) override
+    {
+        if (c.destBuffer == nullptr)
+            return;
+        int done = 0;
+        const auto upTo = [&] (int n)
+        {
+            if (n > done)
+                sampler.render (*c.destBuffer, c.bufferStartSample + done, n - done);
+            done = juce::jmax (done, n);
+        };
+        if (c.bufferForMidiMessages != nullptr)
+        {
+            if (c.bufferForMidiMessages->isAllNotesOff)
+                sampler.cut();
+            for (auto& m : *c.bufferForMidiMessages)
+            {
+                upTo (juce::jlimit (0, juce::jmax (0, c.bufferNumSamples - 1), juce::roundToInt ((m.getTimeStamp() + c.midiBufferOffset) * sampleRate)));
+                sampler.handle (m);
+            }
+        }
+        upTo (c.bufferNumSamples);
+    }
+    Sampler sampler;
+    String file;                                ///< the one that is loaded
+};
+
 struct StreamMix
 {
     String remote;
@@ -442,6 +517,13 @@ struct ClipEqPlugin : te::Plugin
 };
 
 /** Fades with a curve or a centre of their own. */
+/** One channel of a clip takes the place of the other. */
+static void takeSide (juce::AudioBuffer<float>& b, int from, int count, int side)
+{
+    if (side > 0 && b.getNumChannels() > 1 && count > 0)
+        b.copyFrom (2 - side, from, b, side - 1, from, count);
+}
+
 struct ClipFadePlugin : te::Plugin
 {
     explicit ClipFadePlugin (te::PluginCreationInfo info) : te::Plugin (info) {}
@@ -457,6 +539,9 @@ struct ClipFadePlugin : te::Plugin
     {
         if (c.destBuffer == nullptr)
             return;
+        takeSide (*c.destBuffer, c.bufferStartSample, c.bufferNumSamples, clip.side);
+        if (! clip.shapedIn() && ! clip.shapedOut())
+            return;                 // the engine does the fades
         const auto start = c.editTime.getStart().inSeconds();
         if (const auto end = start + c.bufferNumSamples / rate; start > clip.start + clip.fadeIn && end < clip.start + clip.length - clip.fadeOut)
             return;
@@ -499,7 +584,7 @@ struct AraFader : te::Plugin
         const auto end = start + c.bufferNumSamples / rate;
         for (auto& p : *now)
         {
-            if (p.start >= end || p.end <= start || (p.gain == 1.0f && p.fadeIn <= 0 && p.fadeOut <= 0 && p.eq == nullptr))
+            if (p.start >= end || p.end <= start || (p.gain == 1.0f && p.fadeIn <= 0 && p.fadeOut <= 0 && p.eq == nullptr && p.side == 0))
                 continue;
             const auto from = juce::jmax (0, (int) std::ceil ((p.start - start) * rate));
             const auto to = juce::jmin (c.bufferNumSamples, (int) std::ceil ((p.end - start) * rate));
@@ -507,6 +592,7 @@ struct AraFader : te::Plugin
                 p.eq->prepare (rate);
             if (p.eq != nullptr && to > from)
                 p.eq->process (*c.destBuffer, c.bufferStartSample + from, to - from);
+            takeSide (*c.destBuffer, c.bufferStartSample + from, to - from, p.side);
             for (int i = from; i < to; ++i)
             {
                 const auto t = start + i / rate;
@@ -519,7 +605,7 @@ struct AraFader : te::Plugin
         }
     }
 
-    struct Piece { double start, end; float gain; double fadeIn, fadeOut; std::shared_ptr<ClipEqualiser> eq; int curveIn = 0, curveOut = 0; double centreIn = 0.5, centreOut = 0.5; };
+    struct Piece { double start, end; float gain; double fadeIn, fadeOut; std::shared_ptr<ClipEqualiser> eq; int curveIn = 0, curveOut = 0; double centreIn = 0.5, centreOut = 0.5; int side = 0; };
     void set (std::vector<Piece> p)
     {
         auto next = std::make_shared<const std::vector<Piece>> (std::move (p));
@@ -534,19 +620,48 @@ private:
     double rate = 44100;
 };
 
-/** Hears a machine that leads. One for each input, so that two of them are not mixed up. */
+/** Hears one input: a machine that leads, a keyboard or a controller. */
 struct ClockEar : te::PhysicalMidiInputDevice::Listener
 {
     ClockEar (ExternalClock& c, int n, std::function<void (const juce::MidiMessage&)> f) : clock (c), number (n), onNote (std::move (f)) {}
     void handleIncomingMidiMessage (const juce::MidiMessage& m) override
     {
-        clock.feed (number, m, monotonicMs());
-        if (m.getChannel() > 0)
+        if (leads)
+            clock.feed (number, m, monotonicMs());
+        if (m.getChannel() == 0 || ! MidiRules::lets (passes, m))
+            return;
+        {
+            const juce::ScopedLock sl (lock);
+            held.follow (m);
+        }
+        onNote (m);
+    }
+    /** What is held and may not come in any more is let go. */
+    void setPasses (int now)
+    {
+        if (passes.exchange (now) == now)
+            return;
+        std::vector<juce::MidiMessage> ends;
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto& m : held.leadingTo ({}))
+                if (! MidiRules::lets (now, m))
+                {
+                    held.follow (m);
+                    ends.push_back (m);
+                }
+        }
+        for (auto& m : ends)
             onNote (m);
     }
+    std::atomic<bool> leads { true };
     ExternalClock& clock;
     const int number;
     const std::function<void (const juce::MidiMessage&)> onNote;
+private:
+    std::atomic<int> passes { MidiRules::everything };
+    juce::CriticalSection lock;
+    playing::Held held;
 };
 
 struct MidiEar : te::PhysicalMidiInputDevice::Listener, private juce::AsyncUpdater
@@ -609,11 +724,13 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         engine.getPluginManager().createBuiltInType<FillPlugin>();
         engine.getPluginManager().createBuiltInType<MidiOutPlugin>();
         engine.getPluginManager().createBuiltInType<TapPlugin>();
+        engine.getPluginManager().createBuiltInType<SamplerPlugin>();
         engine.getPluginManager().createBuiltInType<ClipFadePlugin>();
         juce::ValueTree v (te::IDs::PLUGIN);
         v.setProperty (te::IDs::type, ClickPlugin::xmlTypeName, nullptr);
         clickPlugin = edit->getPluginCache().createNewPlugin (v);
         static_cast<ClickPlugin&> (*clickPlugin).onBlock = [this] (double t, double length, bool on) { ahead.setPlace ({ t, on }, length); };
+        static_cast<ClickPlugin&> (*clickPlugin).onSong = [this] (auto& map, double t, double length, bool on, int samples) { leadOthers (map, t, length, on, samples); };
         edit->getMasterPluginList().insertPlugin (clickPlugin, -1, nullptr);
         ahead.onBlock = [this] (auto in, int n, int samples, double r, double early) { blockBegins (in, n, samples, r, early); };
         ahead.onBlockDone = [this] (auto out, int n, int samples, double r) { blockEnds (out, n, samples, r); };
@@ -656,7 +773,6 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 m->setEnabled (true);
             if (auto* p = dynamic_cast<te::PhysicalMidiInputDevice*> (m.get()))
             {
-                p->addListener (&ear);
                 auto& c = clockEars[p->getDeviceID()];
                 if (c == nullptr)
                     c = std::make_unique<ClockEar> (external, (int) clockEars.size(), [this, p, id = p->getDeviceID()] (const juce::MidiMessage& m)
@@ -664,12 +780,69 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                         // the driver tells the time of the computer; the engine adds the same to what it records
                         const auto at = m.getTimeStamp() == 0 || ! engine.getEngineBehaviour().isMidiDriverUsedForIncommingMessageTiming() ? juce::Time::getMillisecondCounterHiRes() * 0.001 : m.getTimeStamp();
                         notePlayed (id, m.withTimeStamp (at + p->getAdjustSecs()));
+                        ear.handleIncomingMidiMessage (m);
                     });
                 p->addListener (c.get());
             }
         }
     }
-    void changeListenerCallback (juce::ChangeBroadcaster*) override     { hearMidi(); }
+    void changeListenerCallback (juce::ChangeBroadcaster*) override     { hearMidi(); applyMidiRules(); }
+
+    //==============================================================================
+    std::map<String, MidiRules> inRules, outRules;
+    struct Led
+    {
+        String id;
+        int device = -1;
+        double offset = 0;
+        ClockOut clock;
+    };
+    juce::SpinLock ledLock;
+    std::vector<Led> led;                       ///< machines that follow the song
+    BlockPlace ledPlace;
+
+    void applyMidiRules()
+    {
+        const bool chosen = std::any_of (inRules.begin(), inRules.end(), [] (auto& r) { return r.second.sync; });
+        for (auto& [id, ear] : clockEars)
+        {
+            const auto r = inRules.find (id);
+            const auto rules = r != inRules.end() ? r->second : MidiRules();
+            ear->leads = rules.sync || ! chosen;
+            ear->setPasses (rules.passes);
+        }
+
+        std::map<String, int> passes;
+        std::vector<Led> now;
+        for (auto& [id, r] : outRules)
+        {
+            passes[id] = r.passes;
+            if (r.sync)
+                if (const int device = midiOuts.open (id); device >= 0)
+                    now.push_back ({ id, device, r.offset, {} });
+        }
+        midiOuts.setPasses (std::move (passes));
+        const juce::SpinLock::ScopedLockType sl (ledLock);
+        for (auto& was : led)
+        {
+            const auto still = std::find_if (now.begin(), now.end(), [&] (auto& l) { return l.id == was.id; });
+            if (still != now.end())
+                still->clock = was.clock;
+            else
+                was.clock.stop (monotonicMs(), [&] (auto& m, double due) { midiOuts.push (was.device, m, due); });
+        }
+        led.swap (now);
+    }
+
+    /** On the audio thread. */
+    void leadOthers (const TempoMap& map, double seconds, double length, bool playing, int samples)
+    {
+        const auto due = liveBlock.due + 1000.0 * ledPlace.next (liveBlock, samples) / juce::jmax (1.0, liveBlock.rate);
+        const juce::SpinLock::ScopedTryLockType sl (ledLock);
+        if (sl.isLocked())
+            for (auto& l : led)
+                l.clock.block (map, seconds, length, playing, due, l.offset, [&] (auto& m, double when) { midiOuts.push (l.device, m, when); });
+    }
 
     ~Impl() override
     {
@@ -677,7 +850,6 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         for (auto& m : engine.getDeviceManager().getMidiInDevices())
             if (auto* p = dynamic_cast<te::PhysicalMidiInputDevice*> (m.get()))
             {
-                p->removeListener (&ear);
                 if (auto c = clockEars.find (p->getDeviceID()); c != clockEars.end())
                     p->removeListener (c->second.get());
             }
@@ -890,6 +1062,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             const auto from = c.num ("offset"), to = from + c.num ("length");
             x.file = sound.file;
             x.offset = sound.offset;
+            x.side = juce::roundToInt (c.num ("side"));
             x.gain = c.num ("gain");
             x.eq = c.str ("eq");
             x.fadeIn = warp::secondsAt (d, c, from + c.num ("fadeIn")) - span.start;
@@ -913,6 +1086,35 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 x.notes.push_back ({ juce::roundToInt (n->num ("pitch")), juce::roundToInt (n->num ("velocity")),
                                      n->num ("start"), n->num ("length") });
         }
+        return x;
+    }
+
+    /** What a clip of a rack holds for one of its pads. */
+    static ClipData forPad (const Document& d, const Entity& c, const Entity& rack, const Entity& pad)
+    {
+        auto x = describe (d, c, pad.id);
+        x.rack = rack.id;
+        const int note = pads::noteOf (pad), key = juce::roundToInt (pad.num ("padKey"));
+        std::set<int> cutBy;
+        for (auto* other : pads::chokedBy (d, pad))
+            cutBy.insert (pads::noteOf (*other));
+        std::vector<NoteData> mine;
+        for (auto& n : x.notes)
+            if (n.pitch == note)
+            {
+                mine.push_back (n);
+                mine.back().pitch = key;
+            }
+        for (auto& n : x.notes)
+            if (cutBy.count (n.pitch) != 0 && std::none_of (mine.begin(), mine.end(), [&] (auto& m) { return std::abs (m.start - n.start) < 0.001; }))
+            {
+                x.controls.push_back ({ "120", n.start, 0 });
+                // and what it still held goes with it, for instruments that do not know this message
+                for (auto& m : mine)
+                    if (m.start < n.start && m.start + m.length > n.start)
+                        m.length = n.start - m.start;
+            }
+        x.notes = std::move (mine);
         return x;
     }
 
@@ -954,7 +1156,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             clip->setFadeIn (te::TimeDuration::fromSeconds (shaped ? 0 : c.fadeIn));
             clip->setFadeOut (te::TimeDuration::fromSeconds (shaped ? 0 : c.fadeOut));
             applyEq (*clip, c.eq);
-            if (auto* list = clip->getPluginList(); shaped && list != nullptr)
+            if (auto* list = clip->getPluginList(); (shaped || c.side > 0) && list != nullptr)
             {
                 auto made = edit->getPluginCache().createNewPlugin (ClipFadePlugin::xmlTypeName, {});
                 static_cast<ClipFadePlugin&> (*made).clip = c;
@@ -1063,6 +1265,13 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             auto* playlist = d.activePlaylist (t->id);
             const auto holder = audio ? (playlist != nullptr ? playlist->id : String()) : t->id;
 
+            if (auto* rack = pads::rackOf (d, t->id))
+            {
+                for (auto* c : d.childrenOfType (rack->id, "midi"))
+                    if (! routing::isInactive (d, rack->id))
+                        wanted[c->id + " " + t->id] = forPad (d, *c, *rack, *t);
+                continue;
+            }
             for (auto* c : d.childrenOf (holder))
                 if (audio == (c->type == "audio") && (! audio || c->str ("file").isNotEmpty()))
                     wanted[c->id] = describe (d, *c, t->id);
@@ -1116,6 +1325,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 {
                     const juce::SpinLock::ScopedLockType sl (playersLock);
                     players.erase (i->first);
+                    padsOf.all.erase (i->first);
                 }
                 for (auto& insert : i->second.inserts)
                 {
@@ -1189,6 +1399,29 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         edit->updateMuteSoloStatuses();
     }
 
+    void applySidechains()
+    {
+        std::map<String, te::EditItemID> wanted;
+        for (auto* i : graph.keyed)
+            if (const auto from = tracks.find (i->str ("keyFrom")); from != tracks.end() && from->second.track != nullptr)
+                wanted[i->id] = from->second.track->itemID;
+        for (auto& [id, entry] : tracks)
+            for (auto& i : entry.inserts)
+            {
+                if (i.plugin == nullptr || i.ara != nullptr)
+                    continue;
+                const auto w = wanted.find (i.data.id);
+                const auto from = w != wanted.end() && i.plugin->canSidechain() ? w->second : te::EditItemID();
+                if (i.plugin->getSidechainSourceID() == from)
+                    continue;
+                i.plugin->setSidechainSourceID (from);
+                if (from.isValid() && i.plugin->getNumWires() == 0)
+                    i.plugin->guessSidechainRouting();
+                if (auto* comp = dynamic_cast<te::CompressorPlugin*> (i.plugin.get()))
+                    comp->useSidechainTrigger = from.isValid();
+            }
+    }
+
     void syncRouting (const Document& d)
     {
         graph = routing::resolve (d);
@@ -1235,6 +1468,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         }
 
         applyOutputs();
+        applySidechains();
 
         muted.clear();
         mutedItself.clear();
@@ -1243,7 +1477,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             {
                 muted.insert (t->id);
                 mutedItself.insert (t->id);
-                if (t->str ("kind") == "folder")
+                if (routing::holds (*t))
                     for (auto& i : routing::inside (d, t->id))
                         muted.insert (i);
             }
@@ -1370,7 +1604,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
     }
 
     /** While somebody is punched in, what was there before is silent. Also where the input is heard instead. */
-    bool isClipSilent (const ClipData& c) const     { return c.muted || (running.in && isArmed (c.track)) || (c.file.isNotEmpty() && playsInput (c.track)); }
+    bool isClipSilent (const ClipData& c) const     { return c.muted || (running.in && isArmed (c.rack.isNotEmpty() ? c.rack : c.track)) || (c.file.isNotEmpty() && playsInput (c.track)); }
     void muteClips()
     {
         for (auto& [id, c] : clips)
@@ -1402,7 +1636,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             const auto id = device.getDeviceID();
             std::set<te::EditItemID> wanted;
             for (auto& [track, input] : inputs)
-                if (auto t = tracks.find (track); input.armed && input.id == id && t != tracks.end())
+                if (auto t = tracks.find (track); input.armed && (input.id == computerKeys ? allMidi : input.id) == id && t != tracks.end())
                     wanted.insert (t->second.track->itemID);
 
             for (auto target : instance->getTargets())
@@ -1485,19 +1719,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             }
             else if (dynamic_cast<te::MidiClip*> (clip) != nullptr)
             {
-                for (auto n : playedNotes (track, loop.isActive() ? running.began : r.start))
-                {
-                    const auto from = tempo.secondsAt (n.start), lasts = tempo.secondsAt (n.start + n.length) - from;
-                    if (running.quickPunch && std::none_of (running.punches.begin(), running.punches.end(), [&] (auto& p) { return from >= p.first && from < p.second; }))
-                        continue;
-                    if (loop.isActive())
-                    {
-                        const auto at = loop.wrap (from);
-                        n.start = tempo.beatAt (at);
-                        n.length = tempo.beatAt (juce::jmin (at + lasts, loop.to)) - n.start;
-                    }
+                for (auto& n : recordedNotes (track, loop.isActive() ? running.began : r.start, stoppedAt))
                     r.notes.push_back (n);
-                }
                 for (auto c : playedControls (track, loop.isActive() ? running.began : r.start))
                 {
                     const auto at = tempo.secondsAt (c.start);
@@ -1550,7 +1773,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
     //==============================================================================
     static const char* engineTypeOf (const String& effect)
     {
-        return effect == "eq"    ? te::EqualiserPlugin::xmlTypeName
+        return effect == pads::sampler ? SamplerPlugin::xmlTypeName
+             : effect == "eq"    ? te::EqualiserPlugin::xmlTypeName
              : effect == "comp"  ? te::CompressorPlugin::xmlTypeName
              : effect == "delay" ? te::DelayPlugin::xmlTypeName
                                  : te::ReverbPlugin::xmlTypeName;
@@ -1575,13 +1799,13 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
 
         bool instrument = false;
         for (auto* i : wanted)
-            if (const auto p = PluginRef::parse (i->str ("effect")))
-                instrument = instrument || p->instrument;
+            instrument = instrument || isInstrument (i->str ("effect"));
+        syncPads (d, t);
         if (t.str ("kind") == "midi")
             midiTracks.insert (t.id);
         syncFill (entry, t.id);
         syncMidiOut (entry, t.id);
-        syncSynth (entry, t.str ("kind") == "midi" && ! instrument && entry.midiOut == nullptr && frozen.count (t.id) == 0 && ! routing::isInactive (d, t.id));
+        syncSynth (entry, t.str ("kind") == "midi" && ! instrument && ! t.flag ("rack") && ! padsOf.isPad (t.id) && ! playsOutside (entry) && frozen.count (t.id) == 0 && ! routing::isInactive (d, t.id));
 
         if (entry.track != nullptr && routing::isBus (t) && entry.arrivals == nullptr)
         {
@@ -1653,6 +1877,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             }
             else if (! (e == insert.data))
                 applyKnobs (*insert.plugin, e);
+            if (auto* s = dynamic_cast<SamplerPlugin*> (insert.plugin.get()))
+                loadSound (*s, e.str ("sample"));
             insert.data = e;
             // while it is armed, an ARA track plays what comes in
             const bool on = e.flag ("on") && frozen.count (t.id) == 0 && (insert.ara == nullptr || inputs.count (t.id) == 0);
@@ -1708,7 +1934,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                     if (end - start < 0.001)
                         continue;
                     sounding.push_back ({ mine[n]->first, c.name, c.file, fileFor (c.file), start, end - start, c.offset + start - c.start });
-                    pieces.push_back ({ start, end, juce::Decibels::decibelsToGain ((float) c.gain), in, out, equaliserFor (mine[n]->first, c.eq), c.curveIn, c.curveOut, c.centreIn, c.centreOut });
+                    pieces.push_back ({ start, end, juce::Decibels::decibelsToGain ((float) c.gain), in, out, equaliserFor (mine[n]->first, c.eq), c.curveIn, c.curveOut, c.centreIn, c.centreOut, c.side });
                 }
                 auto* track = d.find (trackId);
                 i.ara->set ({ track->str ("name"), tempo, juce::roundToInt (bar), juce::roundToInt (unit) }, std::move (sounding));
@@ -1762,12 +1988,18 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         }
     }
 
+    /** Another machine has the notes of this track, or this one shows them. */
+    static bool playsOutside (const TrackEntry& e)      { return e.midiOut != nullptr && static_cast<MidiOutPlugin&> (*e.midiOut).device >= 0; }
+    std::set<String> showSound, showNotes;
+    ShowSink* show = nullptr;
+
     std::map<String, MidiTarget> midiTargets;
     void syncMidiOut (TrackEntry& entry, const String& id)
     {
         const auto target = midiTargets.find (id);
         const int device = entry.track != nullptr && target != midiTargets.end() ? midiOuts.open (target->second.device) : -1;
-        if (device < 0)
+        const bool shown = show != nullptr && entry.track != nullptr && showNotes.count (id) != 0;
+        if (device < 0 && ! shown)
         {
             if (entry.midiOut != nullptr)
                 entry.midiOut->deleteFromParent();
@@ -1784,9 +2016,11 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             entry.track->pluginList.insertPlugin (entry.midiOut, entry.fill != nullptr ? 1 : 0, nullptr);
         }
         auto& o = static_cast<MidiOutPlugin&> (*entry.midiOut);
-        if (o.device != device || o.channel != target->second.channel)
+        o.setShow (id, shown ? show : nullptr);
+        const int channel = device >= 0 ? target->second.channel : 1;
+        if (o.device != device || o.channel != channel)
             midiOuts.silence();
-        o.channel = target->second.channel;
+        o.channel = channel;
         o.device = device;
     }
 
@@ -1812,7 +2046,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         const auto input = inputs.find (id);
         const bool others = filler != nullptr && filled.count (id) != 0;
         const bool here = input != inputs.end() && (input->second.monitored || input->second.onlyOthers || isMidi (input->second.id));
-        const bool wanted = entry.track != nullptr && (others || here);
+        const bool pad = padsOf.isPad (id);             // it can be tapped at any time
+        const bool wanted = entry.track != nullptr && (others || here || pad);
         if (! wanted)
         {
             if (entry.fill == nullptr)
@@ -1820,6 +2055,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             {
                 const juce::SpinLock::ScopedLockType sl (playersLock);
                 players.erase (id);
+                padsOf.setPlugin (id, nullptr);
             }
             endLater (id, static_cast<FillPlugin&> (*entry.fill).ends());
             entry.fill->deleteFromParent();
@@ -1847,6 +2083,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             players.erase (id);
             if (here && isMidi (input->second.id))
                 players[id] = { input->second.id, input->second.channel, &f, input->second.armed, ! input->second.onlyOthers };
+            if (pad)
+                padsOf.setPlugin (id, &f);
         }
         if (fresh)
         {
@@ -1862,10 +2100,49 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
 
     bool isMidi (const String& input) const
     {
+        if (input == computerKeys)
+            return true;
         for (auto& m : engine.getDeviceManager().getMidiInDevices())
             if (m->getDeviceID() == input)
                 return true;
         return false;
+    }
+
+    /** The pads of all racks, for what is played live. Under playersLock, but for isPad(). */
+    struct PadsOf
+    {
+        struct Pad { String rack; int note = 0, key = 60, choke = 0; FillPlugin* plugin = nullptr; };
+        std::map<String, Pad> all;
+        bool isPad (const String& id) const                     { return all.count (id) != 0; }
+        void setPlugin (const String& id, FillPlugin* p)        { if (const auto i = all.find (id); i != all.end()) i->second.plugin = p; }
+        void play (const String& rack, const juce::MidiMessage& m)
+        {
+            int cuts = 0;
+            if (m.isNoteOn())
+                for (auto& [id, p] : all)
+                    if (p.rack == rack && p.note == m.getNoteNumber())
+                        cuts = p.choke;
+            for (auto& [id, p] : all)
+                if (p.rack == rack && p.plugin != nullptr)
+                    for (auto& mine : pads::forPad (p.note, p.key, cuts > 0 && p.choke == cuts, m))
+                        p.plugin->play (mine);
+        }
+    } padsOf;
+
+    /** Who is a pad, and of what. Before its input is made. */
+    void syncPads (const Document& d, const Entity& t)
+    {
+        const juce::SpinLock::ScopedLockType sl (playersLock);
+        if (auto* rack = pads::rackOf (d, t.id))
+        {
+            auto& p = padsOf.all[t.id];
+            p.rack = rack->id;
+            p.note = pads::noteOf (t);
+            p.key = juce::roundToInt (t.num ("padKey"));
+            p.choke = juce::roundToInt (t.num ("choke"));
+        }
+        else
+            padsOf.all.erase (t.id);
     }
 
     struct Player { String input; int channel = 0; FillPlugin* plugin = nullptr; bool armed = false, heard = true; };
@@ -1884,10 +2161,13 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 at = c->globalStreamTimeToEditTimeUnlooped (m.getTimeStamp()).inSeconds();
         const juce::SpinLock::ScopedLockType sl (playersLock);
         for (auto& [id, p] : players)
-            if ((p.input == input || p.input == allMidi) && (p.channel == 0 || p.channel == m.getChannel()))
+            if ((p.input == input || (p.input == allMidi && input != computerKeys)) && (p.channel == 0 || p.channel == m.getChannel()))
             {
                 if (p.heard)
+                {
                     p.plugin->play (m);
+                    padsOf.play (id, m);
+                }
                 if (at > -1 && p.armed && played.size() < 200000)
                     played.push_back ({ id, m, at });
                 toOthers.push (id, m);
@@ -1936,16 +2216,38 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         return out;
     }
 
-    /** What was played into a track from there to the end of the recording. A key that was down already begins there. */
-    std::vector<edits::PlayedNote> playedNotes (const String& track, double began)
+    struct NoteSoFar : edits::PlayedNote { bool held = false; };
+    /** The same, but only what is recorded, and where it lies in the song. */
+    std::vector<NoteSoFar> recordedNotes (const String& track, double began, double ended)
     {
-        std::vector<edits::PlayedNote> out;
-        const auto add = [&] (const Played& on, double to)
+        std::vector<NoteSoFar> out;
+        const auto& loop = running.loop;
+        for (auto n : playedNotes (track, began, ended))
+        {
+            const auto from = tempo.secondsAt (n.start), lasts = tempo.secondsAt (n.start + n.length) - from;
+            if (running.quickPunch && std::none_of (running.punches.begin(), running.punches.end(), [&] (auto& p) { return from >= p.first && from < p.second; }))
+                continue;
+            if (loop.isActive())
+            {
+                const auto at = loop.wrap (from);
+                n.start = tempo.beatAt (at);
+                n.length = tempo.beatAt (juce::jmin (at + lasts, loop.to)) - n.start;
+            }
+            out.push_back (n);
+        }
+        return out;
+    }
+
+    /** What was played into a track from there to the end of the recording. A key that was down already begins there. */
+    std::vector<NoteSoFar> playedNotes (const String& track, double began, double ended)
+    {
+        std::vector<NoteSoFar> out;
+        const auto add = [&] (const Played& on, double to, bool held)
         {
             const auto from = juce::jmax (began, on.at);
-            to = juce::jmin (to, stoppedAt);
-            if (on.at <= stoppedAt && to > began)
-                out.push_back ({ on.message.getNoteNumber(), on.message.getVelocity(), tempo.beatAt (from), juce::jmax (0.02, tempo.beatAt (to) - tempo.beatAt (from)) });
+            to = juce::jmin (to, ended);
+            if (on.at <= ended && to > began)
+                out.push_back ({ { on.message.getNoteNumber(), on.message.getVelocity(), tempo.beatAt (from), juce::jmax (0.02, tempo.beatAt (to) - tempo.beatAt (from)) }, held });
         };
         std::map<std::pair<int, int>, Played> down;
         for (auto& p : playedInto (track))
@@ -1955,14 +2257,14 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             const std::pair key { p.message.getChannel(), p.message.getNoteNumber() };
             if (const auto on = down.find (key); on != down.end())      // the same key again ends it, too
             {
-                add (on->second, p.at);
+                add (on->second, p.at, false);
                 down.erase (on);
             }
             if (p.message.isNoteOn())
                 down.emplace (key, p);
         }
         for (auto& [key, on] : down)
-            add (on, stoppedAt);
+            add (on, ended, true);
         std::stable_sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.start < b.start; });
         return out;
     }
@@ -1998,7 +2300,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
     std::vector<std::shared_ptr<InputLane>> lanes;
     std::map<String, Stream> streams;
     StreamSink* sink = nullptr;
-    struct Outgoing { std::shared_ptr<StreamMix> mix; double age = 0; };
+    struct Outgoing { std::shared_ptr<StreamMix> mix; double age = 0; bool shown = false; };
     std::vector<Outgoing> outgoing;             ///< under lanesLock
     double dueNext = 0;
 
@@ -2102,9 +2404,14 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                     juce::FloatVectorOperations::add (out[to], straightIn->audio.getReadPointer (c), juce::jmin (n, straightIn->audio.getNumSamples()));
         }
         const juce::SpinLock::ScopedTryLockType sl (lanesLock);
+        if (sl.isLocked())
+            for (auto& o : outgoing)
+                if (o.shown)
+                    show->sound (o.mix->remote, o.mix->audio, juce::jmin (n, o.mix->audio.getNumSamples()), r, liveBlock.due);
         if (sl.isLocked() && sink != nullptr)
             for (auto& o : outgoing)
-                sink->stream (o.mix->remote, o.mix->audio, juce::jmin (n, o.mix->audio.getNumSamples()), r, o.age + cardDelay * 1000);
+                if (! o.shown)
+                    sink->stream (o.mix->remote, o.mix->audio, juce::jmin (n, o.mix->audio.getNumSamples()), r, o.age + cardDelay * 1000);
     }
 
     /** What tracks past the master play. */
@@ -2135,6 +2442,18 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 fed[Document::masterId].push_back (o.mix);
             fresh.push_back (std::move (o));
         }
+        if (show != nullptr)
+            for (auto& id : showSound)
+                if (tracks.count (id) != 0)
+                {
+                    Outgoing o;
+                    o.mix = std::make_shared<StreamMix>();
+                    o.mix->remote = id;
+                    o.mix->audio.clear();
+                    o.shown = true;
+                    fed[id].push_back (o.mix);
+                    fresh.push_back (std::move (o));
+                }
         for (auto& [id, entry] : tracks)
         {
             const auto input = inputs.find (id);
@@ -2167,7 +2486,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 if (s.plugin != nullptr)
                     s.plugin->setEnabled (s.on && ! silent);
         }
-        if (! streams.empty())
+        if (! fresh.empty())
             edit->getTransport().ensureContextAllocated();
         const juce::SpinLock::ScopedLockType sl (lanesLock);
         outgoing.swap (fresh);
@@ -2452,8 +2771,35 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         return nullptr;
     }
 
+    /** Several pads may play the same file, and it may not be here yet: then this runs again when it is. */
+    void loadSound (SamplerPlugin& s, const String& name)
+    {
+        if (s.file == name)
+            return;
+        std::shared_ptr<const Sampler::Sound> sound;
+        if (name.isNotEmpty())
+        {
+            auto& known = sounds[name];
+            if ((sound = known.lock()) == nullptr)
+            {
+                if (const auto file = fileFor (name); file.existsAsFile())
+                    sound = Sampler::Sound::read (file);
+                known = sound;
+            }
+        }
+        std::erase_if (sounds, [] (auto& x) { return x.second.expired(); });
+        s.sampler.setSound (sound);
+        s.file = sound != nullptr ? name : String();
+    }
+    std::map<String, std::weak_ptr<const Sampler::Sound>> sounds;
+
     static void applyKnobs (te::Plugin& p, const Entity& e)
     {
+        if (auto* s = dynamic_cast<SamplerPlugin*> (&p))
+        {
+            s->sampler.set (Sampler::Settings::fromKnobs ([&] (int i) { return e.num (("p" + String (i)).toRawUTF8()); }));
+            return p.setEnabled (e.flag ("on"));
+        }
         auto& knobs = Effect::find (e.str ("effect"))->knobs;
         const auto value = [&] (int i) { return (float) knobs[(size_t) i].toValue (e.num (("p" + String (i)).toRawUTF8())); };
         const auto set = [] (te::AutomatableParameter& parameter, float v) { parameter.setParameter (v, juce::sendNotificationSync); };
@@ -2695,6 +3041,22 @@ void EngineBridge::setStreams (std::map<String, Stream> s, StreamSink& to)
     impl->applyAhead();
 }
 
+void EngineBridge::setShow (std::set<String> sound, std::set<String> notes, ShowSink* to)
+{
+    if (sound == impl->showSound && notes == impl->showNotes && to == impl->show)
+        return;
+    {
+        const juce::SpinLock::ScopedLockType sl (impl->lanesLock);
+        impl->outgoing.clear();                 // until applyStreams() is done
+        impl->show = to;
+    }
+    impl->showSound = std::move (sound);
+    impl->showNotes = std::move (notes);
+    impl->applyStreams();
+    for (auto& [id, entry] : impl->tracks)
+        impl->syncMidiOut (entry, id);
+}
+
 void EngineBridge::setPastMaster (std::set<String> t)
 {
     if (t == impl->pastMaster)
@@ -2761,6 +3123,10 @@ void EngineBridge::playNote (const String& track, const juce::MidiMessage& m)
     const auto t = impl->tracks.find (track);
     if (t == impl->tracks.end() || t->second.track == nullptr)
         return;
+    {
+        const juce::SpinLock::ScopedLockType sl (impl->playersLock);
+        impl->padsOf.play (track, m);
+    }
     if (t->second.fill != nullptr)          // it does not lose anything when the engine puts its tracks together anew
         static_cast<FillPlugin&> (*t->second.fill).play (m);
     else
@@ -2772,7 +3138,9 @@ void EngineBridge::endNotes (const String& track)
     impl->midiOuts.silence();
     for (auto& [id, t] : impl->tracks)
     {
-        if (t.track == nullptr || (track.isNotEmpty() ? id != track : ! impl->midiTracks.count (id)))
+        const auto pad = impl->padsOf.all.find (id);
+        const bool ofIt = pad != impl->padsOf.all.end() && pad->second.rack == track;
+        if (t.track == nullptr || (track.isNotEmpty() ? id != track && ! ofIt : ! impl->midiTracks.count (id)))
             continue;
         if (t.fill != nullptr)
             static_cast<FillPlugin&> (*t.fill).silence();
@@ -2792,12 +3160,55 @@ std::vector<EngineBridge::Input> EngineBridge::getInputs()
     std::vector<Input> out;
     auto& dm = impl->engine.getDeviceManager();
     for (auto* w : dm.getWaveInputDevices())
-        out.push_back ({ w->getDeviceID(), w->getName(), false });
+        out.push_back ({ w->getDeviceID(), w->getName(), false, w->isStereoPair() });
     for (auto& m : dm.getMidiInDevices())
         if (auto* all = dynamic_cast<te::VirtualMidiInputDevice*> (m.get()))
             out.insert (out.begin() + (std::ptrdiff_t) dm.getWaveInputDevices().size(), { all->getDeviceID(), "ALL MIDI", true });
         else
             out.push_back ({ m->getDeviceID(), m->getName(), true });
+    out.push_back ({ computerKeys, "Computer keyboard", true });
+    return out;
+}
+
+void EngineBridge::playKeys (const juce::MidiMessage& message)
+{
+    for (auto& m : impl->engine.getDeviceManager().getMidiInDevices())
+        if (auto* all = dynamic_cast<te::VirtualMidiInputDevice*> (m.get()))
+        {
+            const auto now = message.withTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
+            // the engine only records what comes from a device of its own. Which track it is for is known here
+            static_cast<te::MidiInputDevice*> (all)->handleIncomingMidiMessage (now, all->getMPESourceID());
+            impl->notePlayed (computerKeys, now.withTimeStamp (now.getTimeStamp() + all->getAdjustSecs()));
+            return;
+        }
+}
+
+std::vector<EngineBridge::MidiDevice> EngineBridge::getMidiDevices (bool outputs) const
+{
+    std::vector<MidiDevice> out;
+    if (outputs)
+        for (auto& d : MidiOuts::available())
+            out.push_back ({ d.identifier, d.name });
+    else
+        for (auto& m : impl->engine.getDeviceManager().getMidiInDevices())
+            if (dynamic_cast<te::PhysicalMidiInputDevice*> (m.get()) != nullptr)
+                out.push_back ({ m->getDeviceID(), m->getName() });
+    return out;
+}
+
+void EngineBridge::setMidiRules (std::map<String, MidiRules> in, std::map<String, MidiRules> out)
+{
+    impl->inRules = std::move (in);
+    impl->outRules = std::move (out);
+    impl->applyMidiRules();
+}
+
+std::vector<EngineBridge::LiveNote> EngineBridge::getLiveNotes (const String& track)
+{
+    std::vector<LiveNote> out;
+    if (impl->hearsRecording)
+        for (auto& n : impl->recordedNotes (track, impl->running.began, impl->unlooped()))
+            out.push_back ({ n.pitch, n.start, n.length, n.held });
     return out;
 }
 
@@ -2898,6 +3309,12 @@ int EngineBridge::delayOf (const String& id) const
     if (i == nullptr || i->plugin == nullptr)
         return 0;
     return i->instance != nullptr ? juce::jmax (0, i->instance->getLatencySamples()) : 0;
+}
+
+bool EngineBridge::hasSidechain (const String& id) const
+{
+    auto* i = impl->findInsert (id);
+    return i != nullptr && i->plugin != nullptr && i->ara == nullptr && i->plugin->canSidechain();
 }
 
 juce::AudioPluginInstance* EngineBridge::pluginFor (const String& id)

@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # has to be known before project()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Torch VERSION 0.33.0 LANGUAGES C CXX)
+project(Torch VERSION 0.34.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -189,20 +189,20 @@ set(ND_CORE_SOURCES
     src/core/Automation.cpp
     src/core/Edits.cpp src/core/Silence.cpp src/core/Midi.cpp src/core/MidiImport.cpp
     src/core/Conflict.cpp
-    src/core/Effects.cpp
+    src/core/Effects.cpp src/core/Pads.cpp
     src/core/Freeze.cpp
-    src/core/ProjectImport.cpp src/core/ReaperImport.cpp src/core/AbletonImport.cpp src/core/StudioOneImport.cpp src/core/ProToolsImport.cpp src/core/FlStudioImport.cpp
+    src/core/ProjectImport.cpp src/core/ReaperImport.cpp src/core/AbletonImport.cpp src/core/StudioOneImport.cpp src/core/ProToolsImport.cpp src/core/FlStudioImport.cpp src/core/DawProjectImport.cpp
     src/core/Routing.cpp src/core/Warp.cpp src/core/ControlMap.cpp src/core/LiveKeys.cpp
     src/net/Wire.cpp src/net/Air.cpp src/net/Invite.cpp src/net/Internet.cpp src/net/Nearby.cpp
     src/net/Server.cpp src/net/ChatLog.cpp
     src/net/Client.cpp
-    src/net/FileSync.cpp src/net/ProjectFolder.cpp src/net/StoredProject.cpp src/net/Transfer.cpp src/net/LineTest.cpp src/net/PeerShare.cpp)
+    src/net/FileSync.cpp src/net/ProjectFolder.cpp src/net/StoredProject.cpp src/net/Transfer.cpp src/net/Pieces.cpp src/net/LineTest.cpp src/net/PeerShare.cpp)
 
 # ---- everything the app and the tests share (JUCE and the engine compile once)
 add_library(nd_shared STATIC ${ND_CORE_SOURCES}
-    src/app/Keymap.cpp src/app/KeySets.cpp
+    src/app/Keymap.cpp src/app/KeyPiano.cpp src/app/KeySets.cpp
     src/app/WaveMaps.cpp src/app/Gif.cpp
-    src/engine/EngineBridge.cpp src/engine/Metronome.cpp src/engine/MidiOuts.cpp
+    src/engine/EngineBridge.cpp src/engine/Metronome.cpp src/engine/MidiOuts.cpp src/engine/ClockOut.cpp src/engine/Sampler.cpp src/engine/ShowFeed.cpp src/net/OscLink.cpp
     src/engine/PluginLibrary.cpp
     src/engine/TrackFreezer.cpp
     src/engine/Ara.cpp src/engine/ClipEq.cpp src/engine/Lossless.cpp src/engine/Consolidate.cpp src/engine/Warper.cpp src/engine/Finish.cpp src/engine/RenderJob.cpp src/engine/CarryOver.cpp src/engine/AheadDevice.cpp
@@ -213,7 +213,7 @@ add_library(nd_shared STATIC ${ND_CORE_SOURCES}
     src/voice/VoiceLink.cpp src/voice/InputShare.cpp
     src/voice/Cleaner.cpp
     src/video/VideoCodec.cpp src/video/VideoSource.cpp src/video/VideoLink.cpp
-    src/ai/Tools.cpp src/ai/Guide.cpp src/ai/Assistant.cpp src/ai/Speech.cpp
+    src/ai/Tools.cpp src/ai/Guide.cpp src/ai/Assistant.cpp src/ai/Claude.cpp src/ai/Speech.cpp
     src/voice/SteadyDevice.cpp src/voice/VoiceChat.cpp)
 if(WIN32)
     target_compile_definitions(nd_shared PUBLIC JUCE_ASIO=1)
@@ -238,7 +238,7 @@ target_include_directories(nd_shared INTERFACE $<TARGET_PROPERTY:nd_shared,INCLU
 target_link_libraries(nd_shared
     PRIVATE tracktion::tracktion_core tracktion::tracktion_graph tracktion::tracktion_engine
             juce::juce_audio_devices juce::juce_audio_processors juce::juce_audio_utils
-            juce::juce_audio_formats juce::juce_cryptography juce::juce_gui_extra juce::juce_dsp opus rubberband_single lame_encoder rnnoise whisper h264
+            juce::juce_audio_formats juce::juce_cryptography juce::juce_gui_extra juce::juce_dsp juce::juce_osc opus rubberband_single lame_encoder rnnoise whisper h264
     PUBLIC  juce::juce_recommended_config_flags)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(nd_shared PUBLIC atomic)
@@ -268,7 +268,7 @@ target_sources(Torch PRIVATE
     src/app/Session.cpp src/app/SessionTogether.cpp src/app/SessionLive.cpp src/app/Remote.cpp src/app/People.cpp src/app/FloatWindow.cpp src/app/PencilShapes.cpp src/app/SessionAi.cpp src/app/AiPanel.cpp
     src/app/StartScreen.cpp
     src/app/Look.cpp
-    src/app/Workspace.cpp src/app/NameGuard.cpp src/app/Touch.cpp src/app/KeysPage.cpp src/app/ClipEqPanel.cpp src/app/SilencePanel.cpp src/app/RenderPanel.cpp src/app/TakeOverPanel.cpp
+    src/app/Workspace.cpp src/app/NameGuard.cpp src/app/Touch.cpp src/app/KeysPage.cpp src/app/MidiPage.cpp src/app/ShowPage.cpp src/app/SessionShow.cpp src/app/PadRack.cpp src/app/CheckPage.cpp src/app/ClipEqPanel.cpp src/app/SilencePanel.cpp src/app/RenderPanel.cpp src/app/TakeOverPanel.cpp
     src/app/Timeline.cpp
     src/app/MidiEditor.cpp
     src/app/Mixer.cpp src/app/Matrix.cpp src/app/MediaPanel.cpp src/app/TransferList.cpp src/app/ActionList.cpp src/app/SessionActions.cpp src/app/SessionMedia.cpp src/app/TrackTools.cpp src/app/ClickPanel.cpp src/app/ClipMenu.cpp src/app/MapOverlay.cpp src/app/ChatPanel.cpp src/app/Videos.cpp
@@ -311,10 +311,24 @@ if(TORCH_LINK)
     target_compile_definitions(Torch PRIVATE TORCH_LINK_INSIDE=1)
 endif()
 
+# ---- the plugin for TouchDesigner: a program of its own, without any code of TORCH or JUCE, see touchdesigner/LICENSE.txt
+if(WIN32 OR APPLE)
+    add_library(TorchTouchDesigner MODULE touchdesigner/TorchCHOP.cpp)
+    target_compile_features(TorchTouchDesigner PRIVATE cxx_std_20)
+    set_target_properties(TorchTouchDesigner PROPERTIES PREFIX "" OUTPUT_NAME "TORCH-TouchDesigner" MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    if(APPLE)
+        set_target_properties(TorchTouchDesigner PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION "plugin")
+        set_source_files_properties(touchdesigner/TorchCHOP.cpp PROPERTIES LANGUAGE OBJCXX)
+        add_custom_command(TARGET TorchTouchDesigner POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory $<TARGET_BUNDLE_DIR:TorchTouchDesigner> $<TARGET_FILE_DIR:Torch>/TORCH-TouchDesigner.plugin)
+    else()
+        add_custom_command(TARGET TorchTouchDesigner POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:TorchTouchDesigner> $<TARGET_FILE_DIR:Torch>)
+    endif()
+endif()
+
 # ---- stand-alone server without GUI or audio
 juce_add_console_app(TorchServer PRODUCT_NAME "TORCHServer")
 set_target_properties(TorchServer PROPERTIES OUTPUT_NAME "TORCHServer")
-target_sources(TorchServer PRIVATE src/ServerMain.cpp src/core/Document.cpp src/core/Draw.cpp src/core/Fade.cpp src/core/Tempo.cpp src/core/Edits.cpp src/core/Automation.cpp src/core/Warp.cpp src/core/History.cpp src/core/Conflict.cpp src/net/Wire.cpp src/net/Air.cpp src/net/Invite.cpp src/net/Internet.cpp src/net/Nearby.cpp src/net/Server.cpp src/net/ChatLog.cpp src/net/ProjectFolder.cpp src/net/Transfer.cpp src/net/LineTest.cpp)
+target_sources(TorchServer PRIVATE src/ServerMain.cpp src/core/Document.cpp src/core/Draw.cpp src/core/Fade.cpp src/core/Tempo.cpp src/core/Edits.cpp src/core/Automation.cpp src/core/Warp.cpp src/core/History.cpp src/core/Conflict.cpp src/net/Wire.cpp src/net/Air.cpp src/net/Invite.cpp src/net/Internet.cpp src/net/Nearby.cpp src/net/Server.cpp src/net/ChatLog.cpp src/net/ProjectFolder.cpp src/net/Transfer.cpp src/net/Pieces.cpp src/net/LineTest.cpp)
 target_include_directories(TorchServer PRIVATE src)
 target_compile_definitions(TorchServer PRIVATE ${ND_JUCE_DEFS})
 target_link_libraries(TorchServer PRIVATE juce::juce_core juce::juce_cryptography juce::juce_recommended_config_flags)
@@ -331,6 +345,6 @@ if(TORCH_LINK)
     target_compile_definitions(TorchTests PRIVATE TORCH_LINK_INSIDE=1)
     add_custom_command(TARGET TorchTests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TORCH_LINK} $<TARGET_FILE_DIR:TorchTests>)
 endif()
-foreach(suite document midi editing devices pictures keys copying clipeq warp controls routing groups mixing render click splitting takingover clicks touch names history regions oldprojects actions conflicts reaper reaperplugins ableton studioone protools flstudio folder playlists network connecting internet together listening files passing lossless voice video sound cleaner live engine automation freeze aaf ahead external fades library waves recording loops tempo pencil assistant ara reaperreal carryover plugins)
+foreach(suite document midi editing devices pictures keys copying clipeq warp controls routing groups mixing render click splitting takingover clicks touch names history regions oldprojects actions conflicts reaper reaperplugins ableton studioone protools flstudio folder playlists network connecting internet together listening files passing lossless voice video sound cleaner live engine automation freeze aaf ahead external fades library waves recording livekeys midisetup pieces ownversion pads sidechain show dawproject loops tempo pencil assistant ara reaperreal carryover plugins)
     add_test(NAME ${suite} COMMAND TorchTests ${suite})
 endforeach()

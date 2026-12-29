@@ -92,10 +92,17 @@ void PeerShare::serve (FrameSocket& socket)
     if (! socket.write (message ("ready")))
         return;
 
+    Pace pace;
     while (socket.read (f, 60000, 4096) && f.kind == FrameKind::json)
     {
         const auto m = f.json();
         const auto name = m["name"].toString();
+        if (m["t"].toString() == "has" && Document::isValidSharedFile (name))
+        {
+            if (! socket.write (message ("has", { { "size", folder->isHere (name) ? folder->fileFor (name).getSize() : (juce::int64) 0 } })))
+                return;
+            continue;
+        }
         if (m["t"].toString() != "get" || ! Document::isValidSharedFile (name))
             return;
         // who was sent here may be faster than what is to come here first
@@ -113,7 +120,7 @@ void PeerShare::serve (FrameSocket& socket)
                                 while (monotonicMs() < until && ! threadShouldExit())
                                     juce::Thread::sleep (5);
                             }
-                        }))
+                        }, (juce::int64) m["until"], &pace))
             return;
     }
 }

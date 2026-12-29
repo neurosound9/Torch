@@ -1,5 +1,6 @@
 #include "MapOverlay.h"
 #include "TrackTools.h"
+#include "../core/Pads.h"
 #include "Mixer.h"
 #include "../core/Routing.h"
 #include "Touch.h"
@@ -40,10 +41,145 @@ String tracks::nameOf (const Session& s, const String& id)
 void tracks::addNewTo (PopupMenu& m, Session& s)
 {
     m.addSectionHeader ("NEW TRACK");
-    for (auto& [kind, text] : { std::pair ("audio", "Audio track"), std::pair ("midi", "MIDI track"), std::pair ("aux", "Aux track") })
+    for (auto& [kind, text] : { std::pair ("audio", "Audio track"), std::pair ("midi", "MIDI track"), std::pair ("pads", "Pad Rack"), std::pair ("aux", "Aux track") })
         m.addItem (text, [&s, k = String (kind)] { add (s, k); });
     m.addItem ("Remote track", [&s] { s.addRemote(); });
     m.addItem ("Folder", [&s] { putInFolder (s, {}); });
+    m.addSeparator();
+    m.addItem ("Several at once...", [&s] { askForSeveral (s); });
+}
+
+namespace
+{
+/** Kind, number, and for audio mono or stereo. */
+class SeveralPanel : public Component
+{
+public:
+    explicit SeveralPanel (Session& s) : session (s)
+    {
+        for (auto* c : std::initializer_list<Component*> { &kind, &less, &number, &more, &width, &make })
+            addAndMakeVisible (c);
+        number.setFont (look::font (15));
+        number.setEditable (true);
+        number.setJustificationType (Justification::centred);
+        number.setColour (Label::backgroundColourId, look::control);
+        number.setTooltip ("How many. Click to type");
+        number.onTextChange = [this] { set (number.getText().getIntValue()); };
+        less.onClick = [this] { set (count - 1); };
+        more.onClick = [this] { set (count + 1); };
+        kind.onChange = [this] (int i) { width.setVisible (i == 0); };
+        make.onClick = [this]
+        {
+            const char* const kinds[] { "audio", "midi", "aux", "pads" };
+            tracks::addSeveral (session, kinds[jlimit (0, 3, kind.get())], count, width.get() == 1);
+            if (auto* box = findParentComponentOfClass<CallOutBox>())
+                box->dismiss();
+        };
+        set (4);
+        setSize (300, 132);
+    }
+
+    void paint (Graphics& g) override
+    {
+        g.setColour (look::text);
+        g.setFont (look::font (12));
+        g.drawText ("NEW TRACKS", 12, 8, 200, 18, Justification::centredLeft);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12, 8);
+        r.removeFromTop (22);
+        kind.setBounds (r.removeFromTop (26));
+        r.removeFromTop (6);
+        auto row = r.removeFromTop (26);
+        less.setBounds (row.removeFromLeft (28));
+        number.setBounds (row.removeFromLeft (46).reduced (3, 0));
+        more.setBounds (row.removeFromLeft (28));
+        row.removeFromLeft (10);
+        width.setBounds (row);
+        r.removeFromTop (8);
+        make.setBounds (r.removeFromTop (26));
+    }
+
+private:
+    Session& session;
+    look::Choice kind { { "AUDIO", "MIDI", "AUX", "PAD RACK" }, "What kind of track" }, width { { "MONO", "STEREO" }, "What they record from: one input of the sound card, or two" };
+    look::Button less { "-", look::text, "One less" }, more { "+", look::text, "One more" }, make { "CREATE", look::orange, "All of them, below the selected track" };
+    Label number;
+    int count = 0;
+    void set (int n)
+    {
+        count = jlimit (1, 64, n);
+        number.setText (String (count), dontSendNotification);
+    }
+};
+}
+
+void tracks::askForSeveral (Session& s)
+{
+    const auto mouse = touch::place().roundToInt();
+    CallOutBox::launchAsynchronously (std::make_unique<SeveralPanel> (s), Rectangle<int> (mouse.x - 2, mouse.y - 2, 4, 4), nullptr);
+}
+
+void tracks::exportMidi (Session& s, const std::vector<String>& clips, bool fromStart)
+{
+    String name = "MIDI";
+    for (auto& id : clips)
+        if (auto* c = s.doc().find (id))
+        {
+            auto* holder = s.doc().find (c->parent());
+            if (holder != nullptr && holder->type == "playlist")
+                holder = s.doc().find (holder->parent());
+            name = clips.size() == 1 && ! fromStart ? c->str ("name") : holder != nullptr ? holder->str ("name") : name;
+            break;
+        }
+    static std::unique_ptr<FileChooser> chooser;
+    const File last (s.preference ("midiFolder"));
+    const auto folder = last.isDirectory() ? last : s.ownProjects();
+    chooser = std::make_unique<FileChooser> ("Export as a MIDI file", folder.getChildFile (File::createLegalFileName (name) + ".mid"), "*.mid");
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting,
+                          [safe = WeakReference<Session> (&s), clips, fromStart] (const FileChooser& c)
+    {
+        if (safe == nullptr || c.getResult() == File())
+            return;
+        const auto to = c.getResult().withFileExtension ("mid");
+        safe->setPreference ("midiFolder", to.getParentDirectory().getFullPathName());
+        safe->showMessage (writeMidiFile (safe->doc(), clips, fromStart, to) ? "WRITTEN: " + to.getFileName() : "THE FILE COULD NOT BE WRITTEN");
+    });
+}
+
+PopupMenu tracks::sidechainMenu (Session& s, const String& insert)
+{
+    PopupMenu m;
+    auto* i = s.doc().find (insert);
+    if (i == nullptr)
+        return m;
+    const auto now = i->str ("keyFrom");
+    m.addItem ("None", true, now.isEmpty(), [&s, insert] { s.perform (edits::setSidechain (s.doc(), insert, {})); });
+    m.addSeparator();
+    for (auto& p : routing::tree (s.doc()))
+        if (const auto id = p.track->id; id != i->parent() && ! routing::isRemote (*p.track))
+            m.addItem (String::repeatedString ("   ", p.depth) + p.track->str ("name"), id == now || ! edits::setSidechain (s.doc(), insert, id).empty(), id == now,
+                       [&s, insert, id] { s.perform (edits::setSidechain (s.doc(), insert, id)); });
+    return m;
+}
+
+SidechainButton::SidechainButton (Session& s, String insert)
+    : look::Button ({}, look::orange, "Sidechain: another track controls this plugin, as when a kick makes the bass quieter. That track can be muted and still does it"), session (s), insertId (std::move (insert))
+{
+    onClick = [this] { tracks::sidechainMenu (session, insertId).showMenuAsync (PopupMenu::Options().withTargetComponent (*this).withDeletionCheck (*this)); };
+    refresh();
+}
+
+void SidechainButton::refresh()
+{
+    auto* i = session.doc().find (insertId);
+    const auto from = i != nullptr ? i->str ("keyFrom") : String();
+    const auto name = session.doc().find (from) != nullptr ? tracks::nameOf (session, from) : String();
+    setVisible (name.isNotEmpty() || session.engine().hasSidechain (insertId));
+    setButtonText (name.isEmpty() ? String ("SIDECHAIN") : "FROM " + name.toUpperCase());
+    setToggleState (name.isNotEmpty(), dontSendNotification);
 }
 
 PopupMenu tracks::newMenu (Session& s)
@@ -53,41 +189,70 @@ PopupMenu tracks::newMenu (Session& s)
     return m;
 }
 
-String tracks::add (Session& s, const String& kind)
+String tracks::add (Session& s, const String& kind)      { return addSeveral (s, kind, 1, false); }
+
+String tracks::addSeveral (Session& s, const String& kind, int wanted, bool stereo)
 {
     const auto& d = s.doc();
-    int count = 1;
+    if (wanted < 1 || s.mayNot())
+        return {};
+    int count = 0;
     for (auto* t : d.tracks())
-        count += t->str ("kind") == kind ? 1 : 0;
-    const auto name = (kind == "midi" ? "MIDI " : kind == "aux" ? "Aux " : "Audio ") + String (count);
-
-    String id;
-    auto changes = edits::addTrack (d, kind, name, &id);
+        count += (kind == "pads" ? routing::isRack (*t) : t->str ("kind") == kind && ! routing::isRack (*t) && ! pads::isPad (d, t->id)) ? 1 : 0;
+    Changes changes;
+    std::vector<String> ids;
+    {
+        auto scratch = d;
+        for (int i = 0; i < wanted; ++i)
+        {
+            const auto name = (kind == "midi" ? "MIDI " : kind == "aux" ? "Aux " : kind == "pads" ? "Pad Rack " : "Audio ") + String (++count);
+            ids.push_back ({});
+            const auto one = edits::addTrack (scratch, kind, name, &ids.back());
+            scratch.apply ({ "scratch", {}, one });
+            changes.insert (changes.end(), one.begin(), one.end());
+        }
+    }
 
     // below the selected track instead of at the very end
     if (auto* at = d.find (s.selectedTrack); at != nullptr && at->type == "track" && at->id != Document::masterId)
     {
         auto scratch = d;
         scratch.apply ({ "scratch", {}, changes });
+        if (auto* rack = pads::rackOf (d, at->id))
+            at = rack;                  // only pads go into it
         const bool folder = at->str ("kind") == "folder";
+        const auto within = folder ? std::vector<String>() : routing::inside (d, at->id);
         const auto into = folder ? at->id : routing::folderOf (d, at->id);
         String next;
         bool passed = false;
         for (auto& p : routing::tree (d))
         {
-            if (passed)
+            if (passed && std::find (within.begin(), within.end(), p.track->id) == within.end())
             {
                 next = p.track->id;
                 break;
             }
-            passed = p.track->id == at->id;
+            passed = passed || p.track->id == at->id;
         }
-        const auto move = edits::moveTracks (scratch, { id }, folder || routing::folderOf (d, next) != into ? String() : next, into);
+        const auto move = edits::moveTracks (scratch, ids, folder || routing::folderOf (d, next) != into ? String() : next, into);
         changes.insert (changes.end(), move.begin(), move.end());
     }
     s.perform (changes);
-    s.select (id, {});
-    return id;
+    if (kind == "audio" && stereo)
+        for (auto& input : s.inputs())
+            if (! input.midi && input.stereo)
+            {
+                for (auto& id : ids)
+                    s.setInput (id, input.id);
+                break;
+            }
+    s.select (ids.front(), {});
+    for (auto& id : ids)
+        s.selectedTracks.insert (id);
+    s.sendChangeMessage();
+    if (kind == "pads" && wanted == 1 && s.openPads)
+        s.openPads (ids.front());
+    return ids.front();
 }
 
 void tracks::putInFolder (Session& s, const std::vector<String>& ids)
@@ -257,6 +422,8 @@ void tracks::addTo (PopupMenu& m, Session& s, const std::vector<String>& ids)
 {
     auto* only = ids.size() == 1 ? s.doc().find (ids.front()) : nullptr;
     const bool any = ! ids.empty(), master = only != nullptr && only->id == Document::masterId;
+    if (auto* rack = only == nullptr ? nullptr : routing::isRack (*only) ? only : pads::rackOf (s.doc(), only->id))
+        m.addItem ("Open the pads", [&s, id = rack->id] { if (s.openPads) s.openPads (id); });
     m.addItem ("Rename...", only != nullptr && ! master, false, [&s, ids] { rename (s, ids.front()); });
     PopupMenu colours;
     addColoursTo (colours, s, ids);
@@ -280,6 +447,13 @@ void tracks::addTo (PopupMenu& m, Session& s, const std::vector<String>& ids)
     if (std::any_of (ids.begin(), ids.end(), [&] (auto& id) { return s.isStereo (id); }))
         m.addItem ("Split to mono", [&s, ids] { s.splitToMono (ids); });
     const bool resting = any && std::all_of (ids.begin(), ids.end(), [&] (auto& id) { auto* t = s.doc().find (id); return t != nullptr && t->flag ("inactive"); });
+    std::vector<String> clips;
+    for (auto& id : ids)
+        if (auto* t = s.doc().find (id); t != nullptr && routing::playsNotes (*t))
+            for (auto* c : s.doc().childrenOfType (s.doc().heardPlaylist (id) != nullptr ? s.doc().heardPlaylist (id)->id : id, "midi"))
+                clips.push_back (c->id);
+    if (! clips.empty())
+        m.addItem ("Export as .mid...", [&s, clips] { exportMidi (s, clips, true); });
     m.addItem ("Make inactive", any && ! master, resting, [&s, ids] { toggleInactive (s, ids); });
     m.addItem ("Hide", any && ! master, false, [&s, ids] { for (auto& id : ids) s.view.hiddenTracks.insert (id); s.viewChanged(); });
     m.addItem (ids.size() > 1 ? "Delete " + String (ids.size()) + " tracks" : String ("Delete"), any && ! master, false, [&s, ids] { remove (s, ids); });
@@ -316,9 +490,11 @@ void tracks::paintInactive (Graphics& g, const Session& s, const String& id, Rec
 String tracks::inputText (const Session& s, const String& id)
 {
     auto* t = s.doc().find (id);
+    if (const auto* there = s.theirInput (id))
+        return there->person.toUpperCase() + ": " + there->name;
     const auto from = s.inputOf (id).name;
     const auto channel = t != nullptr && t->str ("kind") == "midi" && s.inputChannel (id) > 0 ? " " + String (s.inputChannel (id)) : String();
-    return from.isEmpty() ? String ("NO IN") : (from == "ALL MIDI" ? String ("MIDI") : from) + channel;
+    return from.isEmpty() ? String ("NO IN") : (from == "ALL MIDI" ? String ("MIDI") : from == "Computer keyboard" ? String ("KEYS") : from) + channel;
 }
 
 void tracks::showInputs (Session& s, const String& id, Component& below)
@@ -326,12 +502,18 @@ void tracks::showInputs (Session& s, const String& id, Component& below)
     auto* t = s.doc().find (id);
     if (t == nullptr)
         return;
+    // their inputs are asked for each time, as sound cards come and go
+    for (auto& o : s.client().getOthers())
+        s.askInputsOf (o.id);
     PopupMenu m;
     const bool midi = t->str ("kind") == "midi";
     const auto current = s.inputOf (id);
+    const auto* there = s.theirInput (id);
+    if (! s.client().getOthers().empty())
+        m.addSectionHeader (midi ? "MY DEVICES" : "MY SOUND CARD");
     for (auto& i : s.inputs())
         if (i.midi == midi)
-            m.addItem (i.name, true, i.id == current.id, [&s, id, to = i.id] { s.setInput (id, to); });
+            m.addItem (i.name, true, there == nullptr && i.id == current.id, [&s, id, to = i.id] { s.setInput (id, to); });
     if (m.getNumItems() == 0)
         m.addItem (midi ? "No MIDI device" : "No input. Choose a sound card in SETTINGS > Audio devices", false, false, [] {});
     else if (midi)
@@ -342,6 +524,21 @@ void tracks::showInputs (Session& s, const String& id, Component& below)
             channels.addItem (c == 0 ? String ("All") : String (c), true, c == now, [&s, id, c] { s.setInputChannel (id, c); });
         m.addSeparator();
         m.addSubMenu (now == 0 ? String ("Channel: all") : "Channel: " + String (now), channels);
+    }
+    bool first = true;
+    for (auto& o : s.client().getOthers())
+    {
+        if (o.observer)
+            continue;
+        if (std::exchange (first, false))
+            m.addSectionHeader ("RECORD FROM A COLLEAGUE");
+        PopupMenu theirs;
+        for (auto& i : s.inputsOf (o.id))
+            if (i.midi == midi)
+                theirs.addItem (i.name, true, there != nullptr && there->person == o.name && there->input == i.id, [&s, id, choice = Session::TheirInput { o.name, i.id, i.name }] { s.setTheirInput (id, choice); });
+        if (theirs.getNumItems() == 0)
+            theirs.addItem (s.inputsOf (o.id).empty() ? "No answer yet. Try again" : midi ? "No MIDI device there" : "No input there", false, false, nullptr);
+        m.addSubMenu (o.name, theirs, true, nullptr, there != nullptr && there->person == o.name);
     }
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (below));
 }
@@ -710,10 +907,13 @@ RoutingSlots::RoutingSlots (Session& s, String id) : session (s), trackId (std::
     refresh();
 }
 
+/** The sound of a rack is that of its pads. */
 static bool hasInstrument (const Document& d, const String& track)
 {
+    if (auto* t = d.find (track); t != nullptr && t->flag ("rack"))
+        return true;
     for (auto* i : d.insertsOf (track))
-        if (const auto ref = PluginRef::parse (i->str ("effect")); ref && ref->instrument)
+        if (isInstrument (i->str ("effect")))
             return true;
     return false;
 }
@@ -1020,7 +1220,7 @@ void CommentBox::store()
 namespace
 {
 struct TrackKind { const char* kind; const char* words; };
-constexpr TrackKind trackKinds[] { { "audio", "Audio track" }, { "midi", "MIDI track" }, { "aux", "Aux track" }, { "remote", "Remote track" }, { "folder", "Folder" } };
+constexpr TrackKind trackKinds[] { { "audio", "Audio track" }, { "midi", "MIDI track" }, { "pads", "Pad Rack" }, { "aux", "Aux track" }, { "remote", "Remote track" }, { "folder", "Folder" } };
 
 /** A small picture of what a track is, 11 by 11: a wave, keys, an arrow into a bus, headphones, a folder. */
 Path kindPath (const String& kind)
@@ -1047,6 +1247,11 @@ Path kindPath (const String& kind)
         PathStrokeType (1.4f).createStrokedPath (p, band);
         p.addRoundedRectangle (0, 5.5f, 3, 5, 1);
         p.addRoundedRectangle (8, 5.5f, 3, 5, 1);
+    }
+    else if (kind == "pads")
+    {
+        for (int i = 0; i < 4; ++i)
+            p.addRoundedRectangle (i % 2 * 5.8f, i / 2 * 5.8f, 4.8f, 4.8f, 1);
     }
     else if (kind == "folder")
     {
@@ -1081,7 +1286,7 @@ public:
             const bool on = session.view.hiddenTracks.count (p.track->id) == 0;
             const auto x = 6.0f + (float) p.depth * 12, y = (float) i * rowHeight;
             g.setColour (look::track ((int) p.track->num ("colour")).withAlpha (on ? 1.0f : 0.25f));
-            g.fillPath (kindPath (p.track->str ("kind")), AffineTransform::translation (x - 1, y + 4));
+            g.fillPath (kindPath (routing::isRack (*p.track) ? String ("pads") : p.track->str ("kind")), AffineTransform::translation (x - 1, y + 4));
             g.setColour (on ? look::text : look::faint);
             g.setFont (look::font (11, p.track->str ("kind") == "folder"));
             const bool resting = routing::isInactive (session.doc(), p.track->id);
@@ -1104,7 +1309,7 @@ public:
     {
         if (const auto i = getMouseXYRelative().y / rowHeight; isPositiveAndBelow (i, (int) places.size()))
             for (auto& k : trackKinds)
-                if (places[(size_t) i].track->str ("kind") == k.kind)
+                if (String (routing::isRack (*places[(size_t) i].track) ? "pads" : places[(size_t) i].track->str ("kind").toRawUTF8()) == k.kind)
                     return k.words;
         return {};
     }

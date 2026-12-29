@@ -65,7 +65,7 @@ void ClipEqPanel::changeListenerCallback (ChangeBroadcaster*)
 void ClipEqPanel::listen()
 {
     auto* c = session.selectedAudio();
-    const auto key = c == nullptr ? String() : c->str ("file") + " " + String (c->num ("offset"), 3) + " " + String (c->num ("length"), 3);
+    const auto key = c == nullptr ? String() : c->str ("file") + String ((int) c->num ("side")) + " " + String (c->num ("offset"), 3) + " " + String (c->num ("length"), 3);
     if (key == shownSound || held >= 0)
         return;
     spectrum.clear();
@@ -78,6 +78,7 @@ void ClipEqPanel::listen()
     dsp::WindowingFunction<float> window ((size_t) size, dsp::WindowingFunction<float>::hann);
     const auto from = (int64) (c->num ("offset") * sound->sampleRate), length = (int64) (c->num ("length") * sound->sampleRate);
     const auto times = (int) jlimit ((int64) 1, (int64) 48, length / size);
+    const auto only = edits::channelOf (*c, (int) sound->numChannels);
     std::vector<double> power ((size_t) size / 2);
     std::vector<float> data ((size_t) size * 2);
     AudioBuffer<float> b (2, size);
@@ -86,7 +87,7 @@ void ClipEqPanel::listen()
         b.clear();
         sound->read (&b, 0, size, from + (times > 1 ? (length - size) * i / (times - 1) : 0), true, true);
         for (int n = 0; n < size; ++n)
-            data[(size_t) n] = (b.getSample (0, n) + b.getSample (1, n)) / 2;
+            data[(size_t) n] = (b.getSample (only == 1 ? 1 : 0, n) + b.getSample (only == 0 ? 0 : 1, n)) / 2;
         std::fill (data.begin() + size, data.end(), 0.0f);
         window.multiplyWithWindowingTable (data.data(), (size_t) size);
         fft.performFrequencyOnlyForwardTransform (data.data(), true);

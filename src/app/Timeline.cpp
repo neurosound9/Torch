@@ -1,4 +1,5 @@
 #include "Timeline.h"
+#include "../core/Pads.h"
 #include "ClipMenu.h"
 #include "People.h"
 #include "MapOverlay.h"
@@ -51,13 +52,14 @@ public:
 
         for (auto* c : std::initializer_list<Component*> { &name, &lines, &meter })
             addAndMakeVisible (c);
-        for (auto* c : std::initializer_list<Component*> { &mute, &solo, &arm, &monitor, &toGrid, &listen, &route, &input, &mode, &inserts, &sends, &routing, &comment, &pan, &volume, &open, &phase })
+        for (auto* c : std::initializer_list<Component*> { &mute, &solo, &arm, &monitor, &toGrid, &listen, &route, &input, &mode, &padsButton, &inserts, &sends, &routing, &comment, &pan, &volume, &open, &phase })
             addChildComponent (c);
-        const bool master = kind == "master", source = kind == "audio" || kind == "midi";
+        const bool master = kind == "master", source = (kind == "audio" || kind == "midi") && ! isPad();
         mute.setVisible (! master);
         solo.setVisible (! master);
         input.setVisible (source);
-        open.setVisible (kind == "folder");
+        open.setVisible (routing::holds (*session.doc().find (trackId)));
+        padsButton.onClick = [this] { if (session.openPads) session.openPads (trackId); };
         name.setEditable (false, ! master);
         refresh();
     }
@@ -74,7 +76,7 @@ public:
         solo.setToggleState (session.solo.count (trackId) != 0, dontSendNotification);
         auto& v = session.view;
         // my own remote track only sends: it is heard elsewhere
-        const bool sending = kind == "remote" && session.isMyRemote (trackId), source = kind == "audio" || kind == "midi";
+        const bool sending = kind == "remote" && session.isMyRemote (trackId), source = (kind == "audio" || kind == "midi") && ! isPad();
         const bool wasShown = arm.isVisible(), chosen = input.isVisible(), monitored = monitor.isVisible(), listened = listen.isVisible();
         arm.setVisible (source && v.showArm);
         arm.refresh();
@@ -82,7 +84,8 @@ public:
         input.setVisible (mine && v.showInput);
         monitor.setVisible (mine && v.showMonitor);
         monitor.refresh();
-        toGrid.setVisible (kind == "midi");
+        toGrid.setVisible (kind == "midi" && source);
+        padsButton.setVisible (routing::isRack (*t));
         toGrid.refresh();
         listen.refresh();
         route.setVisible (sending);
@@ -109,14 +112,14 @@ public:
         sends.setVisible (v.showSends && kind != "master" && ! sending);
         routing.show (v.showOutput && ! sending, v.showGroup && kind != "master" && ! sending);
         comment.setVisible (v.showComments);
-        phase.setVisible (v.showPhase && kind != "master" && ! sending);
+        phase.setVisible (v.showPhase && kind != "master" && ! sending && ! (padsButton.isVisible() && isSmall()));
         if (synced != sync.isVisible() || wasShown != arm.isVisible() || chosen != input.isVisible() || monitored != monitor.isVisible() || listened != listen.isVisible())
             resized();
 
         phase.setToggleState (t->flag ("phase"), dontSendNotification);
         routing.refresh();
         comment.refresh();
-        open.setButtonText (v.closedFolders.count (trackId) != 0 ? "+" : "-");
+        open.setButtonText (session.isClosed (*t) ? "+" : "-");
         pan.setVisible (v.showLevels && ! isSmall() && ! sending);
         volume.setVisible (v.showLevels && ! sending);
         repaint();
@@ -272,6 +275,8 @@ public:
             put (arm, 22);
             put (monitor, 22);
             put (toGrid, 22);
+            if (small)
+                put (padsButton, 30);
             if (small || ! input.isVisible())
                 put (listen, 24);
             put (route, 60);
@@ -295,6 +300,11 @@ public:
         {
             input.setBounds (row.removeFromRight (40));
             row.removeFromRight (4);
+        }
+        if (! small && padsButton.isVisible())
+        {
+            padsButton.setBounds (row.removeFromLeft (46));
+            row.removeFromLeft (4);
         }
         mode.setBounds (row);
 
@@ -341,6 +351,8 @@ private:
     look::Button mute { "M", look::red, "Mute, for everybody" }, solo { "S", look::yellow, "Solo, only for you" };
     look::Button input { {}, look::text, "What this track records from" };
     PhaseButton phase;
+    look::Button padsButton { "PADS", look::orange, "The pads of this rack: their sounds, instruments, outputs" };
+    bool isPad() const          { return pads::isPad (session.doc(), trackId); }
     look::Button lines { "A", look::green, "Automation: volume, pan and the knobs of plugins" };
     look::Button mode { {}, look::text, "What to work with on this track: its playlists, warp, or ARA plugins and the equaliser of clips" };
     InsertSlots inserts;
@@ -733,7 +745,7 @@ void Timeline::dragTracks (const std::vector<String>& ids, Point<int> p, bool dr
         const auto bottom = i + 1 < main.size() ? main[i + 1]->y : r.y + r.height;
         if (p.y >= bottom && i + 1 < main.size())
             continue;
-        const bool folder = session.doc().find (r.track)->str ("kind") == "folder";
+        const bool folder = routing::holds (*session.doc().find (r.track));
         const auto third = r.height / 3;
         if (folder && p.y > r.y + third && p.y < bottom - third)
         {
@@ -749,7 +761,7 @@ void Timeline::dragTracks (const std::vector<String>& ids, Point<int> p, bool dr
         }
         else
         {
-            const bool open = folder && session.view.closedFolders.count (r.track) == 0;
+            const bool open = folder && ! session.isClosed (*session.doc().find (r.track));
             into = open ? r.track : routing::folderOf (session.doc(), r.track);
             if (i + 1 < main.size() && routing::folderOf (session.doc(), main[i + 1]->track) == into)
                 before = main[i + 1]->track;
@@ -815,7 +827,7 @@ void Timeline::showClip (const String& id)
     const auto track = holder != nullptr && holder->type == "playlist" ? holder->parent() : c->parent();
     session.view.hiddenTracks.erase (track);
     for (auto* t : d.tracks())
-        if (const auto in = t->str ("kind") == "folder" ? routing::inside (d, t->id) : std::vector<String>(); std::find (in.begin(), in.end(), track) != in.end())
+        if (const auto in = routing::holds (*t) ? routing::inside (d, t->id) : std::vector<String>(); std::find (in.begin(), in.end(), track) != in.end())
             session.view.hiddenTracks.erase (t->id);
     if (holder != nullptr && holder->type == "playlist")
         if (auto* active = d.heardPlaylist (track); active == nullptr || active->id != holder->id)
@@ -950,8 +962,8 @@ void Timeline::layoutRows()
         const auto trackHeight = heightOf (t->id);
         const bool audio = kind == "audio";
         auto* active = d.activePlaylist (t->id);
-        rows.push_back ({ t->id, audio ? (active != nullptr ? active->id : String()) : kind == "midi" ? t->id : String(), true, audio, total, trackHeight });
-        rows.back().bus = routing::isBus (*t) || routing::isRemote (*t);       // no clips there
+        rows.push_back ({ t->id, audio ? (active != nullptr ? active->id : String()) : kind == "midi" && ! pads::isPad (d, t->id) ? t->id : String(), true, audio, total, trackHeight });
+        rows.back().bus = routing::isBus (*t) || routing::isRemote (*t) || pads::isPad (d, t->id);       // no clips there
         total += trackHeight;
 
         if (openLanes.count (t->id) != 0)
@@ -962,7 +974,7 @@ void Timeline::layoutRows()
                     lanes.push_back ({ t->id, p->id });
                     total += laneHeight;
                 }
-        if ((audio || kind == "midi") && openLanes.count (t->id) != 0)
+        if ((audio || kind == "midi") && ! rows.back().bus && openLanes.count (t->id) != 0)
         {
             // one more, still empty. It gets its name in the project when something is dropped into it
             auto& next = nextLane[t->id];
@@ -1466,7 +1478,7 @@ Timeline::LoopPart Timeline::loopPartAt (Point<float> p) const
 {
     if (p.y < markerHeight || p.y >= rulerHeight || p.x < (float) panelWidth())
         return LoopPart::none;
-    const auto& l = session.loop();
+    const auto& l = session.shownLoop();
     const auto x1 = xOf (l.from), x2 = xOf (l.to);
     if (! l.on || ! l.hasRange() || p.y > markerHeight + 11 || p.x < x1 - 5 || p.x > x2 + 5)
         return LoopPart::fresh;
@@ -1477,15 +1489,12 @@ Timeline::LoopPart Timeline::loopPartAt (Point<float> p) const
 void Timeline::dragLoop (const MouseEvent& e)
 {
     const auto beat = snap (beatAt (e.position.x));
-    auto l = session.loop();
+    auto l = session.shownLoop();
     if (! l.on)
     {
         // only a selection, on all tracks
         dragging = true;
-        int first = 0;
-        while (first < (int) rows.size() && (! rows[(size_t) first].active || rows[(size_t) first].bus || rows[(size_t) first].isLine() || rows[(size_t) first].holder.isEmpty()))
-            ++first;
-        return selectRange (first < (int) rows.size() ? first : -1, (int) rows.size() - 1, snap (beatAt (dragStart.x)), beat);
+        return session.selectTime (snap (beatAt (dragStart.x)), beat);
     }
     switch (loopPart)
     {
@@ -1842,9 +1851,9 @@ void Timeline::mouseDown (const MouseEvent& e)
                 return showMarkerMenu (std::exchange (draggedMarker, {}));
             if (e.mods.isAltDown())
                 return session.perform ({ Change::del (std::exchange (draggedMarker, {})) });
-            session.locate (m->num ("start"));
+            session.clickAt (m->num ("start"));
         }
-        else session.locate (snap (beatAt (e.position.x)));
+        else session.clickAt (snap (beatAt (e.position.x)));
         return;
     }
     if (e.position.y < rulerHeight && e.position.x >= (float) panelWidth())
@@ -1882,7 +1891,7 @@ void Timeline::mouseDown (const MouseEvent& e)
     if (row.fresh)
     {
         drag = {};
-        return session.locate (snap (beatAt (e.position.x)));       // nothing there yet
+        return session.clickAt (snap (beatAt (e.position.x)));      // nothing there yet
     }
     if (e.mods.isShiftDown() && ! slipping && ! row.isLine() && ! e.mods.isPopupMenu())
     {
@@ -1966,7 +1975,7 @@ void Timeline::mouseDown (const MouseEvent& e)
     if (drag.zone == Zone::cross)
         return session.selectCross (row.track, drag.clip, drag.second);
     if (drag.zone == Zone::range)
-        session.locate (snap (beatAt (e.position.x)));
+        session.clickAt (snap (beatAt (e.position.x)));
     if (drag.zone != Zone::move || session.selectedClips.count (drag.clip) == 0)
         session.select (row.track, drag.clip);
 }
@@ -2128,8 +2137,9 @@ draw::Dot Timeline::pencilAt (Point<float> p) const
     if (c == nullptr || samples == nullptr)
         return {};
     const auto b = boundsOf (*c, row), body = bodyOf (b, row);
-    const auto height = body.getHeight() / (float) samples->numChannels;
-    const auto centre = body.getY() + height * ((float) drawnChannel + 0.5f);
+    const bool one = edits::channelOf (*c, (int) samples->numChannels) >= 0;
+    const auto height = body.getHeight() / (float) (one ? 1 : samples->numChannels);
+    const auto centre = body.getY() + height * ((float) (one ? 0 : drawnChannel) + 0.5f);
     const auto scale = height / 2 * Decibels::decibelsToGain (c->num ("gain")) * session.view.waveZoom;
     const auto x = jlimit (b.getX(), b.getRight(), p.x);
     return { jlimit (0.0, (double) samples->lengthInSamples - 1, sourceAt (*c, x) * samples->sampleRate), jlimit (-1.0, 1.0, (centre - p.y) / scale) };
@@ -2165,6 +2175,8 @@ bool Timeline::pencilDown (const MouseEvent& e)
         }
         const auto body = bodyOf (boundsOf (*c, rows[(size_t) drag.row]), rows[(size_t) drag.row]);
         drawnChannel = jlimit (0, (int) samples->numChannels - 1, (int) ((e.position.y - body.getY()) / body.getHeight() * (float) samples->numChannels));
+        if (const auto only = edits::channelOf (*c, (int) samples->numChannels); only >= 0)
+            drawnChannel = only;
         drawing = Drawing::wave;
     }
     else return false;
@@ -2312,6 +2324,29 @@ static void fillWave (Graphics& g, Rectangle<int> part, float top, float height,
     g.fillPath (p);
 }
 
+/** Notes that are being recorded. They lie where the finished clip will have them. */
+void Timeline::paintLiveNotes (Graphics& g, const String& track, Rectangle<float> area, Colour colour)
+{
+    const auto& notes = session.notesBeingRecorded (track);
+    if (notes.empty())
+        return;
+    int low = 127, high = 0;
+    for (auto& n : notes)
+    {
+        low = jmin (low, n.pitch);
+        high = jmax (high, n.pitch);
+    }
+    // a little room, so that the first ones do not jump with every new key
+    const auto middle = (low + high) / 2;
+    low = jmin (low, middle - 6);
+    high = jmax (high, middle + 6);
+    const auto h = jlimit (2.0f, 7.0f, area.getHeight() / (float) (high - low + 1));
+    g.setColour (colour);
+    for (auto& n : notes)
+        g.fillRect (xOf (n.start), jmap ((float) n.pitch, (float) low, (float) high, area.getBottom() - h, area.getY()),
+                    jmax (2.0f, xOf (n.start + n.length) - xOf (n.start) - 1), h - 1);
+}
+
 /** What is being recorded, as far as it has come. */
 void Timeline::paintLiveWave (Graphics& g, const String& track, Rectangle<float> area, Colour colour)
 {
@@ -2340,22 +2375,22 @@ void Timeline::paintLiveWave (Graphics& g, const String& track, Rectangle<float>
     });
 }
 
-void Timeline::paintWave (Graphics& g, Rectangle<int> area, const Wave& wave, double from, double to, double gain)
+void Timeline::paintWave (Graphics& g, Rectangle<int> area, const Wave& wave, int only, double from, double to, double gain)
 {
     const auto part = area.getIntersection (g.getClipBounds().expanded (2, 0));
     if (part.isEmpty() || to <= from)
         return;
     Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (area);
-    const auto channels = wave.getNumChannels();
+    const auto channels = only >= 0 ? 1 : wave.getNumChannels();
     const auto height = (float) area.getHeight() / (float) channels;
     const auto begin = from * wave.getSampleRate(), perPixel = (to - from) * wave.getSampleRate() / area.getWidth();
     for (int c = 0; c < channels; ++c)
         fillWave (g, part, (float) area.getY() + height * (float) c, height, gain,
-                  [&] (double x1, double x2) { return wave.look (c, begin + (x1 - area.getX()) * perPixel, begin + (x2 - area.getX()) * perPixel); });
+                  [&] (double x1, double x2) { return wave.look (jmax (c, only), begin + (x1 - area.getX()) * perPixel, begin + (x2 - area.getX()) * perPixel); });
 }
 
-void Timeline::paintSamples (Graphics& g, Rectangle<int> area, const String& file, double from, double to, double gain)
+void Timeline::paintSamples (Graphics& g, Rectangle<int> area, const String& file, int only, double from, double to, double gain)
 {
     auto* in = session.samplesOf (file);
     if (in == nullptr || to <= from || area.isEmpty())
@@ -2376,17 +2411,19 @@ void Timeline::paintSamples (Graphics& g, Rectangle<int> area, const String& fil
 
     Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (area);
-    const auto height = (float) area.getHeight() / (float) channels;
+    const auto height = (float) area.getHeight() / (float) (only >= 0 ? 1 : channels);
     const auto xAt = [&] (int i) { return (float) (area.getX() + ((double) (first + i) - begin) / perPixel); };
     for (int c = 0; c < channels; ++c)
     {
+        if (only >= 0 && c != only)
+            continue;
         auto* v = data.getWritePointer (c);
         draw::apply (session.strokesIn (file), c, first, v, count);
         if (drawing == Drawing::wave && file == drawnFile && c == drawnChannel)
             for (auto i = drawn.lower_bound ((double) first); i != drawn.end() && i->first < (double) (first + count); ++i)
                 v[(int) ((int64) i->first - first)] = (float) i->second;
 
-        const auto top = (float) area.getY() + height * (float) c, centre = top + height / 2;
+        const auto top = (float) area.getY() + height * (float) (only >= 0 ? 0 : c), centre = top + height / 2;
         const auto yAt = [&] (float value) { return jlimit (top, top + height, centre - (float) (value * gain) * height / 2); };
         if (perPixel > 1.5)
         {
@@ -2519,15 +2556,17 @@ void Timeline::mouseUp (const MouseEvent& e)
     {
         if (std::exchange (dragging, false))
         {
-            if (session.loop().on)
+            if (session.shownLoop().on)
                 session.setLoop (draggedLoop);
             else
             {
-                if (! session.range.isEmpty() && ! session.isPlaying())
-                    session.locate (edits::secondsToBeats (session.doc(), session.range.seconds.start));
+                if (! session.range.isEmpty() && (session.hasPointer() || ! session.isPlaying()))
+                    session.clickAt (edits::secondsToBeats (session.doc(), session.range.seconds.start));
                 session.sendChangeMessage();
             }
         }
+        else if (e.getNumberOfClicks() < 2)
+            session.clickAt (snap (beatAt (e.position.x)));
         else
             session.locate (snap (beatAt (e.position.x)));
         return repaint();
@@ -2541,8 +2580,8 @@ void Timeline::mouseUp (const MouseEvent& e)
             freshPoint = newId();
             session.perform (automation::addPoint (row.target, session.snap (jmax (0.0, beatAt (e.position.x))), valueAt (e.position.y, row), freshPoint));
         }
-        else if (! session.lineRange.isEmpty() && ! session.isPlaying())
-            session.locate (session.lineRange.from);
+        else if (! session.lineRange.isEmpty() && (session.hasPointer() || ! session.isPlaying()))
+            session.clickAt (session.lineRange.from);
         session.sendChangeMessage();
         return repaint();
     }
@@ -2552,8 +2591,8 @@ void Timeline::mouseUp (const MouseEvent& e)
         const auto from = edits::secondsToBeats (session.doc(), session.range.seconds.start), to = edits::secondsToBeats (session.doc(), session.range.seconds.end);
         if (session.loop().on)
             session.setLoop ({ from, to, true });
-        if (! session.isPlaying())
-            session.locate (from);
+        if (session.hasPointer() || ! session.isPlaying())
+            session.clickAt (from);
         session.sendChangeMessage();
     }
     else if (! dragging && drag.clip.isNotEmpty() && drag.row >= 0
@@ -2678,7 +2717,7 @@ void Timeline::showLineMenu (const automation::Target& t, const String& point)
         m.addSeparator();
     }
     m.addItem ("Copy", chosen && any, false, [&s] { s.copyLine(); });
-    m.addItem ("Paste at the playback line", s.hasCopiedLine(), false, [&s, t] { s.pasteLine (t, s.getBeat()); });
+    m.addItem (s.pointer() ? "Paste at the pointer" : "Paste at the playback line", s.hasCopiedLine(), false, [&s, t] { s.pasteLine (t, s.editBeat()); });
     m.addItem ("Delete", chosen && any, false, [&s] { s.deleteLine(); });
     m.addSeparator();
     m.addItem ("Clean all", any, false, [&s, t] { s.clearLine (t); });
@@ -2696,8 +2735,8 @@ void Timeline::chooseSpan (const String& track, const Entity& clip)
         session.select (track, clip.id);
     session.range.lanes = { clip.parent() };
     session.range.seconds = span;
-    if (! session.isPlaying())
-        session.locate (from);
+    if (session.hasPointer() || ! session.isPlaying())
+        session.clickAt (from);
     session.sendChangeMessage();
 }
 
@@ -2715,9 +2754,41 @@ void Timeline::addMidiClip (const String& track, double beat)
 void Timeline::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
 {
     auto& v = session.view;
+    if (e.mods.isAltDown() && ! e.mods.isShiftDown())
+    {
+        // the track under the mouse stays there
+        const auto row = rowAt (e.position.y);
+        const auto under = row >= 0 ? rows[(size_t) row].track : String();
+        const auto part = row >= 0 ? (e.position.y - (float) rows[(size_t) row].y) / (float) jmax (1, rows[(size_t) row].height) : 0.0f;
+        const bool active = row >= 0 && rows[(size_t) row].active;
+        const auto lane = row >= 0 ? rows[(size_t) row].holder : String();
+        const auto target = row >= 0 ? rows[(size_t) row].target : automation::Target();
+        const auto factor = std::exp (w.deltaY * 1.0);
+        for (auto& r : rows)
+            if (r.active)
+            {
+                const auto now = v.trackHeights.find (r.track);
+                if (now == v.trackHeights.end() || std::abs (exactHeights[r.track] - now->second) > 1)
+                    exactHeights[r.track] = r.height;
+                auto& exact = exactHeights[r.track];
+                exact = jlimit ((double) lowestTrack, (double) highestTrack, exact * factor);      // small steps of the wheel add up
+                v.trackHeights[r.track] = roundToInt (exact);
+            }
+        layoutRows();
+        for (auto& r : rows)
+            if (r.track == under && r.active == active && r.holder == lane && r.target == target)
+            {
+                scrollY += roundToInt ((float) r.y + part * (float) r.height - e.position.y);
+                break;
+            }
+        session.viewChanged();
+        layoutRows();
+        tellPlace();
+        return;
+    }
     if (e.mods.isAltDown())
     {
-        v.waveZoom = jlimit (1.0, 64.0, v.waveZoom * std::exp (w.deltaY * 1.4));
+        v.waveZoom = jlimit (1.0, 64.0, v.waveZoom * std::exp ((w.deltaY != 0 ? w.deltaY : w.deltaX) * 1.4));
         session.showMessage (v.waveZoom < 1.05 ? String ("WAVES AS TALL AS THEY ARE") : "WAVES DRAWN " + String (v.waveZoom, 1) + " TIMES TALLER", 1500);
         session.viewChanged();
         return;
@@ -3068,7 +3139,7 @@ void Timeline::paintRuler (Graphics& g)
         stretch (line.from, line.to, look::dim);
     else if (! session.range.isEmpty())
         stretch (edits::secondsToBeats (session.doc(), session.range.seconds.start), edits::secondsToBeats (session.doc(), session.range.seconds.end), look::dim);
-    if (const auto& l = loopPart != LoopPart::none && dragging ? draggedLoop : session.loop(); l.on && l.hasRange())
+    if (const auto& l = loopPart != LoopPart::none && dragging ? draggedLoop : session.shownLoop(); l.on && l.hasRange())
         stretch (l.from, l.to, look::green);
     g.setFont (look::font (9.5f));
     int number = 0;
@@ -3133,8 +3204,8 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
                 if (area.isEmpty() || ! g.clipRegionIntersects (area))
                     return;
                 const auto from = sourceAt (c, area.getX()), to = sourceAt (c, area.getRight());
-                if (close)      paintSamples (g, area, file, from, to, gain);
-                else            paintWave (g, area, *wave, from, to, gain);
+                if (close)      paintSamples (g, area, file, edits::channelOf (c, (int) samples->numChannels), from, to, gain);
+                else            paintWave (g, area, *wave, edits::channelOf (c, wave->getNumChannels()), from, to, gain);
             };
             g.setColour (selected ? colour.brighter (0.15f) : colour);
             auto x = part.getX();
@@ -3318,7 +3389,7 @@ void Timeline::paintBus (Graphics& g, const Row& row, Colour colour)
     if (routing::isRemote (*d.find (row.track)))
         return paintRemote (g, session, row.track, r, colour);
     g.fillRect (r);
-    if (d.find (row.track)->str ("kind") != "folder")
+    if (! routing::holds (*d.find (row.track)))
         return;
     const auto all = routing::inside (d, row.track);
     if (all.empty())
@@ -3505,6 +3576,8 @@ void Timeline::paint (Graphics& g)
             g.fillRoundedRectangle (r, 5);
             if (row.audio)
                 paintLiveWave (g, row.track, r.reduced (0, 2), look::red.brighter (0.25f));
+            else
+                paintLiveNotes (g, row.track, Rectangle<float> (0, (float) row.y + 3, 1, (float) row.height - 6).withTrimmedTop (18).withTrimmedBottom (5), look::red.brighter (0.25f));
             g.setColour (look::red);
             g.drawRoundedRectangle (r, 5, 1.2f);
           }
@@ -3519,6 +3592,8 @@ void Timeline::paint (Graphics& g)
                 g.fillRoundedRectangle (r, 5);
                 if (row.audio)
                     paintLiveWave (g, row.track, r.reduced (0, 2), look::red.brighter (0.25f));
+                else
+                    paintLiveNotes (g, row.track, Rectangle<float> (0, (float) row.y + 3, 1, (float) row.height - 6).withTrimmedTop (18).withTrimmedBottom (5), look::red.brighter (0.25f));
                 g.setColour (look::person (o.name));
                 g.drawRoundedRectangle (r, 5, 1.4f);
                 g.setColour (look::text);
@@ -3608,6 +3683,16 @@ void Timeline::paintOthers (Graphics& g)
     }
 }
 
+void paintPointer (Graphics& g, float x, float top, float bottom)
+{
+    g.setColour (look::text.withAlpha (0.85f));
+    const float dashes[] { 5, 4 };
+    g.drawDashedLine ({ x, top + 8, x, bottom }, dashes, 2, 1.2f);
+    Path head;
+    head.addTriangle (x - 5, top, x + 5, top, x, top + 8);
+    g.strokePath (head, PathStrokeType (1.2f));
+}
+
 void Timeline::paintOverChildren (Graphics& g)
 {
     g.setColour (look::orange);
@@ -3634,6 +3719,8 @@ void Timeline::paintOverChildren (Graphics& g)
         g.drawText (p.name, p.tag, Justification::centred);
     }
 
+    if (session.pointer())
+        ::paintPointer (g, xOf (*session.pointer()), (float) markerHeight, (float) getHeight());
     const auto x = xOf (session.getBeat());
     g.setColour (session.isTogether() ? look::orange : look::text);
     g.fillRect (x - 0.75f, (float) markerHeight + 2, 1.5f, (float) getHeight());

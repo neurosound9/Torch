@@ -12,6 +12,16 @@ var object (std::initializer_list<std::pair<const char*, var>> values)
     return o;
 }
 
+/** What only Claude itself understands is not for other servers, and not for the file. */
+var withoutBlocks (const var& message)
+{
+    if (message["blocks"].isVoid())
+        return message;
+    auto m = message.clone();
+    m.getDynamicObject()->removeProperty ("blocks");
+    return m;
+}
+
 String trimmed (const String& s, int longest)      { return s.length() > longest ? s.substring (0, longest) + "..." : s; }
 
 /** The end of the JSON object that begins here, or -1. */
@@ -48,6 +58,29 @@ String without (String s, const char* from, const char* to)
     }
 }
 } // namespace
+
+bool isStrong (const String& model, int room)
+{
+    if (room > 0 && room < 24000)
+        return false;
+    const auto name = model.toLowerCase().fromLastOccurrenceOf ("/", false, false);
+    // "70b", "8x22b": billions of parameters
+    for (int i = 1; i < name.length(); ++i)
+        if (name[i] == 'b' && juce::CharacterFunctions::isDigit (name[i - 1]) && ! juce::CharacterFunctions::isLetterOrDigit (name[i + 1]))
+        {
+            int from = i;
+            while (from > 0 && (juce::CharacterFunctions::isDigit (name[from - 1]) || name[from - 1] == '.'))
+                --from;
+            const auto size = name.substring (from, i).getDoubleValue() * (from > 0 && name[from - 1] == 'x' ? juce::jmax (1, std::abs (name.substring (0, from - 1).getTrailingIntValue())) : 1);
+            return size >= 70;
+        }
+    if (name.contains ("nano") || name.contains ("gpt-3") || name.contains ("distill"))
+        return false;
+    for (auto* known : { "claude", "gpt-", "chatgpt", "gemini", "grok", "deepseek", "kimi", "mistral-large", "qwen-max", "qwen-plus", "glm-4", "glm-5" })
+        if (name.contains (known))
+            return true;
+    return name.length() >= 2 && name[0] == 'o' && juce::CharacterFunctions::isDigit (name[1]);        // o3, o4-mini
+}
 
 //==============================================================================
 void Assistant::Answer::add (const var& piece)
@@ -145,7 +178,8 @@ void Assistant::request (const String& path, const var& body, int timeoutMs, std
     auto http = std::make_shared<Http>();
     http->stream = std::make_unique<juce::WebInputStream> (url, ! body.isVoid());
     http->stream->withConnectionTimeout (timeoutMs).withNumRedirectsToFollow (0)
-        .withExtraHeaders ("Content-Type: application/json" + (wanted.key.isNotEmpty() ? "\r\nAuthorization: Bearer " + wanted.key : String()));
+        .withExtraHeaders ("Content-Type: application/json" + (speaksClaude() ? String ("\r\nanthropic-version: 2026-10-21") : String())
+                           + (wanted.key.isEmpty() ? String() : (speaksClaude() ? "\r\nx-api-key: " : "\r\nAuthorization: Bearer ") + wanted.key));
     running = http;
 
     juce::WeakReference<Assistant> weak (this);
@@ -218,6 +252,19 @@ bool Assistant::isOnThisComputer() const
     return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
 }
 
+/** At Anthropic, and where others offer the same language, by custom under this path. */
+bool Assistant::speaksClaude() const
+{
+    const auto url = base();
+    return juce::URL (url).getDomain() == "api.anthropic.com" || url.endsWith ("/anthropic");
+}
+
+bool Assistant::isStrong() const
+{
+    using Level = Settings::Level;
+    return wanted.level == Level::automatic ? ai::isStrong (currentModel(), modelRoom) : wanted.level == Level::strong;
+}
+
 //==============================================================================
 Assistant::Assistant (Desk& d) : desk (d) {}
 
@@ -233,6 +280,8 @@ void Assistant::setSettings (const Settings& s)
     cancel();
     wanted = s;
     model.clear();
+    modelRoom = 0;
+    withoutThinking = false;
     sendChangeMessage();
 }
 
@@ -264,7 +313,17 @@ void Assistant::finish()
     doing.clear();
     running.reset();
     answerShown = false;
+    keep();
     sendChangeMessage();
+}
+
+void Assistant::dropRequest()
+{
+    while (! conversation.empty() && conversation.back()["role"].toString() != "user")
+        conversation.pop_back();
+    if (! conversation.empty())
+        conversation.pop_back();
+    keptFrom = juce::jmin (keptFrom, conversation.size());
 }
 
 void Assistant::cancel()
@@ -273,11 +332,7 @@ void Assistant::cancel()
         running->cancel();
     if (! busy)
         return;
-    // an answer that was not finished leaves no trace, apart from what was done
-    while (! conversation.empty() && conversation.back()["role"].toString() != "user")
-        conversation.pop_back();
-    if (! conversation.empty())
-        conversation.pop_back();
+    dropRequest();
     say (Line::Kind::problem, "Stopped.");
     finish();
 }
@@ -288,7 +343,60 @@ void Assistant::forget()
         cancel();
     conversation.clear();
     said.clear();
+    keptFrom = 0;
+    keep();
     sendChangeMessage();
+}
+
+//============================================================================== kept with the project
+void Assistant::setFile (const juce::File& f)
+{
+    if (f == file)
+        return;
+    cancel();
+    file = f;
+    conversation.clear();
+    said.clear();
+    keptFrom = 0;
+    const auto v = juce::JSON::parse (f);
+    if (auto* lines = v["lines"].getArray())
+        for (auto& l : *lines)
+            said.push_back ({ (Line::Kind) juce::jlimit (0, (int) Line::Kind::problem, (int) l["kind"]), l["text"].toString() });
+    if (auto* all = v["conversation"].getArray())
+        conversation.assign (all->begin(), all->end());
+    while (! conversation.empty() && conversation.front()["role"].toString() != "user")
+        conversation.erase (conversation.begin());
+    sendChangeMessage();
+}
+
+void Assistant::keep() const
+{
+    if (file == juce::File() || ! file.getParentDirectory().isDirectory())
+        return;
+    if (said.empty() && conversation.empty())
+    {
+        file.deleteFile();
+        return;
+    }
+    juce::Array<var> lines, all;
+    for (auto& l : said)
+        lines.add (object ({ { "kind", (int) l.kind }, { "text", l.text } }));
+    // the longest conversations lose their beginning
+    constexpr size_t most = 4000;
+    for (size_t i = conversation.size() > most ? conversation.size() - most : 0; i < conversation.size(); ++i)
+        all.add (withoutBlocks (conversation[i]));
+    file.replaceWithText (juce::JSON::toString (object ({ { "lines", lines }, { "conversation", all } }), true));
+}
+
+String Assistant::read (const juce::File& f)
+{
+    String out;
+    const auto v = juce::JSON::parse (f);
+    if (auto* all = v["conversation"].getArray())
+        for (auto& m : *all)
+            if (const auto role = m["role"].toString(), text = m["content"].toString().trim(); text.isNotEmpty() && (role == "user" || role == "assistant"))
+                out << (role == "user" ? "PERSON: " : "ASSISTANT: ") << text << "\n";
+    return out;
 }
 
 void Assistant::ask (const String& text)
@@ -300,12 +408,38 @@ void Assistant::ask (const String& text)
     rounds = 0;
     acted = pushed = answersBack = false;
     desk.begin();
-    prepare ([this, text = text.trim()]
+    prepare ([this, text = text.trim()] { beginRequest (text); });
+}
+
+void Assistant::beginRequest (const String& text)
+{
+    const bool strong = isStrong();
+    song = describe (desk.doc(), desk.now(), strong ? 200 : 48);
+    told = instructions (desk, strong, strong && ! mayLookIntoOtherProjects());
+    toolList = tools (desk, mayLookIntoOtherProjects());
+    conversation.push_back (object ({ { "role", "user" }, { "content", strong ? text : withWhatWasAsked (text) } }));
+    if (strong)
     {
-        song = describe (desk);
-        conversation.push_back (object ({ { "role", "user" }, { "content", withWhatWasAsked (text) } }));
-        next();
-    });
+        // if it gets too long, half of it goes at once: a beginning that stays the same costs less
+        const int most = modelRoom > 0 ? juce::jmax (14000, (modelRoom - 14000) * 3) : 240000;
+        if (lengthFrom (keptFrom) > most)
+            for (size_t i = keptFrom + 1; i < conversation.size(); ++i)
+                if (conversation[i]["role"].toString() == "user")
+                {
+                    keptFrom = i;
+                    if (lengthFrom (i) <= most / 2)
+                        break;
+                }
+    }
+    next();
+}
+
+int Assistant::lengthFrom (size_t from) const
+{
+    int n = 0;
+    for (size_t i = from; i < conversation.size(); ++i)
+        n += juce::JSON::toString (withoutBlocks (conversation[i]), true).length();
+    return n;
 }
 
 /** A short answer to a question means nothing by itself. A small model would take it for a new request and lose the first one,
@@ -323,10 +457,61 @@ String Assistant::withWhatWasAsked (const String& text)
 }
 
 //============================================================================== which model
+namespace
+{
+/** Services name everything they have, also what cannot talk. */
+bool canTalk (const String& id)
+{
+    for (auto* other : { "embed", "whisper", "tts", "dall-e", "image", "audio", "realtime", "moderation", "transcribe", "sora", "davinci", "babbage" })
+        if (id.containsIgnoreCase (other))
+            return false;
+    return true;
+}
+
+/** Nobody has chosen one: a Gemma, the newest GPT or Opus, or whatever comes first. */
+String bestOf (const juce::StringArray& ids)
+{
+    String best;
+    double score = -1;
+    for (auto& id : ids)
+    {
+        const auto name = id.toLowerCase();
+        double s = 0;
+        if (name.contains ("gemma"))
+            s = 1000;
+        else if (name.contains ("opus"))
+            s = 500;                    // the newest one is named first
+        else if (name.startsWith ("gpt-"))
+            s = 100 + name.substring (4).getDoubleValue() - 0.001 * name.length();
+        if (s > score)
+        {
+            score = s;
+            best = id;
+        }
+    }
+    return best;
+}
+}
+
 void Assistant::findModels (std::function<void (juce::StringArray, String)> ready)
 {
+    const auto others = [this, ready]
+    {
+        request (speaksClaude() ? "/v1/models?limit=100" : "/v1/models", {}, 8000, [this, ready] (int, const String& text)
+        {
+            juce::StringArray names;
+            const auto parsed = juce::JSON::parse (text);
+            if (auto* all = parsed["data"].getArray())
+                for (auto& m : *all)
+                    if (const auto id = m["id"].toString(); canTalk (id))
+                        names.add (id);
+            ready (names, currentModel());
+        });
+    };
+    if (isAService())
+        return others();
     // LM Studio tells more than other servers do
-    request ("/api/v1/models", {}, 4000, [this, ready] (int status, const String& body)
+    request ("/api/v1/models", {}, 4000, [this, ready, others] (int status, const String& body)
     {
         const auto v = juce::JSON::parse (body);
         if (auto* all = v["models"].getArray(); status == 200 && all != nullptr)
@@ -342,16 +527,7 @@ void Assistant::findModels (std::function<void (juce::StringArray, String)> read
                 }
             return ready (names, wanted.model.isNotEmpty() ? wanted.model : loaded);
         }
-        request ("/v1/models", {}, 8000, [this, ready] (int, const String& text)
-        {
-            juce::StringArray names;
-            const auto parsed = juce::JSON::parse (text);
-            if (auto* all = parsed["data"].getArray())
-                for (auto& m : *all)
-                    if (const auto id = m["id"].toString(); ! id.containsIgnoreCase ("embed"))
-                        names.add (id);
-            ready (names, wanted.model.isNotEmpty() ? wanted.model : model);
-        });
+        others();
     });
 }
 
@@ -361,6 +537,8 @@ void Assistant::prepare (std::function<void()> then)
         return then();
     doing = "LOOKING FOR THE MODEL";
     sendChangeMessage();
+    if (isAService())
+        return prepareService (then);
     request ("/api/v1/models", {}, 4000, [this, then] (int status, const String& body)
     {
         if (status == 0)
@@ -404,36 +582,35 @@ void Assistant::prepare (std::function<void()> then)
             return load (name, most, then);
         }
 
-        // some other server
-        modelRoom = 0;
-        if (wanted.model.isNotEmpty())
-        {
-            model = wanted.model;
-            return then();
-        }
-        request ("/v1/models", {}, 15000, [this, then] (int code, const String& text)
-        {
-            if (code == 401 || code == 403)
-                return problem ("The server wants a key. Put it in under MODEL, Address and key.");
-            const auto parsedList = juce::JSON::parse (text);
-            if (auto* list = parsedList["data"].getArray())
-            {
-                String first;
-                for (auto& m : *list)
-                    if (const auto id = m["id"].toString(); ! id.containsIgnoreCase ("embed"))
-                    {
-                        if (first.isEmpty())
-                            first = id;
-                        if (model.isEmpty() && id.containsIgnoreCase ("gemma"))
-                            model = id;
-                    }
-                if (model.isEmpty())
-                    model = first;
-            }
-            if (model.isEmpty())
-                return problem ("There is no model at " + base() + ".");
-            then();
-        });
+        prepareService (then);
+    });
+}
+
+/** Some other server than LM Studio. */
+void Assistant::prepareService (std::function<void()> then)
+{
+    modelRoom = 0;
+    if (wanted.model.isNotEmpty())
+    {
+        model = wanted.model;
+        return then();
+    }
+    request (speaksClaude() ? "/v1/models?limit=100" : "/v1/models", {}, 15000, [this, then] (int code, const String& text)
+    {
+        if (code == 0)
+            return problem ("There is no answer from " + base() + ".");
+        if (code == 401 || code == 403)
+            return problem (wanted.key.isEmpty() ? "The server wants a key. Put it in under MODEL, Address and key." : "The server does not accept the key.");
+        const auto parsed = juce::JSON::parse (text);
+        juce::StringArray ids;
+        if (auto* list = parsed["data"].getArray())
+            for (auto& m : *list)
+                if (const auto id = m["id"].toString(); canTalk (id))
+                    ids.add (id);
+        model = bestOf (ids);
+        if (model.isEmpty())
+            return problem ("There is no model at " + base() + ".");
+        then();
     });
 }
 
@@ -441,7 +618,8 @@ void Assistant::load (const String& name, int most, std::function<void()> then)
 {
     doing = "LOADING " + name.fromLastOccurrenceOf ("/", false, false).toUpperCase();
     sendChangeMessage();
-    const auto length = most > 0 ? juce::jmin (most, room) : room;
+    const auto wish = ai::isStrong (name, 0) ? 2 * room : room;
+    const auto length = most > 0 ? juce::jmin (most, wish) : wish;
     request ("/api/v1/models/load", object ({ { "model", name }, { "context_length", length } }), 300000, [this, name, length, then] (int status, const String& body)
     {
         const auto v = juce::JSON::parse (body);
@@ -525,10 +703,10 @@ void Assistant::help (Line::Help what)
 //============================================================================== the conversation
 juce::Array<var> Assistant::messages() const
 {
-    // The last few requests are enough, and always from the beginning of one.
-    size_t from = 0;
+    // For a weak model the last few requests are enough, and always from the beginning of one.
+    size_t from = keptFrom;
     int people = 0, length = 0;
-    for (size_t i = conversation.size(); i-- > 0;)
+    for (size_t i = isStrong() ? 0 : conversation.size(); i-- > 0;)
     {
         length += juce::JSON::toString (conversation[i], true).length();
         if (conversation[i]["role"].toString() == "user")
@@ -540,37 +718,49 @@ juce::Array<var> Assistant::messages() const
         }
     }
     juce::Array<var> out;
-    out.add (object ({ { "role", "system" }, { "content", instructions (desk) } }));
+    out.add (object ({ { "role", "system" }, { "content", told } }));
     size_t last = from;
     for (size_t i = from; i < conversation.size(); ++i)
         if (conversation[i]["role"].toString() == "user")
             last = i;
     for (size_t i = from; i < conversation.size(); ++i)
-        out.add (i != last ? conversation[i]
+        out.add (i != last ? speaksClaude() ? conversation[i] : withoutBlocks (conversation[i])
                            : object ({ { "role", "user" }, { "content", song + "\nREQUEST: " + conversation[i]["content"].toString() } }));
     return out;
 }
 
 void Assistant::next()
 {
-    if (++rounds > 12)
+    if (++rounds > (isStrong() ? 60 : 12))
         return problem ("That took too many steps, so I stopped here.");
     doing = rounds == 1 ? "THINKING" : "WORKING";
     answer = {};
+    reader = {};
     answerShown = false;
     sendChangeMessage();
 
-    auto body = object ({ { "model", model }, { "messages", messages() }, { "tools", tools (desk) }, { "stream", true } });
-    if (! base().startsWith ("https"))
+    const bool native = speaksClaude();
+    auto body = native ? claude::body (model, messages(), toolList)
+                       : object ({ { "model", model }, { "messages", messages() }, { "tools", toolList }, { "stream", true } });
+    if (! isAService())
     {
         // small models need a steady hand
-        body.getDynamicObject()->setProperty ("temperature", 0.1);
-        body.getDynamicObject()->setProperty ("max_tokens", 4000);
+        if (! isStrong())
+            body.getDynamicObject()->setProperty ("temperature", 0.1);
+        body.getDynamicObject()->setProperty ("max_tokens", isStrong() ? 8000 : 4000);
     }
-    request ("/v1/chat/completions", body, 300000, [this] (int status, const String& text) { answered (status, text); },
-             [this] (const var& piece)
+    if (withoutThinking)
+        body.getDynamicObject()->setProperty ("reasoning_effort", "none");
+    request (native ? "/v1/messages" : "/v1/chat/completions", body, 300000, [this] (int status, const String& text) { answered (status, text); },
+             [this, native] (const var& piece)
              {
-                 answer.add (piece);
+                 if (native)
+                 {
+                     reader.add (piece);
+                     answer.text = reader.text;
+                 }
+                 if (! native || ! piece["error"].isVoid())
+                     answer.add (piece);
                  // shown while it is being written, unless it looks like a call
                  const auto text = answer.forPeople();
                  if (text.isEmpty() || text.startsWithChar ('{') || text.startsWithChar ('[') || text.startsWithChar ('`') || text.startsWithChar ('<'))
@@ -589,10 +779,15 @@ void Assistant::answered (int status, const String& body)
         answer.add (juce::JSON::parse (body));
     if (status == 0 || status != 200 || answer.error.isNotEmpty())
     {
-        if (! conversation.empty() && conversation.back()["role"].toString() == "user")
-            conversation.pop_back();
-        else
-            conversation.clear();
+        if (answerShown)
+            said.pop_back();
+        answerShown = false;
+        if (status == 400 && ! withoutThinking && answer.error.contains ("reasoning_effort"))
+        {
+            withoutThinking = true;
+            return next();
+        }
+        dropRequest();
         if (status == 0)
             return isOnThisComputer() ? problem ("LM Studio does not answer any more. Is it still open, with a model loaded and its server on?", Line::Help::startServer)
                                       : problem ("The connection to the model was lost.");
@@ -600,14 +795,30 @@ void Assistant::answered (int status, const String& body)
             return problem ("The server does not accept the key.");
         if (answer.error.containsIgnoreCase ("context") || answer.error.containsIgnoreCase ("n_keep") || answer.error.containsIgnoreCase ("too long"))
         {
+            keptFrom = conversation.size();
+            if (isStrong())
+                return problem ("The conversation has become too long for the model. It does not see the older part any more. Ask again.");
             conversation.clear();
+            keptFrom = 0;
             return problem ("The model has too little room" + (modelRoom > 0 ? " (" + String (modelRoom) + " tokens)" : String()) + ". It needs a context length of " + String (room) + ".",
                             isOnThisComputer() && modelRoom > 0 && modelRoom < room ? Line::Help::moreRoom : Line::Help::none);
         }
         return problem ("The model answered with an error" + (answer.error.isNotEmpty() ? ": " + trimmed (answer.error, 300) : " (" + String (status) + ")."));
     }
 
-    answer.findCallsInText();
+    if (speaksClaude())
+    {
+        answer.finish = reader.finish;
+        for (auto& c : reader.calls())
+            answer.calls.push_back ({ c.id, c.name, c.arguments });
+        if (answer.finish == "refusal")
+        {
+            dropRequest();
+            return problem ("The model declined to answer that.");
+        }
+    }
+    else if (! isStrong())
+        answer.findCallsInText();
     const auto text = answer.forPeople();
     answer.calls.erase (std::remove_if (answer.calls.begin(), answer.calls.end(), [] (auto& c) { return c.name.isEmpty(); }), answer.calls.end());
 
@@ -625,7 +836,7 @@ void Assistant::answered (int status, const String& body)
         if (text.isEmpty())
             return problem (answer.finish == "length" ? "The answer of the model was cut off." : "The model gave no answer. Try to say it in another way.");
         // One question is enough, and none about genres: it is told once to decide by itself
-        if (! acted && ! pushed && (answersBack || asksForGenre (text)) && isQuestion (text) && ! conversation.empty() && conversation.back()["role"].toString() == "user")
+        if (! isStrong() && ! acted && ! pushed && (answersBack || asksForGenre (text)) && isQuestion (text) && ! conversation.empty() && conversation.back()["role"].toString() == "user")
         {
             pushed = true;
             said.pop_back();
@@ -649,17 +860,21 @@ void Assistant::answered (int status, const String& body)
         const auto good = c.arguments.trim().isEmpty() ? String ("{}") : juce::JSON::parse (c.arguments).isObject() ? c.arguments : String ("{}");
         calls.add (object ({ { "id", c.id }, { "type", "function" }, { "function", object ({ { "name", c.name }, { "arguments", good } }) } }));
     }
-    conversation.push_back (object ({ { "role", "assistant" }, { "content", text }, { "tool_calls", calls } }));
+    auto message = object ({ { "role", "assistant" }, { "content", text }, { "tool_calls", calls } });
+    if (speaksClaude())
+        message.getDynamicObject()->setProperty ("blocks", reader.blocks());
+    conversation.push_back (message);
     acted = true;
     for (auto& c : answer.calls)
     {
         const auto arguments = c.arguments.trim().isEmpty() ? object ({}) : juce::JSON::parse (c.arguments);
-        const auto result = arguments.isObject() ? run (desk, c.name, arguments) : String ("ERROR: the arguments are no JSON object");
+        const auto result = c.name == "other_projects" && ! mayLookIntoOtherProjects() ? String ("ERROR: the person has not allowed other projects")
+                          : arguments.isObject() ? run (desk, c.name, arguments) : String ("ERROR: the arguments are no JSON object");
         conversation.push_back (object ({ { "role", "tool" }, { "tool_call_id", c.id }, { "content", result } }));
         if (result.startsWith ("ERROR"))
             say (Line::Kind::failed, trimmed (result.fromFirstOccurrenceOf (": ", false, false), 160));
         else if (result.startsWith ("OK"))
-            say (Line::Kind::done, trimmed (result.fromFirstOccurrenceOf (", ", false, false), 160));
+            say (Line::Kind::done, trimmed (result.upToFirstOccurrenceOf ("\n", false, false).fromFirstOccurrenceOf (", ", false, false), 160));
     }
     next();
 }

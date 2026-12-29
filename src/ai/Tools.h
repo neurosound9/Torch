@@ -75,10 +75,16 @@ struct Desk
     /** Into the folder for renders. Says what went wrong, or nothing. */
     virtual String render (const Render&)                   { return "it can't be rendered here"; }
     virtual void chat (const String&)                       {}
+
+    /** The other projects on this computer, the last one first. */
+    struct Project { String title, when; juce::File file; };
+    virtual std::vector<Project> projects() const           { return {}; }
+    /** One of them, and what was said to the assistant in it. */
+    virtual bool read (const Project&, Document&, String& /*said*/)     { return false; }
 };
 
 /** As the "tools" of a chat request. */
-var tools (const Desk&);
+var tools (const Desk&, bool otherProjects = false);
 bool isTool (const String& name);
 /** Does it. The answer is for the model; it begins with "ERROR" if nothing was done. */
 String run (Desk&, const String& tool, const var& arguments);
@@ -87,11 +93,12 @@ String run (Desk&, const String& tool, const var& arguments);
 std::optional<double> placeFor (const String& wanted, const std::function<String (double)>& textAt);
 
 /** What the model is told before anything else. */
-String instructions (const Desk&);
+String instructions (const Desk&, bool strong = false, bool othersAreSwitchedOff = false);
 /** Whether an answer asks for something, instead of saying that it is done. */
 bool isQuestion (const String& answer);
 /** Whether it asks which kind of music this is to be. TORCH's assistant has no need to know. */
 bool asksForGenre (const String& answer);
-/** The song as it is now, short enough for a small model. */
-String describe (const Desk&);
+/** The song as it is now, short enough for a small model. Tracks after the first "most" are only named. */
+String describe (const Document&, const Desk::Now&, int most = 48);
+inline String describe (const Desk& d)      { return describe (d.doc(), d.now()); }
 } // namespace nd::ai

@@ -1,4 +1,6 @@
 #include "ProjectImport.h"
+#include "Effects.h"
+#include "Pads.h"
 
 /** Live sets: XML, packed with gzip. What is read is the Arrangement; clips of the Session view have no place in time.
 
@@ -190,7 +192,150 @@ struct Reader
         }
     }
 
-    void readDevices (const XmlElement* e, const String& where, bool midi, std::vector<ImportedProject::Plugin>& out, bool on = true)
+    static double manual (const XmlElement* e, const String& path, double otherwise = 0)     { return number (e, path + "/Manual", otherwise); }
+
+    /** Simpler, Sampler and Drum Sampler with a sound in them become TORCH's sampler. "pan" is what it adds to the panorama of the track. */
+    bool readSampler (const XmlElement& d, const String& where, ImportedProject::Plugin& plugin, double& pan)
+    {
+        using namespace SamplerKnob;
+        const auto name = nameOf (d);
+        const auto lost = [&] (const String& what) { p.skipped.add (name + " on \"" + where + "\": " + what); };
+        auto& knobs = plugin.sampler;
+        const XmlElement* source = nullptr;
+        if (d.hasTagName ("DrumCell"))
+        {
+            source = at (&d, "UserSample/Value");
+            const auto from = manual (&d, "Voice_PlaybackStart"), decays = manual (&d, "Voice_Envelope_Decay", 60) * 1000, holds = manual (&d, "Voice_Envelope_Hold", 60) * 1000;
+            knobs = { { gain, importing::toDb (manual (&d, "Voice_Gain", 1)) + manual (&d, "Volume") }, { pitch, manual (&d, "Voice_Transpose") }, { fine, manual (&d, "Voice_Detune") * 100 },
+                      { start, from * 100 }, { end, juce::jmin (1.0, from + manual (&d, "Voice_PlaybackLength", 1)) * 100 },
+                      { attack, manual (&d, "Voice_Envelope_Attack") * 1000 }, { velocity, manual (&d, "Voice_VelocityToVolume", 0.5) * 100 } };
+            pan = manual (&d, "Pan");
+            if (manual (&d, "Voice_Envelope_Mode") >= 0.5)
+            {
+                knobs[gate] = 1;
+                knobs[release] = decays;
+            }
+            else if (holds < 10000 && decays < 10000)
+            {
+                knobs[decay] = holds + decays;          // it stays up for a while and then falls. Here it falls all the time
+                knobs[sustain] = 0;
+            }
+            if (flag (&d, "Effect_On/Manual", false))
+                lost ("its effect is left out");
+            if (flag (&d, "Voice_Filter_On/Manual", false))
+                lost ("its filter is left out");
+        }
+        else if (d.hasTagName ("OriginalSimpler") || d.hasTagName ("MultiSampler"))
+        {
+            const auto* parts = at (&d, "Player/MultiSampleMap/SampleParts");
+            source = parts != nullptr ? parts->getFirstChildElement() : nullptr;
+            if (source == nullptr)
+                return false;
+            if (parts->getNumChildElements() > 1)
+                lost ("only the first of its " + String (parts->getNumChildElements()) + " sounds is there");
+            const auto frames = number (source, "SampleRef/DefaultDuration");
+            const auto first = frames > 0 ? number (source, "SampleStart") / frames : 0.0, last = frames > 0 ? number (source, "SampleEnd", frames) / frames : 1.0;
+            const auto from = juce::jlimit (0.0, 1.0, first + (last - first) * manual (&d, "Player/LoopModulators/SampleStart"));
+            const auto semitones = manual (&d, "Pitch/TransposeKey") + 60 - number (source, "RootKey", 60);
+            knobs = { { gain, manual (&d, "VolumeAndPan/Volume") + importing::toDb (number (source, "Volume", 1)) }, { pitch, semitones },
+                      { fine, manual (&d, "Pitch/TransposeFine") + number (source, "Detune") }, { start, from * 100 },
+                      { end, juce::jlimit (from, 1.0, from + (last - from) * manual (&d, "Player/LoopModulators/SampleLength", 1)) * 100 },
+                      { velocity, manual (&d, "VolumeAndPan/VolumeVelScale", 0.35) * 100 } };
+            pan = juce::jlimit (-1.0, 1.0, manual (&d, "VolumeAndPan/Panorama") + number (source, "Panorama"));
+            const auto mode = (int) number (&d, "Globals/PlaybackMode");
+            if (mode == 1)
+            {
+                knobs[attack] = manual (&d, "VolumeAndPan/OneShotEnvelope/FadeInTime");
+                knobs[release] = manual (&d, "VolumeAndPan/OneShotEnvelope/FadeOutTime");
+                knobs[gate] = manual (&d, "VolumeAndPan/OneShotEnvelope/SustainMode") >= 0.5 ? 1 : 0;
+            }
+            else
+            {
+                const String shape = "VolumeAndPan/Envelope/";
+                knobs[attack] = manual (&d, shape + "AttackTime");
+                knobs[decay] = manual (&d, shape + "DecayTime", 600);
+                knobs[sustain] = manual (&d, shape + "SustainLevel", 1) * 100;
+                knobs[release] = manual (&d, shape + "ReleaseTime", 50);
+                knobs[gate] = 1;
+            }
+            if (mode == 2)
+                lost ("its slices are left out, the whole sound is there");
+            if (flag (&d, "Player/Reverse/Manual", false))
+                lost ("played backwards there, forwards here");
+            if (mode == 0 && flag (&d, "Player/LoopModulators/LoopOn/Manual", false))
+                lost ("its loop is left out");
+            if (flag (&d, "Filter/IsOn/Manual", false))
+                lost ("its filter is left out");
+        }
+        String wanted;
+        if (at (source, "SampleRef/FileRef") == nullptr)
+            return false;
+        plugin.sound = sound (source, wanted);
+        if (plugin.sound == File())
+        {
+            if (wanted.isEmpty())
+                return false;
+            p.skipped.add (wanted + ": the sound of \"" + where + "\" was not found");
+            return false;
+        }
+        if (! importing::isAudio (plugin.sound.getFileName()))
+        {
+            p.skipped.add (plugin.sound.getFileName() + ": the sound of \"" + where + "\" is in a format that TORCH does not read");
+            plugin.sound = File();
+            return false;
+        }
+        const auto& all = Effect::find (pads::sampler)->knobs;
+        for (auto& [k, value] : knobs)
+            value = juce::jlimit (all[(size_t) k].low, all[(size_t) k].high, value);
+        plugin.format = "TORCH";
+        plugin.name = "Sampler";
+        plugin.instrument = true;
+        plugin.native = false;
+        return true;
+    }
+
+    void readPads (const XmlElement& rack, const String& where, std::vector<ImportedProject::Pad>& out)
+    {
+        std::set<int> taken;
+        for (auto* b : rack.getChildByName ("Branches")->getChildWithTagNameIterator ("DrumBranch"))
+        {
+            // it is kept upside down: 92 is C1, note 36. 0 is every note
+            const auto received = (int) number (b, "BranchInfo/ReceivingNote");
+            ImportedProject::Pad pad;
+            pad.note = 128 - received;
+            pad.name = text (b, "Name/EffectiveName", text (b, "Name/UserName"));
+            if (received < 1 || received > 128)
+            {
+                p.skipped.add ("\"" + pad.name + "\" in the drum rack of \"" + where + "\": plays on every note, left out");
+                continue;
+            }
+            if (! taken.insert (pad.note).second)
+            {
+                p.skipped.add ("\"" + pad.name + "\" in the drum rack of \"" + where + "\": a second chain on the same note. It sounds and has its track, but the window of the pads only shows the first");
+            }
+            pad.key = juce::jlimit (0, 127, (int) number (b, "BranchInfo/SendingNote", 60));
+            pad.choke = juce::jlimit (0, 16, (int) number (b, "BranchInfo/ChokeGroup"));
+            if (const auto c = (int) number (b, "Color", -1); c >= 0 && c < (int) std::size (colours))
+                pad.colour = colours[c];
+            pad.volumeDb = importing::toDb (manual (b, "MixerDevice/Volume", 1));
+            pad.pan = manual (b, "MixerDevice/Panorama");
+            pad.mute = ! flag (b, "MixerDevice/Speaker/Manual", true);
+            double pan = 0;
+            readDevices (b->getChildByName ("DeviceChain"), pad.name.isNotEmpty() ? pad.name : where, true, pad.plugins, true, nullptr, &pan);
+            pad.pan = juce::jlimit (-1.0, 1.0, pad.pan + pan);
+            if (pad.name.isEmpty())
+                for (auto& x : pad.plugins)
+                    if (x.instrument && pad.name.isEmpty())
+                        pad.name = x.sound != File() ? x.sound.getFileNameWithoutExtension() : x.name;
+            out.push_back (std::move (pad));
+        }
+        std::stable_sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.note < b.note; });
+        if (auto* returns = rack.getChildByName ("ReturnBranches"); returns != nullptr && returns->getNumChildElements() > 0)
+            p.skipped.add ("The return chains inside the drum rack of \"" + where + "\"");
+    }
+
+    /** With "rack", a drum rack among them gives its pads there. */
+    void readDevices (const XmlElement* e, const String& where, bool midi, std::vector<ImportedProject::Plugin>& out, bool on = true, std::vector<ImportedProject::Pad>* rack = nullptr, double* pan = nullptr)
     {
         const auto* devices = below (e, "Devices");
         if (devices == nullptr)
@@ -204,12 +349,18 @@ struct Reader
 
             if (auto* branches = d->getChildByName ("Branches"))
             {
+                if (d->hasTagName ("DrumGroupDevice") && rack != nullptr && rack->empty() && branches->getNumChildElements() > 0)
+                {
+                    readPads (*d, where, *rack);
+                    midi = midi && rack->empty();       // what follows works on its sound
+                    continue;
+                }
                 const bool instrument = d->hasTagName ("InstrumentGroupDevice");
                 if (branches->getNumChildElements() > 1)
                     p.skipped.add ((d->hasTagName ("DrumGroupDevice") ? "Drum rack" : "Rack") + String (" with ") + String (branches->getNumChildElements()) + " chains on \"" + where + "\""
                                    + (instrument ? ": only its first chain is there" : ": left out"));
                 if (branches->getNumChildElements() == 1 || (instrument && branches->getNumChildElements() > 0))
-                    readDevices (branches->getFirstChildElement(), where, midi, out, plugin.on);
+                    readDevices (branches->getFirstChildElement(), where, midi, out, plugin.on, rack, pan);
                 continue;
             }
 
@@ -259,6 +410,9 @@ struct Reader
                 plugin.name = nameOf (*d);
                 plugin.native = true;
                 plugin.instrument = d->getTagName().startsWith ("Original") || d->hasTagName ("Operator");
+                double aside = 0;
+                if (midi && ! played && readSampler (*d, where, plugin, aside) && pan != nullptr)
+                    *pan = aside;
             }
             if (d->hasTagName ("PluginDevice"))
                 readKnobs (d, plugin);
@@ -302,56 +456,14 @@ struct Reader
         return {};
     }
 
-    /** Beats and seconds of the file. In the end of a warped clip it goes on as between the last two marks. */
-    struct Marks
-    {
-        double tempo = 0;
-        warp::Pins pins;
-        double first = 0;           ///< the beat of clip time 0
-
-        double timeOf (double beat) const   { return (beat - first) * 60 / tempo; }
-    };
-
-    static Marks marksOf (const XmlElement* clip, double seconds)
+    static importing::Marks marksOf (const XmlElement* clip, double seconds)
     {
         std::vector<std::pair<double, double>> m;           // beat, seconds
         if (auto* all = clip->getChildByName ("WarpMarkers"))
             for (auto* w : all->getChildWithTagNameIterator ("WarpMarker"))
                 m.push_back ({ w->getDoubleAttribute ("BeatTime"), w->getDoubleAttribute ("SecTime") });
         std::sort (m.begin(), m.end());
-        // both have to grow
-        std::vector<std::pair<double, double>> good;
-        for (auto& x : m)
-            if (good.empty() || (x.first > good.back().first + 1.0e-6 && x.second > good.back().second + 1.0e-6))
-                good.push_back (x);
-        Marks out;
-        if (good.size() < 2)
-            return out;
-
-        const auto speed = [&] (size_t i) { return (good[i + 1].first - good[i].first) / (good[i + 1].second - good[i].second); };      // beats for a second
-        const auto last = good.size() - 2;
-        const auto fileStart = good[0].first - good[0].second * speed (0);
-
-        // Is there only one tempo? Then the clip needs no pins
-        const auto even = (good[good.size() - 1].first - good[0].first) / (good[good.size() - 1].second - good[0].second);
-        if (std::all_of (good.begin(), good.end(), [&] (auto& x) { return std::abs (good[0].second + (x.first - good[0].first) / even - x.second) < 0.0005; })
-            && std::abs (speed (last) / even - 1) < 0.002)
-        {
-            out.tempo = (good.size() > 2 ? even : speed (0)) * 60;
-            out.first = good[0].first - good[0].second * out.tempo / 60;
-            return out;
-        }
-
-        out.tempo = juce::jlimit (1.0, 400.0, good.size() > 2 ? (good[last].first - good[0].first) / (good[last].second - good[0].second) * 60 : even * 60);
-        out.first = fileStart;
-        std::vector<std::pair<double, double>> ties { { fileStart, 0.0 } };
-        ties.insert (ties.end(), good.begin(), good.end() - 1);
-        if (seconds > good[last].second)
-            ties.push_back ({ good[last].first + (seconds - good[last].second) * speed (last), seconds });
-        for (auto& [beat, second] : ties)
-            if (second >= 0 && (out.pins.empty() || (out.timeOf (beat) - out.pins.back().time >= warp::closest && second - out.pins.back().source >= warp::closest)))
-                out.pins.push_back ({ juce::jmax (0.0, out.timeOf (beat)), second });
-        return out;
+        return importing::marksOf (m, seconds);
     }
 
     /** Calls back for every part that is heard: from "inside" of the clip, "lengthwise" beats, "along" from its beginning. */
@@ -398,7 +510,7 @@ struct Reader
         const auto fadeIn = juce::jmax (0.0, number (clip, "Fades/FadeInLength")), fadeOut = juce::jmax (0.0, number (clip, "Fades/FadeOutLength"));
 
         const auto rate = number (clip, "SampleRef/DefaultSampleRate");
-        const auto marks = flag (clip, "IsWarped", true) ? marksOf (clip, rate > 0 ? number (clip, "SampleRef/DefaultDuration") / rate : 0) : Marks();
+        const auto marks = flag (clip, "IsWarped", true) ? marksOf (clip, rate > 0 ? number (clip, "SampleRef/DefaultDuration") / rate : 0) : importing::Marks();
         if (marks.tempo > 0)
         {
             const auto mode = (int) number (clip, "WarpMode");
@@ -563,7 +675,7 @@ struct Reader
             if (auto* midiOut = at (chain, "MidiOutputRouting"); t.isMidi && midiOut != nullptr && text (midiOut, "Target").startsWith ("MidiOut/Track."))
                 p.skipped.add ("\"" + t.name + "\": played the instrument of another track");
 
-            readDevices (chain->getChildByName ("DeviceChain"), t.name, t.isMidi, t.plugins);
+            readDevices (chain->getChildByName ("DeviceChain"), t.name, t.isMidi, t.plugins, true, &t.pads);
             readClips (x, t);
         }
 

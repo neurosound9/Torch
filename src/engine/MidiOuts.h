@@ -1,4 +1,6 @@
 #pragma once
+#include "../core/LiveKeys.h"
+#include "../core/MidiRules.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <functional>
 #include <map>
@@ -25,6 +27,9 @@ public:
     /** What is still waiting will not be played, and what sounds is let go. */
     void silence();
 
+    /** What may go to a device: MidiRules::Kind. What sounds of the rest is let go. Not on an audio thread. */
+    void setPasses (std::map<juce::String, int>);
+
     /** For tests: takes the place of the real ones. */
     std::function<void (const juce::String& device, const juce::MidiMessage&, double now)> onSend;
 
@@ -39,7 +44,8 @@ private:
     {
         juce::String id;
         std::unique_ptr<juce::MidiOutput> out;
-        std::set<int> sounding;                 ///< channel * 128 + note
+        playing::Held held;
+        int passes = MidiRules::everything;
     };
     juce::SpinLock pushing;                     // the audio threads among themselves
     juce::AbstractFifo fifo { 8192 };
@@ -48,6 +54,7 @@ private:
     std::atomic<bool> shouldBeSilent { false };
     juce::CriticalSection lock;                 // devices
     std::vector<std::unique_ptr<Device>> devices;
+    std::map<juce::String, int> passes;
     std::vector<Event> waiting;                 // sending thread only
 
     void run() override;

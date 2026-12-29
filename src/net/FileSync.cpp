@@ -1,10 +1,13 @@
 #include "FileSync.h"
+#include "Pieces.h"
 #include "Transfer.h"
 #include "../core/Document.h"
 #include <juce_cryptography/juce_cryptography.h>
+#include <thread>
 
 namespace nd
 {
+using juce::DynamicObject;
 using juce::File;
 using juce::String;
 using juce::var;
@@ -13,6 +16,8 @@ namespace
 {
 constexpr int replyTimeout = 60000;
 constexpr size_t maxFrame = 64u << 20;
+constexpr juce::int64 worthSharing = 1 << 20;   // less than that comes from one person
+constexpr size_t mostGivers = 6;
 }
 
 class FileSync::Worker : private juce::Thread
@@ -29,9 +34,11 @@ public:
         signalThreadShouldExit();
         {
             const std::lock_guard<std::mutex> l (lock);
-            for (auto* s : { &socket, &peer.socket })
-                if (*s != nullptr)
-                    (*s)->close();
+            if (socket != nullptr)
+                socket->close();
+            for (auto& [who, p] : peers)
+                if (p->socket != nullptr)
+                    p->socket->close();
         }
         wake.notify_all();
         stopThread (10000);
@@ -140,7 +147,7 @@ public:
         const std::lock_guard<std::mutex> l (lock);
         const auto put = [&] (const std::pair<const std::string, Item>& i, State state)
         {
-            out.push_back ({ String (i.first), uploads, state, i.second.size, i.second.at, state == State::active ? getSpeed() : 0.0, state == State::active ? giver.load() : 0 });
+            out.push_back ({ String (i.first), uploads, state, i.second.size, i.second.at, state == State::active ? getSpeed() : 0.0, state == State::active ? givers : std::vector<int> { 0 } });
         };
         for (auto& i : waiting)     put (i, i.first == current ? State::active : State::queued);
         for (auto& i : paused)      put (i, State::paused);
@@ -178,7 +185,7 @@ private:
     std::map<std::string, Item> waiting, paused, finished;
     std::map<std::string, double> held;         // until when
     std::string current;                        // under way now
-    std::atomic<int> giver { 0 };               // who sends it
+    std::vector<int> givers { 0 };              // who sends it, under the lock
     std::unique_ptr<FrameSocket> socket;        // replaced under the lock, used only by this thread
 
     /** Another guest who gives us files. */
@@ -187,9 +194,12 @@ private:
         int person = 0;
         ServerAddress address;
         std::unique_ptr<FrameSocket> socket;
+        double used = 0, failed = -1.0e9;
+        double speed = 0;                       ///< bytes in a second
     };
-    Peer peer;
-    double peerUsed = 0;
+    std::map<int, std::unique_ptr<Peer>> peers;     // the map under the lock
+    double hostSpeed = 0;
+    std::mutex counting;
 
     std::atomic<double> speed { 0 }, lastMoved { -1.0e9 };
     double counted = 0, countedSince = 0;
@@ -197,6 +207,7 @@ private:
     /** So much has gone through, and that is how far the file is. */
     void moved (double bytes, juce::int64 at, juce::int64 size)
     {
+        const std::lock_guard<std::mutex> c (counting);
         const auto now = monotonicMs();
         if (now - lastMoved > 1500)
         {
@@ -237,7 +248,7 @@ private:
                     {
                         name = n;
                         current = n;
-                        giver = 0;
+                        givers = { 0 };
                         break;
                     }
 
@@ -247,8 +258,7 @@ private:
                     // the server ends idle connections, so close them first
                     if (socket != nullptr && monotonicMs() - lastUse > 20000)
                         socket.reset();
-                    if (peer.person != 0 && monotonicMs() - peerUsed > 50000)
-                        forgetPeer (l);
+                    forgetPeers (l);
                     continue;
                 }
             }
@@ -285,9 +295,12 @@ private:
     }
 
     /** Signs in where files are given. */
-    std::unique_ptr<FrameSocket> open (const ServerAddress& a, int index, int timeout) const
+    std::unique_ptr<FrameSocket> open (const ServerAddress& a, int index, int timeout, const std::function<bool()>& isOver = {}) const
     {
-        auto s = a.connect (index, timeout, [this] { return threadShouldExit(); });
+        // the connection outlives what it was opened for
+        const auto opening = std::make_shared<std::function<bool()>> (isOver);
+        auto s = a.connect (index, timeout, [this, opening] { return threadShouldExit() || (*opening && (*opening)()); });
+        const juce::ScopeGuard opened { [&] { *opening = {}; } };
         Frame f;
         if (s == nullptr || ! s->read (f, 5000, maxFrame))
             return {};
@@ -335,26 +348,42 @@ private:
     }
 
     //==============================================================================
-    void forgetPeer (std::unique_lock<std::mutex>& l)
+    /** Those who have given nothing for a while. */
+    void forgetPeers (std::unique_lock<std::mutex>& l)
     {
-        auto old = std::move (peer);
-        peer = {};
-        l.unlock();
-        old = {};                   // its tunnel takes a moment to close
-        l.lock();
+        for (auto i = peers.begin(); i != peers.end();)
+        {
+            if (i->second->socket == nullptr || monotonicMs() - i->second->used < 50000)
+            {
+                ++i;
+                continue;
+            }
+            auto old = std::move (i->second->socket);
+            auto way = std::exchange (i->second->address, ServerAddress());
+            l.unlock();
+            old.reset();            // its tunnel takes a moment to close
+            way = {};
+            l.lock();
+            i = peers.begin();
+        }
+    }
+
+    Peer& peerFor (int person)
+    {
+        const std::lock_guard<std::mutex> l (lock);
+        auto& p = peers[person];
+        if (p == nullptr)
+            p = std::make_unique<Peer>();
+        p->person = person;
+        return *p;
     }
 
     /** The likeliest first: the same network, then over the internet, then the rest. */
-    bool connectedTo (const var& where)
+    bool connectedTo (Peer& peer, const var& where, const std::function<bool()>& isOver = {})
     {
-        const auto who = (int) where["person"];
-        if (peer.person == who && peer.socket != nullptr && peer.socket->isOpen())
+        peer.used = monotonicMs();
+        if (peer.socket != nullptr && peer.socket->isOpen())
             return true;
-        {
-            std::unique_lock<std::mutex> l (lock);
-            forgetPeer (l);
-            peer.person = who;
-        }
         const auto net = [] (const String& ip) { return ip.upToLastOccurrenceOf (".", true, false); };
         const auto mine = ownAddresses();
         juce::StringArray first, last;
@@ -377,8 +406,8 @@ private:
         peer.address = { first[0], address.password, (int) where["port"] };
         first.remove (0);
         peer.address.more = first;
-        for (int i = 0; i < peer.address.hosts().size() && i < 6 && ! threadShouldExit(); ++i)
-            if (auto s = open (peer.address, i, 700))
+        for (int i = 0; i < peer.address.hosts().size() && i < 6 && ! threadShouldExit() && ! (isOver && isOver()); ++i)
+            if (auto s = open (peer.address, i, 700, isOver))
             {
                 const std::lock_guard<std::mutex> l (lock);
                 peer.socket = std::move (s);
@@ -418,7 +447,7 @@ private:
             c.has = at;
             address.meter->addFile (Meter::down, (size_t) n);
             moved (n, at, c.size);
-        }, c.arriving, [this] { return room (Meter::down); } };
+        }, c.arriving, [this] { return room (Meter::down); }, {} };
         return t.run();
     }
 
@@ -427,9 +456,10 @@ private:
     {
         speed = 0;
         Frame f;
-        if (! connectedTo (where))
+        auto& peer = peerFor ((int) where["person"]);
+        if (! connectedTo (peer, where))
             return false;
-        const juce::ScopeGuard used { [this] { peerUsed = monotonicMs(); } };
+        const juce::ScopeGuard used { [&] { peer.used = monotonicMs(); } };
         bool whole = false;
         if (peer.socket->write (message ("get", { { "name", name }, { "offset", c.part.getSize() } })) && peer.socket->read (f, 10000, maxFrame)
             && f.json()["t"].toString() == "sending")
@@ -479,6 +509,210 @@ private:
         return whole;
     }
 
+    //==============================================================================
+    /** One piece from one person. False if this connection cannot be used any more. */
+    bool takePiece (FrameSocket& from, const Pieces::Job& job, Pieces& pieces, const String& name, juce::int64 size, double& speed)
+    {
+        Frame f;
+        if (! from.write (message ("get", { { "name", name }, { "offset", job.from }, { "until", job.to } })) || ! from.read (f, 10000, maxFrame)
+            || f.json()["t"].toString() != "sending" || (juce::int64) f.json()["offset"] != job.from || (juce::int64) f.json()["size"] != size)
+        {
+            pieces.failed (job.id);
+            return false;
+        }
+        const auto began = monotonicMs();
+        auto last = began;
+        Taking t { from, {}, job.from, job.to, [&] (bool) { return isWanted (name) && ! pieces.isOver() && monotonicMs() - last < 15000; }, [&] (int n, juce::int64)
+        {
+            address.meter->addFile (Meter::down, (size_t) n);
+            moved (n, pieces.has(), size);
+        }, nullptr, [this] { return room (Meter::down); }, [&] (const void* data, size_t n)
+        {
+            last = monotonicMs();
+            return pieces.arrived (job.id, data, n, last);
+        } };
+        const bool whole = t.run();
+        if (! whole)
+            pieces.failed (job.id);
+        if (const auto took = monotonicMs() - began; last > began)
+        {
+            const auto now = (double) (juce::jmax (job.from, t.offset) - job.from) * 1000 / juce::jmax (2.0, took);
+            speed = speed > 0 ? speed * 0.4 + now * 0.6 : now;
+        }
+        return whole;
+    }
+
+    /** From everybody who has all of it, at the same time. False: nobody else has it, or it did not get to the end. "lost": the connection to the host is gone. */
+    bool fetchFromAll (const String& name, Coming& c, bool& lost)
+    {
+        lost = false;
+        DynamicObject::Ptr speeds = new DynamicObject();
+        {
+            const std::lock_guard<std::mutex> l (lock);
+            for (auto& [who, p] : peers)
+                if (p->speed > 0)
+                    speeds->setProperty (String (who), p->speed);
+        }
+        Frame f;
+        if (! socket->write (message ("who", { { "name", name }, { "person", person->load() }, { "speeds", var (speeds.get()) } })) || ! socket->read (f, replyTimeout, maxFrame))
+        {
+            lost = true;
+            return false;
+        }
+        const auto reply = f.json();
+        c.size = (juce::int64) reply["size"];
+        c.place = reply["place"].toString();
+        if (c.size - c.part.getSize() < worthSharing)
+            return false;
+        std::vector<var> doors;
+        if (auto* a = reply["people"].getArray())
+            for (auto& d : *a)
+                if (monotonicMs() - peerFor (d["person"]).failed > 60000)
+                    doors.push_back (d);
+        std::stable_sort (doors.begin(), doors.end(), [] (auto& a, auto& b) { return (double) a["speed"] > (double) b["speed"]; });
+        if (doors.size() > mostGivers)
+            doors.resize (mostGivers);
+        if (doors.empty())
+            return false;
+
+        // a stream of its own for each of them. They ask first, and then wait until it is said that it begins
+        std::unique_ptr<Pieces> pieces;
+        std::unique_ptr<juce::FileOutputStream> out;
+        std::atomic<int> state { 0 }, asking { (int) doors.size() }, have { 0 };       // 1: go, 2: it is over
+        const auto together = [&]
+        {
+            const std::lock_guard<std::mutex> l (lock);
+            double all = hostSpeed;
+            for (auto g : givers)
+                if (const auto p = peers.find (g); g != 0 && p != peers.end())
+                    all += p->second->speed;
+            return all;
+        };
+        std::vector<std::thread> threads;
+        for (auto& door : doors)
+            threads.emplace_back ([&, door]
+            {
+                auto& peer = peerFor (door["person"]);
+                const auto isOver = [&] { return state == 2; };
+                const auto lose = [&]
+                {
+                    peer.failed = monotonicMs();
+                    const std::lock_guard<std::mutex> l (lock);
+                    peer.socket.reset();
+                };
+                bool there = connectedTo (peer, door, isOver);
+                if (! there && state != 2)
+                    peer.failed = monotonicMs();
+                if (there)
+                {
+                    Frame g;
+                    there = peer.socket->write (message ("has", { { "name", name } }));
+                    for (int i = 0; there && ! peer.socket->isWaiting (50); ++i)
+                        there = i < 100 && state != 2 && ! threadShouldExit() && peer.socket->isOpen();
+                    there = there && peer.socket->read (g, 1000, maxFrame);
+                    if (! there)
+                        lose();
+                    there = there && (juce::int64) g.json()["size"] == c.size;
+                }
+                if (there)
+                    ++have;
+                --asking;
+                while (there && state == 0 && ! threadShouldExit())
+                    juce::Thread::sleep (5);
+                if (! there || state != 1)
+                    return;
+                {
+                    const std::lock_guard<std::mutex> l (lock);
+                    givers.push_back (peer.person);
+                }
+                while (state == 1 && ! pieces->isOver() && isWanted (name))
+                {
+                    const auto job = pieces->take (peer.speed, together(), monotonicMs());
+                    if (! job)
+                    {
+                        juce::Thread::sleep (20);
+                        continue;
+                    }
+                    if (! takePiece (*peer.socket, *job, *pieces, name, c.size, peer.speed))
+                    {
+                        if (! pieces->isOver())
+                            lose();
+                        else
+                        {
+                            const std::lock_guard<std::mutex> l (lock);
+                            peer.socket.reset();
+                        }
+                        break;
+                    }
+                }
+                peer.used = monotonicMs();
+                const std::lock_guard<std::mutex> l (lock);
+                std::erase (givers, peer.person);
+            });
+        const juce::ScopeGuard end { [&]
+        {
+            state = 2;
+            for (auto& t : threads)
+                t.join();
+            const std::lock_guard<std::mutex> l (lock);
+            givers = { 0 };
+        } };
+
+        for (const auto until = monotonicMs() + 1500; asking > 0 && monotonicMs() < until && ! threadShouldExit() && ! (have > 0 && monotonicMs() > until - 1200);)
+            juce::Thread::sleep (5);
+        if (have == 0 || ! isWanted (name))
+            return false;
+
+        c.arriving = folder->beginArriving (name, c.part, c.size, c.place);
+        if (c.arriving == nullptr)
+            return false;
+        out = std::make_unique<juce::FileOutputStream> (c.part, 16);
+        if (out->failedToOpen())
+            return false;
+        auto written = c.part.getSize();
+        pieces = std::make_unique<Pieces> (written, c.size, [&] (const void* data, size_t n)
+        {
+            constexpr size_t part32 = 32768;            // see Taking
+            for (size_t done = 0; done < n; done += part32)
+                if (! out->write (static_cast<const char*> (data) + done, juce::jmin (part32, n - done)))
+                    return false;
+            written += (juce::int64) n;
+            c.arriving->reached (written);
+            return true;
+        });
+        state = 1;
+        // the host is one of them, and does alone what the others do not manage
+        while (! pieces->isOver() && isWanted (name))
+        {
+            const auto job = pieces->take (hostSpeed, together(), monotonicMs());
+            if (! job)
+                juce::Thread::sleep (20);
+            else if (! takePiece (*socket, *job, *pieces, name, c.size, hostSpeed))
+            {
+                // what is still on its way in there belongs to nobody
+                {
+                    const std::lock_guard<std::mutex> l (lock);
+                    socket.reset();
+                }
+                if (! connected())
+                {
+                    lost = true;
+                    break;
+                }
+            }
+        }
+        const bool whole = pieces->isDone();
+        state = 2;
+        for (auto& t : threads)
+            t.join();
+        threads.clear();
+        out->flush();
+        const bool good = ! out->getStatus().failed();
+        out.reset();
+        lost = lost && ! whole;
+        return whole && good;
+    }
+
     Outcome fetch (const String& name)
     {
         if (folder->isHere (name))
@@ -495,7 +729,13 @@ private:
         } };
         int tried = 0;
         double speed = 0;
-        for (;;)
+        bool lost = false;
+        const bool fromAll = fetchFromAll (name, c, lost);
+        if (lost)
+            return Outcome::connectionLost;
+        if (! fromAll && ! isWanted (name))
+            return Outcome::later;
+        while (! fromAll)
         {
             Frame f;
             if (! socket->write (message ("get", { { "name", name }, { "offset", c.part.getSize() }, { "person", person->load() }, { "tried", tried }, { "speed", speed } }))
@@ -505,10 +745,16 @@ private:
             const auto what = reply["t"].toString();
             if (what == "elsewhere" && tried == 0)
             {
-                giver = (int) reply["person"];
+                {
+                    const std::lock_guard<std::mutex> l (lock);
+                    givers = { (int) reply["person"] };
+                }
                 if (fetchFromPeer (reply, name, c, speed))
                     break;
-                giver = 0;
+                {
+                    const std::lock_guard<std::mutex> l (lock);
+                    givers = { 0 };
+                }
                 if (! isWanted (name))
                     return Outcome::later;
                 tried = reply["person"];

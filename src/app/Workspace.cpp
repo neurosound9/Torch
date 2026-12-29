@@ -2,6 +2,10 @@
 #include "KeysPage.h"
 #include "Matrix.h"
 #include "MediaPanel.h"
+#include "MidiPage.h"
+#include "PadRack.h"
+#include "CheckPage.h"
+#include "ShowPage.h"
 #include "Workspace.h"
 #include "TrackTools.h"
 #include "../core/Routing.h"
@@ -56,7 +60,7 @@ public:
         for (auto& [what, how] : { std::pair ("Together", "shared editing, voice, video and chat, remote recording"),
                                    std::pair ("Plugins", "VST3. If you miss one, a colleague's TORCH can render the track for you"),
                                    std::pair ("AI", "a local model controls TORCH for you, by text or voice"),
-                                   std::pair ("Opens", "Pro Tools, Reaper, Ableton Live, Studio One and FL Studio projects"),
+                                   std::pair ("Opens", "Pro Tools, Reaper, Ableton Live, Studio One and FL Studio projects, Cubase and Bitwig through DAWproject"),
                                    std::pair ("Exports", "audio and AAF") })
         {
             text.append (String (what) + ": ", bold, look::orange);
@@ -75,7 +79,7 @@ class AudioPage : public Component, private Timer
 {
 public:
     explicit AudioPage (Session& s)
-        : session (s), daw (s.engine().devices(), 0, 256, 1, 256, true, false, true, false)
+        : session (s), daw (s.engine().devices(), 0, 256, 1, 256, false, false, true, false)
     {
         addAndMakeVisible (daw);
         startTimer (500);
@@ -127,7 +131,6 @@ private:
             return;
         const ScopedValueSetter<bool> guard (busy, true);
         const auto half = getWidth() / 2;
-        // a selector takes the height it needs itself, but its MIDI list only grows into what it is given
         daw.setBounds (16, 48, half - 32, 3000);
         if (voice != nullptr)
             voice->setBounds (half + 12, 48, half - 32, 3000);
@@ -203,6 +206,8 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     lineDrawer.add (pages, 39);
     lineDrawer.add (centre, 50);
     lineDrawer.add (selectionOnly, 63);
+    lineDrawer.add (pointer, 56);
+    pointer.onClick = [this] { session->setPointer (! session->hasPointer()); };
     lineButton.onClick = [this] { slide (lineDrawer); };
     returns.onClick = [this] { session->setReturning (! session->place.returns); };
     pages.onClick = [this] { session->setScrolling (session->place.scroll == 1 ? 0 : 1); };
@@ -259,9 +264,9 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     addChildComponent (door);
     session->onArmWish = [this] (const String& who, const String& track, const String& input, std::function<void (bool)> answer)
     {
-        AlertWindow::showOkCancelBox (MessageBoxIconType::NoIcon, who + " wants to record with your sound card",
-                                      "Track: " + track + "\nYour input: " + (input.isNotEmpty() ? input : String ("not there any more"))
-                                          + "\n\nIf you allow it, " + who + " can arm your inputs until this project is closed. You always see it: the red button of the track is lit, and you can switch it off.",
+        AlertWindow::showOkCancelBox (MessageBoxIconType::NoIcon, who + " wants to use your sound card",
+                                      "Track: " + track + "\nConnection: " + (input.isNotEmpty() ? input : String ("the one it has now"))
+                                          + "\n\nIf you allow it, " + who + " can arm tracks here and change what they are connected to on your sound card, until this project is closed. You always see it, and SETTINGS > Who may use my sound card ends it.",
                                       "Allow", "No", this, ModalCallbackFunction::create ([answer] (int result) { answer (result != 0); }));
     };
     door.onAnswer = [this] (int id, bool letIn) { session->answerVisitor (id, letIn); };
@@ -277,13 +282,20 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
         if (! recButton.rightClick)
             return session->toggleRecord();
         PopupMenu m;
+        m.addSectionHeader ("WHO RECORDS");
+        const auto there = session->recordsAt();
+        m.addItem ("Only my own armed tracks", true, there.isEmpty() && ! session->isMultiRec(), [this] { session->setRecordsAt ({}); if (session->isMultiRec()) session->setMultiRec (false); });
+        m.addItem ("MULTI REC: the armed tracks of everybody at once", true, there.isEmpty() && session->isMultiRec(), [this] { session->setRecordsAt ({}); session->setMultiRec (! session->isMultiRec()); });
+        for (auto& o : session->client().getOthers())
+            if (! o.observer)
+                m.addItem ("Only at " + o.name, true, there == o.name, [this, name = o.name, was = there == o.name] { session->setRecordsAt (was ? String() : name); });
         m.addSectionHeader ("HOW ALL TRACKS RECORD");
         addRecordModes (m, *session, {});
         const auto tracks = session->doc().tracks();
         if (std::any_of (tracks.begin(), tracks.end(), [this] (auto* t) { return session->hasOwnRecordMode (t->id); }))
             m.addItem ("Also the tracks with a choice of their own", [this] { session->forgetRecordMode ({}); });
         m.addSectionHeader ("AUTOMATION");
-        m.addItem ("Both record buttons go on and off together", true, session->areRecordsLinked(), [this] { session->linkRecords (! session->areRecordsLinked()); });
+        m.addItem ("AUTO FOLLOWS REC", true, session->doesAutoFollow(), [this] { session->setAutoFollows (! session->doesAutoFollow()); });
         m.addSectionHeader ("COUNT-IN BEFORE RECORDING");
         for (int bars : { 0, 1, 2 })
             m.addItem (bars == 0 ? "Off" : bars == 1 ? "1 bar" : "2 bars", true, session->countIn() == bars, [this, bars] { session->setCountIn (bars); });
@@ -354,6 +366,7 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     followingMixer = false;
     session->place.mixer = mixer != nullptr;
     midiHeight = session->preference ("midiHeight").isNotEmpty() ? session->preference ("midiHeight").getIntValue() : midiHeight;
+    session->openPads = [this] (auto& id) { showPads (id); };
     session->openNotes = [this] (std::set<String> clips)
     {
         if (midiEditor == nullptr)
@@ -397,6 +410,7 @@ Workspace::~Workspace()
     midiWindow.reset();
     midiEditor.reset();
     session->openNotes = nullptr;
+    session->openPads = nullptr;
     session->askFilesFirst = nullptr;
     session->onUnread = nullptr;
     session->onOpenProject = nullptr;
@@ -411,6 +425,11 @@ Workspace::~Workspace()
     mixerWindow.reset();
     mixer.reset();
     audioWindow.reset();
+    midiDevicesWindow.reset();
+    oscWindow.reset();
+    touchDesignerWindow.reset();
+    checkWindow.reset();
+    padsWindow.reset();
     keysWindow.reset();
     aboutWindow.reset();
     matrixWindow.reset();
@@ -875,9 +894,53 @@ void Workspace::showAudioSettings()
     audioWindow->setVisible (true);
 }
 
+void Workspace::showMidiSettings()
+{
+    midiDevicesWindow = std::make_unique<ToolWindow> ("TORCH: MIDI devices", new MidiPage (*session, look::roomFor (*this)), false,
+                                               [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->midiDevicesWindow.reset(); });
+    midiDevicesWindow->centreAroundComponent (this, midiDevicesWindow->getWidth(), midiDevicesWindow->getHeight());
+    look::keepOnScreen (*midiDevicesWindow);
+    midiDevicesWindow->setVisible (true);
+}
+
+void Workspace::showOthers (bool td)
+{
+    auto& window = td ? touchDesignerWindow : oscWindow;
+    window = std::make_unique<ToolWindow> (td ? "TORCH: TouchDesigner" : "TORCH: OSC", new ShowPage (*session, td ? ShowPage::For::touchDesigner : ShowPage::For::osc), false,
+                                           [safe = SafePointer<Workspace> (this), td] { if (safe != nullptr) (td ? safe->touchDesignerWindow : safe->oscWindow).reset(); });
+    window->centreAroundComponent (this, window->getWidth(), window->getHeight());
+    look::keepOnScreen (*window);
+    window->setVisible (true);
+}
+
+void Workspace::showPads (const String& rack)
+{
+    if (padsWindow != nullptr)
+        if (auto* shown = dynamic_cast<PadRack*> (padsWindow->getContentComponent()); shown != nullptr && shown->getRack() == rack)
+            return padsWindow->toFront (true);
+    const auto place = padsWindow != nullptr ? std::optional (padsWindow->getPosition()) : std::nullopt;
+    padsWindow = std::make_unique<ToolWindow> ("TORCH: Pad Rack", new PadRack (*session, rack), false,
+                                               [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->padsWindow.reset(); });
+    if (place)
+        padsWindow->setTopLeftPosition (*place);
+    else
+        padsWindow->centreAroundComponent (this, padsWindow->getWidth(), padsWindow->getHeight());
+    look::keepOnScreen (*padsWindow);
+    padsWindow->setVisible (true);
+}
+
+void Workspace::showConnectionCheck()
+{
+    checkWindow = std::make_unique<ToolWindow> ("TORCH: Connection check", new CheckPage (*session), false,
+                                               [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->checkWindow.reset(); });
+    checkWindow->centreAroundComponent (this, checkWindow->getWidth(), checkWindow->getHeight());
+    look::keepOnScreen (*checkWindow);
+    checkWindow->setVisible (true);
+}
+
 void Workspace::chooseFiles()
 {
-    chooser = std::make_unique<FileChooser> ("Import audio, MIDI or a project of Pro Tools, Studio One, Ableton Live, FL Studio or Reaper", File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.mid;*.midi;*.rpp;*.als;*.song;*.ptx;*.flp;*.zip");
+    chooser = std::make_unique<FileChooser> ("Import audio, MIDI or a project of Pro Tools, Studio One, Ableton Live, FL Studio or Reaper, or a DAWproject of Cubase", File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.mid;*.midi;*.rpp;*.als;*.song;*.ptx;*.flp;*.zip;*.dawproject");
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems, [this] (const FileChooser& c)
     {
         const auto files = c.getResults();
@@ -899,19 +962,26 @@ void Workspace::chooseTorchProject()
         auto from = std::make_shared<StoredProject>();
         if (const auto r = StoredProject::read (c.getResult(), *from); r.failed())
             return session->showMessage (r.getErrorMessage().toUpperCase());
-        if (from->doc.tracks().empty())
-            return session->showMessage ("THERE ARE NO TRACKS IN THIS PROJECT");
-        takeOverPanel = std::make_unique<TakeOverPanel> (*session, from, [safe = SafePointer<Workspace> (this)]
-        {
-            if (safe == nullptr)
-                return;
-            safe->takeOverPanel.reset();
-            safe->grabKeyboardFocus();
-        });
-        addAndMakeVisible (*takeOverPanel);
-        takeOverPanel->setBounds (getLocalBounds());
-        takeOverPanel->grabKeyboardFocus();
+        takeOverFrom (from);
     });
+}
+
+void Workspace::takeOverFrom (std::shared_ptr<StoredProject> from)
+{
+    if (session->mayNot() || takeOverPanel != nullptr || from == nullptr)
+        return;
+    if (from->doc.tracks().empty())
+        return session->showMessage ("THERE ARE NO TRACKS IN THIS PROJECT");
+    takeOverPanel = std::make_unique<TakeOverPanel> (*session, from, [safe = SafePointer<Workspace> (this)]
+    {
+        if (safe == nullptr)
+            return;
+        safe->takeOverPanel.reset();
+        safe->grabKeyboardFocus();
+    });
+    addAndMakeVisible (*takeOverPanel);
+    takeOverPanel->setBounds (getLocalBounds());
+    takeOverPanel->grabKeyboardFocus();
 }
 
 /** Another project instead of this one, which is saved all the time anyway. */
@@ -1194,10 +1264,12 @@ void Workspace::showRecordSign()
 {
     const auto unit = jmax (1.0, session->doc().project().num ("sigDen")) / 4;
     recButton.show ({ session->isMerging(), session->isQuickPunch(), session->countIn(), 0,
-                      session->isCounting() ? jlimit (1, 99, (int) std::ceil (session->beatsToCount() * unit - 1.0e-6)) : 0 });
+                      session->isCounting() ? jlimit (1, 99, (int) std::ceil (session->beatsToCount() * unit - 1.0e-6)) : 0,
+                      session->isMultiRec() && session->recordsAt().isEmpty(), session->recordsAt() });
     const auto bars = session->countIn();
     const auto keys = commands.keysOf ("Record");
-    recButton.setTooltip ("Record on the tracks whose own red button is lit. While playing, starts and ends the recording without stopping.\nNow: " + recordModeText (*session, {})
+    recButton.setTooltip ("Record on the tracks whose own red button is lit. While playing, starts and ends the recording without stopping.\nNow: "
+                          + (session->recordsAt().isNotEmpty() ? "ONLY AT " + session->recordsAt() + ", " : session->isMultiRec() ? String ("MULTI REC, for everybody's armed tracks, ") : String()) + recordModeText (*session, {})
                           + (bars > 0 ? ", COUNT-IN " + String (bars) + (bars == 1 ? " BAR" : " BARS") : String()) + ". Right-click: change it" + (keys.isNotEmpty() ? ".  Key: " + keys : String()));
 }
 
@@ -1264,7 +1336,7 @@ PopupMenu Workspace::lineRecMenu()
     m.addItem ("Merge: from the first movement until the song stops", true, session->isAutomationMerging(), [this] { session->setAutomationMerging (true); });
     m.addItem ("QuickPunch: in and out while it plays", true, session->isAutomationPunch(), [this] { session->setAutomationPunch (! session->isAutomationPunch()); });
     m.addSeparator();
-    m.addItem ("Both record buttons go on and off together", true, session->areRecordsLinked(), [this] { session->linkRecords (! session->areRecordsLinked()); });
+    m.addItem ("AUTO FOLLOWS REC", true, session->doesAutoFollow(), [this] { session->setAutoFollows (! session->doesAutoFollow()); });
     return m;
 }
 
@@ -1325,6 +1397,12 @@ void Workspace::makeCommands()
         i.enabled = std::move (enabled);
         return i;
     };
+    const auto whenThere = [&item] (const char* name, std::function<void()> run, Test there)
+    {
+        auto i = item (name, std::move (run), "");
+        i.there = std::move (there);
+        return i;
+    };
     const auto chosen = [&s] { return s.selectedTrack.isEmpty() ? std::vector<String>() : s.meant (s.selectedTrack); };
     const auto anyTrack = [&s] { auto* t = s.doc().find (s.selectedTrack); return t != nullptr && t->id != Document::masterId; };
     const auto anyClip = [this, &s] { return s.hasSelection() || midiEditor != nullptr; };
@@ -1336,6 +1414,7 @@ void Workspace::makeCommands()
         sub ("Recent projects", [this] { return recentMenu(); }),
         item ("Import audio or project...", [this] { chooseFiles(); }, "Ctrl+Shift+I"),
         item ("Import from TORCH project...", [this] { chooseTorchProject(); }, "Alt+Shift+I"),
+        whenThere ("Import data from your project version", [this, &s] { takeOverFrom (s.ownVersion()); }, [&s] { return s.hasOwnVersion(); }),
         item ("Render...", [this] { showRender(); }, "Ctrl+Alt+B"),
         item ("Export AAF...", [this] { exportAaf(); }, "Ctrl+Shift+E"),
         line,
@@ -1386,7 +1465,9 @@ void Workspace::makeCommands()
     commands.menus.push_back ({ "TRACK", {
         item ("New audio track", [&s] { tracks::add (s, "audio"); }, "Ctrl+Shift+N"),
         item ("New MIDI track", [&s] { tracks::add (s, "midi"); }, "Ctrl+Shift+T"),
+        item ("New Pad Rack", [&s] { tracks::add (s, "pads"); }),
         item ("New aux track", [&s] { tracks::add (s, "aux"); }),
+        item ("Several new tracks...", [&s] { tracks::askForSeveral (s); }),
         item ("New remote track", [&s] { s.addRemote(); }),
         item ("New folder", [&s, chosen, anyTrack] { tracks::putInFolder (s, anyTrack() ? chosen() : std::vector<String>()); }, "Ctrl+Alt+Shift+N"),
         line,
@@ -1486,8 +1567,19 @@ void Workspace::makeCommands()
 
     commands.menus.push_back ({ "SETTINGS", {
         item ("Audio devices...", [this] { showAudioSettings(); }),
+        item ("MIDI devices...", [this] { showMidiSettings(); }),
+        item ("OSC...", [this] { showOthers (false); }),
+        item ("TouchDesigner...", [this] { showOthers (true); }),
+        item ("Connection check...", [this] { showConnectionCheck(); }),
         item ("Keys and mouse...", [this] { showShortcuts(); }, "F1 | Ctrl+Alt+K"),
         item ("Routing", [this] { if (matrixWindow != nullptr) matrixWindow.reset(); else showMatrix(); }, "Alt+Shift+R", [this] { return matrixWindow != nullptr; }),
+        sub ("Who may use my sound card", [&s]
+        {
+            PopupMenu m;
+            for (auto& name : s.allowedHere())
+                m.addItem (name + ": no longer", [&s, name] { s.allowNoLonger (name); });
+            return m;
+        }, [&s] { return ! s.allowedHere().isEmpty(); }),
         sub ("Make somebody else the host", [this] { return hostMenu(); }, [&s] { return s.isHosting() && ! s.client().getOthers().empty(); }),
         item ("Show tooltips", [this]
         {
@@ -1532,6 +1624,7 @@ void Workspace::makeCommands()
         hidden ("Turn the page while playing", [this] { pages.triggerClick(); }, ""),
         hidden ("Follow the line while playing", [this] { centre.triggerClick(); }, ""),
         hidden ("Play only the selection", [&s] { s.setPlaysSelection (! s.playsSelection()); }, ""),
+        hidden ("Pointer: a click while playing does not jump", [&s] { s.setPointer (! s.hasPointer()); }, "Alt+N"),
         hidden ("Click", [&s] { s.toggleClick(); }, "Num 7 | K"),
         hidden ("Click settings and tempo curve", [this] { toggleClickPanel(); }, "Shift+K"),
         hidden ("Play together with the others", [&s] { s.setTogether (! s.isTogether()); }, ""),
@@ -1688,7 +1781,7 @@ void Workspace::refresh()
     const bool playing = session->isPlaying() || session->isCounting(), talking = session->voice().isRunning();
     playButton.setToggleState (playing, dontSendNotification);
     playButton.setColour (TextButton::buttonOnColourId, session->isHalfSpeed() ? look::orange : look::green);
-    recButton.setToggleState (session->isRecording(), dontSendNotification);
+    recButton.setToggleState (session->isRecIn(), dontSendNotification);
     lineRec.setToggleState (session->isAutomating(), dontSendNotification);
     {
         look::RecordSign sign { session->isAutomationMerging(), session->isAutomationPunch() };
@@ -1696,8 +1789,8 @@ void Workspace::refresh()
         lineRec.show (sign);
     }
     lineRec.setTooltip (String ("Records automation: moved controls are written into the lines whose own REC is lit.\nNow: ") + (session->isAutomationMerging() ? "MERGE, writes until the song stops" : "OVERDUB, writes while the control is held")
-                        + (session->isAutomationPunch() ? ", QUICKPUNCH" : "") + (session->areRecordsLinked() ? ", together with the large REC" : "") + ". Right-click: change it");
-    loop.setToggleState (session->loop().on, dontSendNotification);
+                        + (session->isAutomationPunch() ? ", QUICKPUNCH" : "") + (session->doesAutoFollow() ? ", goes on and off with the large REC" : "") + ". Right-click: change it");
+    loop.setToggleState (session->shownLoop().on, dontSendNotification);
     showRecordSign();
     pencil.setToggleState (session->pencil != Session::Pencil::off, dontSendNotification);
     shapes.show (session->lastPencil);
@@ -1706,6 +1799,7 @@ void Workspace::refresh()
     pages.setToggleState (session->place.scroll == 1, dontSendNotification);
     centre.setToggleState (session->place.scroll == 2, dontSendNotification);
     selectionOnly.setToggleState (session->playsSelection(), dontSendNotification);
+    pointer.setToggleState (session->hasPointer(), dontSendNotification);
     lineButton.setColour (TextButton::buttonOnColourId, session->loop().on ? look::green : look::orange);
     lineButton.setToggleState (session->loop().on || session->place.returns || session->place.scroll == 2 || session->playsSelection(), dontSendNotification);
     grid.setButtonText ("GRID  " + session->gridName());
@@ -2060,7 +2154,7 @@ void Workspace::paintOverChildren (Graphics& g)
 
 bool Workspace::keyPressed (const KeyPress& k)
 {
-    if (session->mayNot())
+    if (session->mayNot() || session->isPianoKey (k))
         return true;
     if (renderPanel != nullptr)
         return renderPanel->keyPressed (k);

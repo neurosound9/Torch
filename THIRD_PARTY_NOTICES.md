@@ -17,4 +17,6 @@ TORCH as a whole is distributed under the GNU GPL, version 3 or later. It is bui
 | [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp) | Speech recognition | MIT |
 | [iroh](https://github.com/n0-computer/iroh) and further Rust crates | Internet connection in TORCHLink | See each crate |
 
+The TouchDesigner plugin (`touchdesigner/`) is a separate program, not part of TORCH: MIT licence, built with header files of Derivative Inc. under their Shared Use License (`touchdesigner/derivative`). See [touchdesigner/LICENSE.txt](touchdesigner/LICENSE.txt).
+
 JUCE and Tracktion Engine contain further libraries, which are listed in their own repositories.

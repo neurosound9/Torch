@@ -28,8 +28,12 @@ private:
     void refresh();
     void pageChanged();
     juce::String personText (int) const;
+    juce::String wayText (const Session::Transfer&) const;
+    /** How far it is at each of those who get it. */
+    juce::String eachText (const Session::Transfer&) const;
     /** What happens to it, and in which colour. */
     std::pair<juce::String, juce::Colour> stateOf (const Session::Transfer&) const;
+    std::pair<juce::String, juce::Colour> stateOf (const Session::Transfer&, const Session::Transfer::Receiver&) const;
 
     int getNumRows() override                                                           { return (int) files.size(); }
     void paintRowBackground (juce::Graphics&, int, int, int, bool) override;

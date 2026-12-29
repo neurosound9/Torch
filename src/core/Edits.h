@@ -19,6 +19,8 @@ double barLength (const Document&);
 double beatsToSeconds (const Document&, double beats);
 double secondsToBeats (const Document&, double seconds);
 Span   spanOf (const Document&, const Entity& clip);
+/** The only channel of its file that a clip plays, or -1 if it plays all of them. */
+int    channelOf (const Entity& clip, int channels);
 
 /** Smallest length of an audio clip in seconds. */
 constexpr double shortest = 0.001;

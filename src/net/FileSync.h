@@ -60,7 +60,7 @@ public:
         State state = State::queued;
         juce::int64 size = 0, at = 0;               ///< size is 0 while it is not known
         double speed = 0;
-        int from = 0;                               ///< the person who gives it to us, 0 for the server
+        std::vector<int> from;                      ///< the persons who give it to us, 0 for the server
     };
     /** Those under way first, then what waits, what is paused, and what is done since the queue was last empty. */
     std::vector<Transfer> getTransfers() const;

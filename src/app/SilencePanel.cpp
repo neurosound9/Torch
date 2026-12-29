@@ -70,7 +70,7 @@ void SilencePanel::listen()
             continue;
         const auto pins = warp::pinsOf (c);
         const auto from = warp::sourceAt (pins, c.num ("offset")), to = warp::sourceAt (pins, c.num ("offset") + c.num ("length"));
-        const auto made = c.str ("file") + String (from, 4) + " " + String (to, 4);
+        const auto made = c.str ("file") + String ((int) c.num ("side")) + " " + String (from, 4) + " " + String (to, 4);
         auto& s = sounds[id];
         if (s.made == made)
             continue;
@@ -79,11 +79,14 @@ void SilencePanel::listen()
         s.step = 0.005;
         s.peaks.clear();
         const auto rate = wave->getSampleRate();
+        const auto only = edits::channelOf (c, wave->getNumChannels());
         for (int i = 0; from + i * s.step < to; ++i)
         {
             float top = 0;
             for (int channel = 0; channel < wave->getNumChannels(); ++channel)
             {
+                if (only >= 0 && channel != only)
+                    continue;
                 const auto span = wave->look (channel, (from + i * s.step) * rate, jmin (to, from + (i + 1) * s.step) * rate);
                 top = jmax (top, -span.low, span.high);
             }

@@ -14,6 +14,7 @@ public:
         std::function<bool()> ticked {}, enabled {};
         std::function<juce::PopupMenu()> menu {};       ///< a submenu instead
         bool onlyKeys = false;                          ///< not in the menu
+        std::function<bool()> there {};                 ///< only in the menu while this says so
     };
     struct Menu
     {
@@ -78,7 +79,7 @@ public:
         juce::PopupMenu m;
         for (auto& i : menus[(size_t) index].items)
         {
-            if (i.onlyKeys)
+            if (i.onlyKeys || (i.there && ! i.there()))
                 continue;
             if (i.name.isEmpty())
             {
@@ -127,7 +128,7 @@ public:
             for (auto& i : m.items)
                 if (i.run && i.name == command)
                 {
-                    if (! i.enabled || i.enabled())
+                    if ((! i.enabled || i.enabled()) && (! i.there || i.there()))
                         i.run();
                     return true;
                 }

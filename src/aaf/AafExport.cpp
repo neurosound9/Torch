@@ -260,7 +260,8 @@ String channelName (const String& name, int channel, int channels)
 }
 
 /** The same sound at the rate of the AAF, and with its phase turned over if it has to be. */
-bool convert (juce::AudioFormatReader& reader, int rate, bool turned, const File& target)
+/** All channels, or only one of them. */
+bool convert (juce::AudioFormatReader& reader, int rate, bool turned, int only, const File& target)
 {
     juce::AudioFormatReaderSource source (&reader, false);
     juce::ResamplingAudioSource resampler (&source, false, (int) reader.numChannels);
@@ -270,7 +271,7 @@ bool convert (juce::AudioFormatReader& reader, int rate, bool turned, const File
 
     juce::WavAudioFormat wav;
     auto stream = std::make_unique<juce::FileOutputStream> (target);
-    std::unique_ptr<juce::AudioFormatWriter> w (stream->openedOk() ? wav.createWriterFor (stream.get(), rate, reader.numChannels, 24, {}, 0) : nullptr);
+    std::unique_ptr<juce::AudioFormatWriter> w (stream->openedOk() ? wav.createWriterFor (stream.get(), rate, only >= 0 ? 1 : reader.numChannels, 24, {}, 0) : nullptr);
     if (w == nullptr)
         return false;
     stream.release();
@@ -281,7 +282,8 @@ bool convert (juce::AudioFormatReader& reader, int rate, bool turned, const File
         resampler.getNextAudioBlock (info);
         if (turned)
             block.applyGain (-1.0f);
-        if (! w->writeFromAudioSampleBuffer (block, 0, info.numSamples))
+        juce::AudioBuffer<float> written (block.getArrayOfWritePointers() + juce::jmax (0, only), only >= 0 ? 1 : block.getNumChannels(), block.getNumSamples());
+        if (! w->writeFromAudioSampleBuffer (written, 0, info.numSamples))
             return false;
     }
     return true;
@@ -329,9 +331,10 @@ struct Export
 
     int64 samples (double seconds) const        { return (int64) std::llround (seconds * rate); }
 
-    Sound* soundFor (const File& file, const String& name, bool turned = false)
+    /** "side": 1 or 2 for one channel only. */
+    Sound* soundFor (const File& file, const String& name, bool turned = false, int side = 0)
     {
-        const auto key = file.getFullPathName() + (turned ? " turned" : "");
+        const auto key = file.getFullPathName() + (turned ? " turned" : "") + (side > 0 ? " " + String (side) : String());
         if (auto s = sounds.find (key); s != sounds.end())
             return &s->second;
 
@@ -342,12 +345,13 @@ struct Export
         Sound s;
         s.name = name;
         s.file = file;
-        s.channels = (int) reader->numChannels;
+        const int only = side > 0 && reader->numChannels > 1 ? side - 1 : -1;
+        s.channels = only >= 0 ? 1 : (int) reader->numChannels;
         s.length = reader->lengthInSamples;
-        if (turned || juce::roundToInt (reader->sampleRate) != rate)
+        if (turned || only >= 0 || juce::roundToInt (reader->sampleRate) != rate)
         {
             auto* temp = converted.add (new juce::TemporaryFile (".wav"));
-            if (! convert (*reader, rate, turned, temp->getFile()))
+            if (! convert (*reader, rate, turned, only, temp->getFile()))
                 return nullptr;
             s.file = temp->getFile();
             s.length = (int64) std::llround ((double) reader->lengthInSamples * rate / reader->sampleRate);
@@ -398,7 +402,7 @@ struct Export
             if (c->flag ("muted") || routing::isInactive (d, track.id))
                 continue;
             Piece p;
-            p.sound = soundFor (input.fileFor (warp::soundOf (d, *c).file), c->str ("name").isNotEmpty() ? c->str ("name") : track.str ("name"), track.flag ("phase"));
+            p.sound = soundFor (input.fileFor (warp::soundOf (d, *c).file), c->str ("name").isNotEmpty() ? c->str ("name") : track.str ("name"), track.flag ("phase"), (int) c->num ("side"));
             if (p.sound == nullptr)
             {
                 error = "A SOUND FILE OF \"" + track.str ("name").toUpperCase() + "\" IS NOT HERE YET";

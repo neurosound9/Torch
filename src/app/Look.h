@@ -103,6 +103,8 @@ struct RecordSign
     int bars = 0;               ///< of the count-in, small in the corner
     char letter = 0;            ///< in the circle, while there is no P
     int beat = 0;               ///< while it counts: the beats that are left, instead of the circle
+    bool multi = false;         ///< it counts for everybody: a small M in the other corner
+    juce::String person;        ///< it only counts for this person: a line in their colour
     bool operator== (const RecordSign&) const = default;
 };
 /** "paper": what lies behind it. */

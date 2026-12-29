@@ -17,6 +17,7 @@ struct Piece
     double fadeIn = 0, fadeOut = 0, centreIn = 0.5, centreOut = 0.5;
     int curveIn = 0, curveOut = 0;
     String eq;
+    int side = 0;                           ///< 1, 2: only this channel of the sound
 };
 struct Recipe
 {

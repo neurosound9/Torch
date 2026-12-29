@@ -41,6 +41,9 @@ public:
     juce::Result start();
     void stop();
 
+    /** For the tests: bytes in a second that each connection gets of a file at most. 0: as many as there is room for. */
+    static std::atomic<int> slowness;
+
     /** How often a copy of the project goes into its Backups folder, if something has been changed. */
     void setBackupMinutes (double m)    { backupMinutes = m; }
 
@@ -154,7 +157,8 @@ private:
     void showOn (Connection& from, const juce::MemoryBlock& picture);
     void tellWatching (int person, int slot);
     bool receiveFile (Connection&, const juce::var& request);
-    bool sendFile (Connection&, const juce::var& request);
+    bool sendFile (Connection&, const juce::var& request, Pace&);
+    juce::var whoGives (const juce::var& request);
 
     juce::Result load();
     bool saveSnapshot();

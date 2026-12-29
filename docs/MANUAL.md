@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.33. It works in one session with 0.31 and 0.32, but only those who have 0.33 hear each other's live MIDI. Older versions need to be updated.
+A multi-user DAW: several people work in one project at the same time. Version 0.34. Everyone in a session must have 0.34; older versions need to be updated. Projects from 0.30 and newer open.
 
 ## Getting started
 
@@ -71,6 +71,7 @@ Every project has its own folder with everything it needs:
 
 - You can move and rename the folder as a whole. Files inside `Audio` can be renamed too: TORCH recognises them by their content.
 - Your colleagues get the same complete folder in their folder for new projects. Without the host it is opened by **MY COPY** in the recent list. Edits from such a copy do not get into the shared project by themselves: when you connect again, the project will be as the host has it, and your variant stays in `Backups`.
+- **Your own variant of the project.** If you worked in your own copy and then connected to the shared one, and they differ, **Import data from your project version** appears in the PROJECT menu. There you can take the tracks, clips, plugins and automation you need from your variant. The button also appears when another person has become the host.
 - **PROJECT > Save a copy with all files** saves the project with all its files to another folder, **Show the project folder** opens the folder.
 - To return to an earlier state, choose it in **PROJECT > Go back to an autosave**. This is an ordinary edit: it can be undone. A file from `Backups` can also be opened; it is then placed alongside as a separate project.
 - Undo steps are stored with the project: after closing and opening it, undo and redo continue from the same place.
@@ -104,6 +105,7 @@ A clip dragged onto another covers it. What lies under it is trimmed, and a 5 ms
 - **PAGE:** the screen turns the page behind the line. **FOLLOW:** the line stands at a third of the screen from the left and the song moves under it. With both switched off, the screen stands still.
 - **SELECTION:** playback starts at the beginning of the selection and ends at its end.
 - **LOOP** switches the loop on. The button with the modes is lit while it is on. If both the loop and SELECTION are on, the loop is used.
+- **POINTER:** clicks and selections during playback do not interrupt it. They set a separate line, and the next start begins from it. A double-click on the ruler jumps there at once. The mode is yours alone.
 
 **Pencil.** The **PENCIL** button slides out the shapes: freehand, straight line, wave, triangle. The period of the wave and the triangle equals the grid step, and the mouse sets their height. You can draw automation, tempo and the sound itself. In the MIDI editor the same shapes work on velocity and controllers.
 
@@ -150,7 +152,7 @@ Half speed does not work together with LINK, EXT, during recording, or in FULL C
 
 **Touch screen.** A tap is a click. One finger in Edit and in the MIDI editor moves the window itself. To move or trim a clip or a note, tap it first, then drag. To select an area, hold your finger on an empty place and drag. A long press on a clip or a button replaces the right mouse button. Two fingers change the zoom: side by side in time, one above the other the height of tracks or notes. With the pencil on, the finger draws. In the mixer you can move several faders at once, each with its own finger. Clip edges, fades and small buttons are caught with a wide margin under a finger. Works on Windows; in plugin windows the plugin itself handles touches.
 
-**Mouse.** Alt and a click (or a double-click) on a knob or fader returns it to the middle or to 0 dB. With Ctrl held, faders and pan move 10 times slower; you can also press it in the middle of a movement. Edit is scrolled with the bars at the bottom and on the right. Ctrl and the wheel change the zoom, Alt and the wheel the height of the waves on the screen.
+**Mouse.** Alt and a click (or a double-click) on a knob or fader returns it to the middle or to 0 dB. With Ctrl held, faders and pan move 10 times slower; you can also press it in the middle of a movement. Edit is scrolled with the bars at the bottom and on the right. Ctrl and the wheel change the zoom, Alt and the wheel the height of the tracks, Alt, Shift and the wheel the height of the waves on the screen.
 
 **Markers.** The **ADD** button under the word MARKERS, to the left of the ruler, sets a marker under the cursor, also during playback. The arrow beside it opens the list. Markers are numbered from left to right. They can be moved with the mouse, a double-click changes the name, Alt and a click deletes.
 
@@ -174,14 +176,16 @@ Half speed does not work together with LINK, EXT, during recording, or in FULL C
 
 **Clip equaliser** (right-click a clip > Clip EQ, also in the CLIP and ARA menus). Every clip has six bands of its own. The panel at the bottom shows the curve over the spectrum of the clip. Move the points with the mouse; the wheel changes the width, the right button switches a band on and off, a double-click resets it. If several clips are selected, all of them change. A clip with an equaliser is marked EQ. The equaliser does not go into AAF.
 
-**New track.** Right-click an empty place in Edit to open the list: Audio, MIDI, Aux, Remote or a folder. A double-click does not create tracks.
+**New track.** Right-click an empty place in Edit to open the list: Audio, MIDI, Pad Rack, Aux, Remote or a folder. A double-click does not create tracks. **TRACK > Several new tracks...** creates several at once: kind, number, mono or stereo.
 
 **MIDI.** A double-click on an empty place of a MIDI track, or right-click > **New MIDI clip here**, creates a clip. A double-click on the clip opens the editor at the bottom of the window; **WINDOW** takes it out into a separate window.
 
 - The **PENCIL** button in the editor decides what the mouse does in an empty place (the pencil in Edit does not depend on it). **On:** a click places a note, dragging on makes it longer, and you select with a frame while holding Ctrl. **Off:** the mouse selects notes with a frame, and a double-click places a new note. In both cases a note is moved by its middle, its edges change the length, a double-click on a note deletes it, and Alt while dragging copies it. TORCH remembers the setting.
 - Note names are written on every key, the octave number only on C.
 - Below the notes are lanes for values: velocity, pitch bend, pedal and other controllers.
-- Choosing a key highlights its notes.
+- When a key is chosen, only its notes are visible. Notes of the clip that are not in the key stay where they are, and their rows are red. Dragging up and down moves by scale degrees.
+- A range can be selected with the mouse on the editor's ruler. It is the same as in Edit: green for the loop, grey for the selection.
+- **Export:** a right-click on a MIDI clip or track saves a `.mid`.
 - **Retrig** in the NOTES menu (right-click a note) gives a note a step from 1/4 to 1/64, including triplets. Then use Alt and the wheel over that note: forward adds copies along the grid, back removes them. Every note has its own step. Anywhere else, Alt and the wheel change the height of the rows.
 - Delete and Backspace delete notes. **STOP** silences everything that is still sounding, even if nothing is playing.
 - Quantising (Ctrl+0) works with the selected notes in the editor and with whole clips in Edit: grid, strength, swing, starts and ends. **AS PLAYED** brings back what was played. A right-click on **QUANTISE** opens the settings. The **Q** button on a MIDI track aligns notes already while recording; a right-click on it chooses the grid and strength.
@@ -209,7 +213,7 @@ The mixer lies at the bottom of the window. Its upper edge changes the height. D
 - **The master** is in the mixer; in Edit it is switched on through VIEW. Plugins and automation work on it.
 - **VIEW** at the left in the Edit window opens a panel that slides out from the left and stays open; **VIEW** in the mixer opens a small window of its own. They are set separately: what is visible in the tracks and what is visible in the channels. The list of hidden tracks is one for both Edit and the mixer. A hidden track keeps playing.
 - **DELAY** in the mixer shows by how many samples the plugins delay the channel; hover over it to see each plugin and the milliseconds. TORCH shifts the other channels by itself, so everything sounds together. It can be removed through the mixer's VIEW.
-- **Split to mono** (right-click a stereo track): two mono tracks appear below it, .L and .R, with all clips, fades and playlists, panned left and right. Together they sound exactly like the original without plugins, which is why they stand 6 dB lower. The original stays with its plugins and is muted.
+- **Split to mono** (right-click a stereo track): two mono tracks appear below it, .L and .R, with all clips, fades and playlists, panned left and right. Together they sound exactly like the original without plugins, which is why they stand 6 dB lower. The original stays with its plugins and is muted. This happens at once: each new track takes one channel from the same file, and no new files are created or transferred.
 - **Phase:** the button with a crossed circle on the track and in the mixer inverts the phase after the inserts. It can also be hidden through VIEW.
 - **A send in use:** a click on the dot changes where it goes; **Delete** is there too. A click on the name opens the fader and **PRE / POST**.
 - **Make inactive** and **Hide** (right-click a track, or VIEW) are different things. An inactive track is grey, sounds for nobody and does not use the processor. A hidden one is not visible, but plays. Both can be used together.
@@ -238,6 +242,7 @@ The mixer lies at the bottom of the window. Its upper edge changes the height. D
 - **OUTPUTS:** the master, folders and aux tracks (orange, shared by everyone) and the additional outputs of your sound card (light blue, only for you).
 - **INPUTS:** which input the track records from, only for you.
 - **SENDS:** sends to aux tracks and folders; a second click removes the send.
+- **MY SOUND CARD:** here you can choose a colleague and change the inputs and outputs on their sound card. The first time in a session they have to press **Allow**.
 
 Where there is no square, the connection would close the sound into a loop.
 
@@ -267,7 +272,7 @@ The **EXT** button in the header slides out three: **MIDI**, **LINK** (Ableton L
 - The tempo of the project becomes the tempo of the MIDI Clock if the project has no tempo curve and nobody is recording.
 - The hour in MTC is not taken into account: 01:00:00:00 is the start of the song.
 - During recording and in a loop TORCH starts together with the leading device but does not adjust on the way.
-- **MIDI** and **LINK** do not work together. TORCH itself does not send MIDI Clock.
+- **MIDI** and **LINK** do not work together. MIDI Clock can be sent in **SETTINGS > MIDI devices**.
 
 ## MIDI mapping
 
@@ -286,7 +291,11 @@ So that the volume does not jump, the controller's knob starts to act when it re
 
 **Playing for everyone over MIDI.** Right-click **I** on a MIDI track, then **Stream MIDI to others**. Everyone in the session hears at once what you play on the keyboard, through the plugin of this track on their own computer. There is no need to record or to press the red button. An orange dot on **I** means that sending is on. The others see a dot in your colour there. TORCH constantly compares which keys and pedals you are holding, so a lost note or its end is put right at once. If the connection breaks, the notes end by themselves.
 
-**Recording a colleague.** Right-click the red dot: choose the colleague and an input of their sound card. The first time in a session they have to press **Allow**, and they can see that their track is ready to record.
+**Recording a colleague.** The track's input button also shows your colleagues' inputs, and a right-click on the red dot shows the list of people. The first time in a session the colleague has to press **Allow**, and they can see that their track is ready to record. When you end the recording, the colleague's track gets its previous input back.
+
+**MULTI REC.** Right-click the main **REC** button. Normally it records only on your armed tracks. With **MULTI REC** on, the **REC** button of any participant starts recording for everyone at once, in FULL COOP and in SOLO VIEW. The switch is shared, and the button then carries the letter M. **Only at ...** in the same menu records only at the chosen person.
+
+**AUTO FOLLOWS REC** is in the same menu: the main button switches automation writing on and off together with itself.
 
 **MIDI inputs and outputs.** The input button chooses the device and the channel. A MIDI track without an instrument has one output, **MIDI OUT**: device and channel. With an instrument there are two outputs: for sound and for MIDI.
 
@@ -308,9 +317,29 @@ So that the volume does not jump, the controller's knob starts to act when it re
 
 A new take is placed on the track, and what was under it stays in the previous playlist. Every participant can record with their own sound card, even at the same time on different tracks. A finished take is sent to everyone at once. You can hear your own input through the program if you switch on **Hear … through TORCH** in the input menu. The input and the record-ready state are personal.
 
-**Who records what.** A track that a colleague has made ready to record has a frame in their colour with their name, and it cannot be taken. The host can release it with a right-click on the dot. While the recording runs, the region grows on everyone's screen. In FULL COOP there is one **REC** button for everyone: it records on all armed tracks of every participant.
+**Who records what.** A track that a colleague has made ready to record has a frame in their colour with their name, and it cannot be taken. The host can release it with a right-click on the dot. While the recording runs, the region grows on everyone's screen. **MULTI REC** switches on simultaneous recording at several people.
 
 **Hearing a colleague during recording.** A track taken by a colleague has a button with headphones. It plays the sound of their input through the fader and plugins of this track. It works in both directions and is off at first. For the person playing, the same headphones light up on their track, and the tooltip says who is listening. The sound arrives with the delay of the network, but the recordings of both land exactly in place in the project.
+
+**SETTINGS > MIDI devices.** For each device separately: whether to pass notes, controllers, pitch bend, aftertouch and program change, as well as **SYNC** and an offset in milliseconds or samples. SYNC on an input means that TORCH follows the clock of that device, on an output that it sends MIDI Clock there while playing. SysEx is not transferred.
+
+**Computer keyboard.** Choose **Computer keyboard** as the input of a MIDI track. A S D F G H J K are the white keys, W E T Y U the black ones, Z and X change the octave, C and V the velocity. The letters play while such a track is ready to record or is being monitored; shortcuts with Ctrl and the space bar work as usual.
+
+**Notes during recording** appear in the clip as you play, for all participants.
+
+## Pad Rack
+
+**TRACK > New Pad Rack** creates a track whose notes are played by separate pads, like Drum Rack in Ableton Live. The **PADS** button opens its window.
+
+- Drop sounds onto the pads or right-click a pad. Several files at once fill the pads in order. Instead of a sample you can put your own VST instrument on a pad.
+- A pad with a sound has a sampler: volume, pitch, start and end, envelope, velocity sensitivity, **GATE** or playing to the end.
+- **CHOKE:** pads with the same number cut each other off, for example an open and a closed hi-hat.
+- Every pad is its own channel: plugins, sends, volume, pan, mute, solo, output and its own **MIDI OUT**. The plus to the left of the track name opens them out in Edit and the mixer.
+- A rack and its pads cannot be frozen.
+
+## Sidechain
+
+If a plugin has a sidechain input, its window has a **SIDECHAIN** button: choose the track that drives it, for example the kick for a compressor on the bass. The sound is taken after that track's plugins and fader, and the track can be muted and will still drive the plugin. A track with a sidechain cannot be frozen.
 
 ## VST3 plugins
 
@@ -372,14 +401,15 @@ The program plays from an unpacked copy in the `Cache` folder. It can be deleted
 
 ## How files are transferred
 
-- **Along a chain.** The host gives a file to one person, who passes it on to the next at once, while still receiving it. The slowest stands at the end. If somebody has disappeared or cannot keep up, the rest comes straight from the host. Every file is checked at the end.
+- **From everyone at once.** A file arrives in pieces from everyone who already has it. Whoever has the faster line gives more. Those who are still receiving the file already pass the finished pieces on. If somebody disappears, the others take over their pieces. Files under 1 MB come from one person. Every file is checked at the end.
 - **Conversation comes first.** TORCH constantly measures what everyone's line can really do, in both directions. Voices, video, edits and transport get as much as they need at that minute, with a reserve. Everything else goes to files, and the share changes together with the line. If the connection lags by itself (bad Wi-Fi, a tunnel), files understand this and do not stop. They always have a small speed of about 100 kbit/s. When nobody is talking, files go at full speed.
 - **FILES SYNC PRIORITY MODE.** The button on the **TRANSFERS** page raises files to the highest priority: they get the full speed of your line. You leave the voice chat and videos close. If you press **JOIN VOICE**, TORCH says that the mode is on and offers to switch it off. Edits, transport, the mouse and knobs work; plugin settings are sent less often. The mode applies only to you; your colleagues see **FILES FIRST** beside your name. After a restart it is off.
 - **A deleted clip is not transferred.** If a clip has been removed from Edit, its file is no longer sent to anyone. After an undo the transfer continues from the same place. A file that another clip or playlist needs goes on.
 - **How much is left.** Hover over a person at the top of the window: you see how many per cent of their files have been transferred and are left, how many megabytes that is and roughly how long it takes. You can see this for everyone, not only for the host.
 - **Is the file already on your computer?** On the **TRANSFERS** page press **LOOK FOR AUDIO IN LOCAL FOLDER** and choose a folder. TORCH compares the name, size and length, whether WAV or FLAC, and then the sound itself. What matches goes into the project at once and is not downloaded any more. Another take with the same name is not taken, while the same sound under another name is found. A right-click on the button remembers folders: TORCH looks in them and in the projects folder by itself before downloading.
 - **TEST** in the same place shows whether the connection is direct, what the line can do in both directions and how much of it files get.
-- **Each file separately.** **VIEW > Media data**, **TRANSFERS**, the **AUDIO MIDI FILES** page: name, size, per cent, speed, time left, from whom to whom, and what is happening to the file now (being transferred, queued, paused because the clip was deleted, weak connection, done). The overall total is at the top, and the files being transferred right now come first.
+- **Check before a session.** **SETTINGS > Connection check** shows for everyone the ping, the speed in both directions (**MEASURE THE SPEED**), the sound card and the signal on its inputs.
+- **Each file separately.** **VIEW > Media data**, **TRANSFERS**, the **AUDIO MIDI FILES** page: name, size, per cent, speed, time left, from whom to whom (one line per file, there can be several people), and what is happening to the file now (being transferred, queued, paused because the clip was deleted, weak connection, done). The overall total is at the top, and the files being transferred right now come first.
 - **Who does what.** The **ACTIONS** page is there too: time, name and action of everyone, the newest at the top. It shows edits, start and stop, recording, entering and leaving the voice chat, everything except mouse movements. The list begins at the moment you entered the project.
 
 ## Render
@@ -430,13 +460,30 @@ The conversation with pictures and files is stored in everyone's project folder 
 CHAT, the AI tab. You write or say what to do ("make the vocal 3 dB quieter", "loop bars 9 to 17"), and a neural network does it in the project. Every action is visible under the request. Everything done for one request is taken back with one Ctrl+Z.
 
 1. Open LM Studio, load a model (for example Gemma) and switch on the server: Developer, Status: Running. If the server is off, TORCH offers the START LM STUDIO button.
-2. TORCH finds the model by itself. Under the MODEL button you can choose another one, or give the address and key of any other server with an API like OpenAI's. The key is stored only on your computer and does not go into the project.
+2. TORCH finds the model by itself. Under **MODEL > Where it runs** you can choose LM Studio, ChatGPT, Claude or your own address of a server with an API like OpenAI's. ChatGPT and Claude need a paid API key; an ordinary subscription does not include it. The key is stored only on your computer and does not go into the project.
 3. Voice: TALK or F9. The microphone is the same as for the voice chat (DEVICES), and you do not need to join the conversation. When you stop talking, the request is sent by itself. While you talk to the AI, the people in the voice chat do not hear you.
 4. Speech is recognised by Whisper on your computer. On the first press TORCH offers to download the model once, 547 MB. Language: MODEL, I speak.
 
-The AI can do almost everything that can be done with the mouse and the keys: transport, tempo, tracks, the mixer, groups and folders, sends, plugins and their knobs, automation, clips, selection, freezing, Split to mono, markers, rendering, chat messages and menu commands. It knows where things are: ask "where is the grid setting?" and it answers or opens it. It writes a MIDI part when you ask for one. It does not ask about genre, and if a request is incomplete, it asks no more than one question. Before anything that cannot be undone, TORCH itself asks you. The smaller the model, the shorter and clearer the requests should be. Only you see the conversation with the AI; everyone sees the result in the project.
+The AI can do almost everything that can be done with the mouse and the keys: transport, tempo, tracks, the mixer, groups and folders, sends, plugins and their knobs, automation, clips, selection, freezing, Split to mono, markers, rendering, chat messages and menu commands. It knows where things are: ask "where is the grid setting?" and it answers or opens it. It writes a MIDI part when you ask for one. It does not ask about genre, and if a request is incomplete, it asks no more than one question. Before anything that cannot be undone, TORCH itself asks you. Only you see the conversation with the AI; everyone sees the result in the project.
 
-## Importing projects: Pro Tools, Studio One, Ableton Live, FL Studio, Reaper
+**Strong and simple models.** TORCH recognises the level of the model by itself; it can be changed in **MODEL > How good the model is**. A strong model remembers the whole conversation of this project, also after closing, understands complex requests better and, on request, looks into your other projects and the AI conversations in them. With a simple model everything works as before: the smaller it is, the shorter and clearer the requests should be. If the model does not run on your computer, it does not see other projects until you switch on **Other projects and their chats**: their contents then go to that company. The conversation is kept in the project folder on your computer, and **CLEAR** deletes it.
+
+## OSC
+
+**SETTINGS > OSC...** connects TORCH with programs that understand OSC, on this or another computer. **RECEIVE** listens on port 9000, **SEND** sends to an address and port 9001; all of this can be changed, and both are off at first. The addresses are written in the same window: `/torch/play`, `/torch/stop`, `/torch/record`, `/torch/bpm`, `/torch/beat`, `/torch/track/1/volume` and so on. A track can be named by number or by name.
+
+## TouchDesigner
+
+TORCH sends TouchDesigner on the same computer the sound of every track, notes and controllers, the bar and the position, volume, pan, mute and solo. No OSC or virtual sound cards are needed for this.
+
+1. **SETTINGS > TouchDesigner...**, the **INSTALL PLUGIN** button. It copies `TORCH-TouchDesigner.dll`, which lies beside TORCH, into TouchDesigner's plugin folder (`Documents/Derivative/Plugins`).
+2. Restart TouchDesigner and allow the plugin when it asks.
+3. In TORCH press **SEND TO TOUCHDESIGNER** and choose what to send. **ALL TRACKS** lets you remove unnecessary tracks.
+4. In TouchDesigner add the **Torch** CHOP. The **Show** parameter chooses sound, notes, bar or mixer, **Tracks** the tracks you need.
+
+Up to 64 tracks and the master. Only one open TORCH on a computer sends. The plugin is a separate program with its own licence, which lies in `touchdesigner/LICENSE.txt`.
+
+## Importing projects: Pro Tools, Studio One, Ableton Live, FL Studio, Reaper, Cubase
 
 Drag a project file into Edit and it opens as a new project. Through **PROJECT > Import audio or project** it is added to the open one. Tracks, folders and buses, clips with trims, fades and volume, MIDI notes, volume and pan with their automation, sends and markers are transferred. VST3 plugins are transferred with their settings. If a plugin is not on the computer, its place and settings are kept. In place of a VST2, a VST3 with the same name is used, and it receives the previous settings if it understands them. Most plugins do, the rest go into the list. After the import the program shows a list of what could not be transferred. The other program's project file itself does not change, and TORCH does not save back to these formats.
 
@@ -446,7 +493,8 @@ The audio must lie where the other program left it, so copy the project folder a
 | --- | --- | --- |
 | Pro Tools 10 and newer | `.ptx` | AAX plugins: a VST3 with the same name is used if there is one, but with default settings. Plugin automation, metre changes, VCAs without a group, video, spare playlists with notes. Inactive tracks stay inactive. Multichannel tracks use their first two channels |
 | Studio One | `.song` | Built-in Studio One plugins |
-| Ableton Live | `.als` | Session View clips, built-in Live devices and racks |
+| Ableton Live | `.als` | Session View clips, built-in Live effects and racks, except Drum Rack. A Drum Rack becomes a Pad Rack: pads, samples and their settings, choke, chains and third-party VST3. Of multisamples the first zone is taken |
+| Cubase 14 and newer | `.dawproject` | The project is first saved in Cubase itself: File > Export > DAWproject. The `.cpr` file cannot be read. Whatever Cubase did not write there will not be here either, for example automation |
 | FL Studio 12 and newer | `.flp`, `.zip` from the export | FL's built-in synthesisers and effects, the mixer equaliser, automation other than mixer volume and pan and plugin knobs, reverse. It is better to bounce such tracks to audio before importing |
 | Reaper | `.rpp` | Automation items, automation of mute, sends and the master, metre changes, reverse, JS plugins, plugins on clips, the wet/dry knob. Reaper's own plugins (ReaEQ, ReaComp and others) have no VST3, so they stay in the list too |
 

@@ -13,6 +13,15 @@ struct StoredProject
     static juce::Result read (const juce::File& projectFile, StoredProject&);
 };
 
+/** The state a copy of a project had on this computer just before somebody else's session took its place. */
+namespace ownVersion
+{
+/** Beside the older states, but not one of those that go after a while. */
+juce::File fileFor (const juce::File& projectFile);
+/** Before the copy is overwritten. "edited": something was done in it without the others. Such a state only gives way to another one. */
+void keep (const juce::File& projectFile, bool edited);
+}
+
 /** What is to be taken over from a track. */
 struct Part
 {

@@ -1,4 +1,6 @@
 #include "Session.h"
+#include "../core/Pads.h"
+#include "PluginWindow.h"
 #include "../core/Routing.h"
 
 /** What is played live: input monitoring, remote tracks, synthesizers outside, recording with a colleague's sound card,
@@ -27,6 +29,9 @@ void Session::readLiveSettings()
                 routes[remote].insert (x.toString());
     });
     audio->setMidiTargets (midiTargets);
+    each ("midiIn",  [this] (const String& d, const var& v) { midiIn[d] = MidiRules::fromVar (v); });
+    each ("midiOut", [this] (const String& d, const var& v) { midiOut[d] = MidiRules::fromVar (v); });
+    audio->setMidiRules (midiIn, midiOut);
     talk->cleaner.gain = (float) jlimit (0.0, 4.0, settings.getDoubleValue ("ownVoice", 1.0));
     talk->cleaner.removesNoise = settings.getValue ("voiceNoise") != "stays";
 }
@@ -37,7 +42,7 @@ void Session::saveMap (const char* key, const var& v)       { settings.setValue 
 void Session::toggleMonitored (const String& id)
 {
     auto* t = doc().find (id);
-    if (t == nullptr || routing::isBus (*t) || routing::isRemote (*t))
+    if (t == nullptr || routing::isBus (*t) || routing::isRemote (*t) || pads::isPad (doc(), id))
         return;
     if (monitored.erase (id) == 0)
     {
@@ -97,6 +102,7 @@ void Session::applyInputs (bool again)
             wanted[t] = { i.id, i.midi ? inputChannel (t) : 0, armed.count (t) != 0, heard, ! heard && (i.midi ? armed.count (t) == 0 : routedToSomebody (t)) };
         }
     audio->setInputs (wanted, again);
+    followPiano();
 }
 
 //==============================================================================
@@ -352,7 +358,7 @@ void Session::armWished (const Client::Note& n)
     {
         Array<var> list;
         for (auto& i : inputs())
-            list.add (message ("input", { { "id", i.id }, { "name", i.name }, { "midi", i.midi } }));
+            list.add (message ("input", { { "id", i.id }, { "name", i.name }, { "midi", i.midi }, { "stereo", i.stereo } }));
         return shared->sendNote (n.from, "inputs", {}, JSON::toString (var (list), true));
     }
     if (n.what == "inputs")
@@ -362,7 +368,7 @@ void Session::armWished (const Client::Note& n)
         if (const auto v = JSON::parse (n.text); auto* a = v.getArray())
             for (auto& i : *a)
                 if (known.size() < 256)
-                    known.push_back ({ i["id"].toString(), i["name"].toString().substring (0, 60), (bool) i["midi"] });
+                    known.push_back ({ i["id"].toString(), i["name"].toString().substring (0, 60), (bool) i["midi"], (bool) i["stereo"] });
         if (onInputsKnown)
             onInputsKnown (n.from);
         return;
@@ -391,33 +397,200 @@ void Session::armWished (const Client::Note& n)
     const auto doIt = [this, from = n.from, name, track = n.track, input]
     {
         const auto known = inputs();
-        const bool there = std::any_of (known.begin(), known.end(), [&] (auto& i) { return i.id == input; });
+        const bool there = input.isEmpty() || std::any_of (known.begin(), known.end(), [&] (auto& i) { return i.id == input; });
         if (! there || recordWanted)
             return shared->sendNote (from, "armNo", track, there ? "is recording now" : "has no such input any more");
-        setInput (track, input);
-        if (! isArmed (track))
+        const auto chosen = chosenInputs.find (track);
+        Lent mine { from, chosen != chosenInputs.end() ? std::optional (chosen->second) : std::nullopt };
+        if (const auto before = lent.find (track); before != lent.end())
+            mine.before = before->second.before;
+        chosenThere.erase (track);
+        if (input.isNotEmpty())
+            chosenInputs[track] = input;
+        lent.erase (track);
+        if (isArmed (track))
+            applyArmed();
+        else
             toggleArmed (track);
+        if (isArmed (track))
+            lent[track] = std::move (mine);         // my own input comes back when it is let go
+        else if (mine.before)
+            chosenInputs[track] = *mine.before;
+        else
+            chosenInputs.erase (track);
         shared->sendNote (from, isArmed (track) ? "armYes" : "armNo", track);
         if (isArmed (track))
             showMessage (name.toUpperCase() + " HAS ARMED " + doc().find (track)->str ("name").toUpperCase() + " ON YOUR SOUND CARD", 7000);
     };
-    if (mayArm.count (n.from) != 0)
-        return doIt();
-    String inputName;
+    askForCard (n.from, n.track, input, doIt);
+}
+
+/** Does it if this person may use my sound card, and asks me the first time. */
+void Session::askForCard (int from, const String& track, const String& input, std::function<void()> then)
+{
+    auto* p = shared->personCalled (from);
+    auto* t = doc().find (track);
+    if (p == nullptr || (t == nullptr && track != Document::masterId))
+        return;
+    if (mayArm.count (from) != 0)
+        return then();
+    String name;
     for (auto& i : inputs())
-        if (i.id == input)
-            inputName = i.name;
+        if (i.id == (input.isEmpty() ? inputOf (track).id : input))
+            name = i.name;
+    for (auto& o : audio->getOutputs())
+        if (o.id == input)
+            name = o.name;
     if (onArmWish)
-        onArmWish (name, t->str ("name"), inputName, [this, weak = WeakReference<Session> (this), from = n.from, track = n.track, doIt] (bool yes)
+        onArmWish (p->name, t != nullptr ? t->str ("name") : String ("Master"), name, [this, weak = WeakReference<Session> (this), from, track, then] (bool yes)
         {
             if (weak == nullptr)
                 return;
             if (! yes)
                 return shared->sendNote (from, "armNo", track);
             mayArm.insert (from);
-            if (doc().find (track) != nullptr)
-                doIt();
+            if (track == Document::masterId || doc().find (track) != nullptr)
+                then();
         });
+}
+
+/** What was changed for somebody else's recording goes back as soon as the track is let go. */
+void Session::giveBackInputs()
+{
+    for (auto i = lent.begin(); i != lent.end();)
+    {
+        if (armed.count (i->first) != 0)
+        {
+            ++i;
+            continue;
+        }
+        if (i->second.before)   chosenInputs[i->first] = *i->second.before;
+        else                    chosenInputs.erase (i->first);
+        i = lent.erase (i);
+    }
+}
+
+void Session::setTheirInput (const String& track, const TheirInput& i)
+{
+    if (isArmed (track))
+        toggleArmed (track);
+    chosenThere[track] = i;
+    sendChangeMessage();
+}
+
+void Session::armThere (int person, const String& track)
+{
+    auto* p = shared->personCalled (person);
+    const auto* there = theirInput (track);
+    armAt (person, track, p != nullptr && there != nullptr && there->person == p->name ? there->input : String(), true);
+}
+
+//==============================================================================
+void Session::connectAt (int person, const String& track, bool output, const String& id)
+{
+    if (mayNot())
+        return;
+    shared->sendNote (person, "connect", track, JSON::toString (message ("connect", { { "output", output }, { "id", id } }), true));
+    // seen at once, and put right by the answer
+    if (const auto c = theirCards.find (person); c != theirCards.end())
+        (output ? c->second.out : c->second.in)[track] = id;
+}
+
+StringArray Session::allowedHere() const
+{
+    StringArray names;
+    for (auto& o : shared->getOthers())
+        if (mayArm.count (o.id) != 0)
+            names.add (o.name);
+    return names;
+}
+
+void Session::allowNoLonger (const String& name)
+{
+    for (auto& o : shared->getOthers())
+        if (o.name == name && mayArm.erase (o.id) != 0)
+        {
+            std::vector<String> theirs;
+            for (auto& [track, l] : lent)
+                if (l.to == o.id)
+                    theirs.push_back (track);
+            for (auto& t : theirs)
+                if (isArmed (t))
+                    toggleArmed (t);
+            showMessage (name.toUpperCase() + " CAN NO LONGER USE YOUR SOUND CARD");
+        }
+    sendChangeMessage();
+}
+
+void Session::cardTold (const Client::Note& n)
+{
+    auto* p = shared->personCalled (n.from);
+    if (p == nullptr)
+        return;
+    const auto answer = [this, from = n.from]
+    {
+        Array<var> in, out;
+        for (auto& i : inputs())
+            in.add (message ("input", { { "id", i.id }, { "name", i.name }, { "midi", i.midi }, { "stereo", i.stereo } }));
+        for (auto& o : audio->getOutputs())
+            out.add (message ("output", { { "id", o.id }, { "name", o.name } }));
+        DynamicObject::Ptr from1 = new DynamicObject(), to = new DynamicObject();
+        for (auto* t : doc().tracks())
+        {
+            if (! routing::isBus (*t) && ! routing::isRemote (*t) && ! pads::isPad (doc(), t->id))
+                from1->setProperty (t->id, inputOf (t->id).id);
+            if (const auto o = outputOf (t->id).id; o.isNotEmpty())
+                to->setProperty (t->id, o);
+        }
+        shared->sendNote (from, "card", {}, JSON::toString (message ("card", { { "inputs", in }, { "outputs", out }, { "master", audio->getMasterOutput().id },
+                                                                              { "in", var (from1.get()) }, { "out", var (to.get()) } }), true));
+    };
+    if (n.what == "card?")
+        return answer();
+    if (n.what == "card")
+    {
+        const auto v = JSON::parse (n.text);
+        Card c;
+        c.master = v["master"].toString();
+        if (auto* a = v["inputs"].getArray())
+            for (auto& i : *a)
+                if (c.inputs.size() < 256)
+                    c.inputs.push_back ({ i["id"].toString(), i["name"].toString().substring (0, 60), (bool) i["midi"], (bool) i["stereo"] });
+        if (auto* a = v["outputs"].getArray())
+            for (auto& o : *a)
+                if (c.outputs.size() < 256)
+                    c.outputs.push_back ({ o["id"].toString(), o["name"].toString().substring (0, 60) });
+        for (auto [name, to] : { std::pair ("in", &c.in), std::pair ("out", &c.out) })
+            if (auto* o = v[name].getDynamicObject())
+                for (auto& x : o->getProperties())
+                    (*to)[x.name.toString()] = x.value.toString();
+        theirCards[n.from] = std::move (c);
+        if (onCard)
+            onCard (n.from);
+        return;
+    }
+    if (p->observer || isObserver())
+        return shared->sendNote (n.from, "armNo", n.track, "cannot do that now");
+    const auto wish = JSON::parse (n.text);
+    const bool output = wish["output"];
+    const auto id = wish["id"].toString();
+    askForCard (n.from, n.track, id, [this, from = n.from, name = p->name, track = n.track, output, id, answer]
+    {
+        const auto known = inputs();
+        const auto cards = audio->getOutputs();
+        const bool there = output ? id.isEmpty() || std::any_of (cards.begin(), cards.end(), [&] (auto& o) { return o.id == id; })
+                                  : std::any_of (known.begin(), known.end(), [&] (auto& i) { return i.id == id; });
+        if (! there || recordWanted)
+            shared->sendNote (from, "armNo", track, there ? "is recording now" : "has no such connection any more");
+        else
+        {
+            if (output) setOutput (track, id);
+            else        setInput (track, id);
+            const auto* t = doc().find (track);
+            showMessage (name.toUpperCase() + " HAS CHANGED THE " + (output ? "OUTPUT" : "INPUT") + " OF " + (t != nullptr ? t->str ("name").toUpperCase() : String ("THE MASTER")) + " ON YOUR SOUND CARD", 5000);
+        }
+        answer();
+    });
 }
 
 //==============================================================================
@@ -486,6 +659,129 @@ void Session::followLiveWaves()
         else ++i;
     if (grew)
         ++pictures;
+}
+
+/** The same for notes. For the others only what has changed lately, and now and then all of it. */
+void Session::followLiveNotes()
+{
+    const auto now = monotonicMs();
+    if (now - lastNotes < 50)
+        return;
+    lastNotes = now;
+    const bool all = now - allNotesSent > 2000, sends = ! shared->getOthers().empty();
+    if (all)
+        allNotesSent = now;
+    bool changed = false;
+    for (auto& t : armed)
+    {
+        const auto* track = doc().find (t);
+        if (! recordWanted || track == nullptr || track->str ("kind") != "midi")
+            continue;
+        auto notes = audio->getLiveNotes (t);
+        if (notes.empty() && liveNotes.count (t) == 0)
+            continue;
+        auto& mine = liveNotes[t];
+        mine.notes = std::move (notes);
+        mine.began = recordedFrom;
+        mine.at = now;
+        changed = true;
+        if (! sends)
+            continue;
+        // whole notes, so nothing is lost if one of these messages is
+        String text;
+        constexpr size_t most = 300;
+        const auto from = mine.notes.size() > most ? mine.notes.size() - most : 0;
+        const auto heard = audio->getBeat() - 8;
+        for (auto i = from; i < mine.notes.size(); ++i)
+            if (auto& n = mine.notes[i]; all || n.held || n.start + n.length > heard || loop().isActive())
+                text << n.pitch << (n.held ? "+" : ",") << String (n.start, 3) << "," << String (n.length, 3) << " ";
+        shared->sendLive ("notes:" + t, message ("notes", { { "began", recordedFrom }, { "data", text.trimEnd() } }));
+    }
+    for (auto i = liveNotes.begin(); i != liveNotes.end();)
+        if (now - i->second.at > 700 && ! (recordWanted && isArmed (i->first)))
+        {
+            i = liveNotes.erase (i);
+            changed = true;
+        }
+        else ++i;
+    if (changed)
+    {
+        ++pictures;
+        sendChangeMessage();
+    }
+}
+
+void Session::notesCame (const String& track, const var& v)
+{
+    const auto text = v["data"].toString();
+    const auto* t = doc().find (track);
+    if (isArmed (track) || t == nullptr || t->str ("kind") != "midi" || text.length() > 20000)
+        return;
+    auto& l = liveNotes[track];
+    if (const double began = v["began"]; std::abs (began - l.began) > 1.0e-6 || monotonicMs() - l.at > 3000)
+    {
+        l.notes.clear();
+        l.began = began;
+    }
+    l.at = monotonicMs();
+    for (auto& word : StringArray::fromTokens (text, " ", {}))
+    {
+        const bool held = word.containsChar ('+');
+        const auto parts = StringArray::fromTokens (word.replaceCharacter ('+', ','), ",", {});
+        if (parts.size() != 3)
+            continue;
+        const EngineBridge::LiveNote n { jlimit (0, 127, parts[0].getIntValue()), jmax (0.0, parts[1].getDoubleValue()), jlimit (0.0, 100000.0, parts[2].getDoubleValue()), held };
+        const auto known = std::find_if (l.notes.rbegin(), l.notes.rend(), [&] (auto& k) { return k.pitch == n.pitch && std::abs (k.start - n.start) < 0.002; });
+        if (known != l.notes.rend())
+            *known = n;
+        else if (l.notes.size() < 20000)
+            l.notes.push_back (n);
+    }
+    ++pictures;
+    ChangeBroadcaster::sendChangeMessage();
+}
+
+//==============================================================================
+MidiRules Session::midiRules (bool output, const String& device) const
+{
+    auto& all = output ? midiOut : midiIn;
+    const auto r = all.find (device);
+    return r != all.end() ? r->second : MidiRules();
+}
+
+void Session::setMidiRules (bool output, const String& device, const MidiRules& rules)
+{
+    auto& all = output ? midiOut : midiIn;
+    if (! output && rules.sync)
+        for (auto& [id, r] : all)
+            r.sync = false;                 // only one can lead
+    all[device] = rules;
+    std::erase_if (all, [] (auto& r) { return r.second.isUsual(); });
+    DynamicObject::Ptr o = new DynamicObject();
+    for (auto& [id, r] : all)
+        o->setProperty (id, r.toVar());
+    saveMap (output ? "midiOut" : "midiIn", o.get());
+    if (output && rules.sync && audio->midiOuts().open (device) < 0)
+        showMessage ("THIS MIDI OUTPUT CANNOT BE OPENED. ANOTHER PROGRAM MAY HAVE IT", 7000);
+    audio->setMidiRules (midiIn, midiOut);
+    sendChangeMessage();
+}
+
+/** The computer keyboard plays while a track wants it. */
+void Session::followPiano()
+{
+    const auto wants = [this] (const std::set<String>& tracks) { return std::any_of (tracks.begin(), tracks.end(), [this] (auto& t) { return inputOf (t).id == EngineBridge::computerKeys; }); };
+    const bool on = wants (armed) || wants (monitored) || wants (streamed);
+    if (on && piano == nullptr)
+    {
+        piano = std::make_unique<KeyPiano> ([a = audio.get()] (auto& m) { a->playKeys (m); }, [this] (auto& text) { showMessage (text); });
+        piano->pluginInFront = [] { return dynamic_cast<PluginWindow*> (TopLevelWindow::getActiveTopLevelWindow()) != nullptr; };
+    }
+    if (piano == nullptr || piano->isOn() == on)
+        return;
+    piano->setOn (on);
+    if (on)
+        showMessage ("THE COMPUTER KEYBOARD PLAYS NOTES: A TO K, OCTAVE Z X, VELOCITY C V", 4000);
 }
 
 void Session::waveCame (const String& track, const var& v)

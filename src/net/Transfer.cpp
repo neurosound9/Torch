@@ -237,6 +237,8 @@ bool Giving::run()
             there.hurry = (flags & 2) != 0;
             pace.arrived (monotonicMs(), (juce::int64) juce::ByteOrder::littleEndianInt64 (f.payload.getData()), keep());
             lastAnswer = monotonicMs();
+            if (offset >= size && pace.isAllThere())
+                break;                  // what comes now is the next request
         }
         return socket.isOpen();
     };
@@ -292,9 +294,13 @@ bool Giving::run()
 
 bool Taking::run()
 {
-    juce::FileOutputStream out (part, 16);      // appends, and writes at once
-    if (out.failedToOpen())
-        return false;
+    std::unique_ptr<juce::FileOutputStream> out;
+    if (into == nullptr)
+    {
+        out = std::make_unique<juce::FileOutputStream> (part, 16);      // appends, and writes at once
+        if (out->failedToOpen())
+            return false;
+    }
     auto last = monotonicMs();
     while (offset < size)
     {
@@ -319,8 +325,10 @@ bool Taking::run()
             return false;
         // in small parts: on a removable disk Windows waits for the disk with every write of 64 KB or more
         constexpr size_t part32 = 32768;
-        for (size_t done = 0; done < n; done += part32)
-            if (! out.write (static_cast<const char*> (f.payload.getData()) + done, juce::jmin (part32, n - done)))
+        if (out == nullptr && ! into (f.payload.getData(), n))
+            return false;
+        for (size_t done = 0; out != nullptr && done < n; done += part32)
+            if (! out->write (static_cast<const char*> (f.payload.getData()) + done, juce::jmin (part32, n - done)))
                 return false;
         offset += (juce::int64) n;
         if (arriving != nullptr)
@@ -337,8 +345,10 @@ bool Taking::run()
         if (! socket.write (FrameKind::data, answer, sizeof (answer)) || ! goOn (false))
             return false;
     }
-    out.flush();
-    return ! out.getStatus().failed();
+    if (out == nullptr)
+        return true;
+    out->flush();
+    return ! out->getStatus().failed();
 }
 
 //==============================================================================
@@ -377,7 +387,7 @@ bool isWhatItSays (const juce::File& content, const juce::String& name, const st
 }
 
 bool giveFile (FrameSocket& socket, ProjectFolder& folder, const juce::String& name, juce::int64 offset, const std::function<bool()>& goOn,
-               const std::function<Room()>& room, const std::function<void (int, juce::int64)>& moved, const juce::var& more)
+               const std::function<Room()>& room, const std::function<void (int, juce::int64)>& moved, juce::int64 until, Pace* pace)
 {
     juce::int64 size = 0;
     juce::String place;
@@ -386,13 +396,12 @@ bool giveFile (FrameSocket& socket, ProjectFolder& folder, const juce::String& n
         return socket.write (message ("missing"));
     if (offset < 0 || offset > size)
         offset = 0;
-    auto reply = message ("sending", { { "size", size }, { "offset", offset }, { "place", place } });
-    if (auto* o = more.getDynamicObject())
-        for (auto& p : o->getProperties())
-            reply.getDynamicObject()->setProperty (p.name, p.value);
-    if (! socket.write (reply))
+    if (! socket.write (message ("sending", { { "size", size }, { "offset", offset }, { "place", place } })))
         return false;
-    Giving g { socket, offset, size, read, goOn, room, moved, {}, 0, {} };
-    return g.run();
+    Giving g { socket, offset, until > offset ? juce::jmin (until, size) : size, read, goOn, room, moved, pace != nullptr ? *pace : Pace(), 0, {} };
+    const bool whole = g.run();
+    if (pace != nullptr)
+        *pace = g.pace;
+    return whole;
 }
 } // namespace nd

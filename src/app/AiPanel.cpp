@@ -223,7 +223,17 @@ void AiPanel::paint (Graphics& g)
     else if (session.assistant().isBusy())      text = session.assistant().status();
     else if (speech.isDownloading())            text = "DOWNLOADING THE SPEECH MODEL  " + String (roundToInt (speech.progress() * 100)) + "%";
     if (text.isEmpty())
+    {
+        // which one it is, as far as it is known
+        const auto& a = session.assistant();
+        if (const auto name = a.currentModel(); name.isNotEmpty())
+        {
+            g.setColour (look::faint);
+            g.setFont (look::font (10));
+            g.drawText (name.fromLastOccurrenceOf ("/", false, false).toUpperCase() + (a.isStrong() ? ",  STRONG" : ",  SIMPLE"), r, Justification::centredLeft);
+        }
         return;
+    }
     g.setColour (colour);
     g.setFont (look::font (10));
     g.drawText (text + String::repeatedString (".", dots / 5), r, Justification::centredLeft);
@@ -284,7 +294,41 @@ void AiPanel::openMenu()
         m.addItem (models[i] + (now.model.isEmpty() && models[i] == currentModel ? "   (loaded)" : ""), true, models[i] == now.model,
                    [this, now, name = models[i]] { auto s = now; s.model = name; session.setAssistant (s); });
     m.addSeparator();
-    m.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this)] { if (safe != nullptr) safe->askForAddress(); });
+    using Settings = ai::Assistant::Settings;
+    PopupMenu where;
+    for (auto& [name, address] : std::initializer_list<std::pair<const char*, const char*>> { { "LM Studio on this computer", ai::Assistant::usualAddress }, { "ChatGPT (OpenAI)...", "https://api.openai.com" },
+                                                                                               { "Claude (Anthropic)...", "https://api.anthropic.com" } })
+        where.addItem (name, true, now.address == address, [safe = SafePointer<AiPanel> (this), a = String (address), now]
+        {
+            if (safe == nullptr || now.address == a)
+            {
+                if (safe != nullptr && a.startsWith ("https"))
+                    safe->askForAddress (a);
+                return;
+            }
+            if (a.startsWith ("https"))
+                return safe->askForAddress (a);
+            auto s = now;
+            s.address = a;
+            s.key.clear();
+            s.model.clear();
+            safe->session.setAssistant (s);
+        });
+    where.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this), now] { if (safe != nullptr) safe->askForAddress (now.address); });
+    m.addSubMenu ("Where it runs", where);
+
+    const auto choose = [this, now] (Settings::Level l) { return [this, now, l] { auto s = now; s.level = l; session.setAssistant (s); }; };
+    PopupMenu levels;
+    auto& helper = session.assistant();
+    const auto known = helper.currentModel().isNotEmpty() || currentModel.isNotEmpty();
+    const auto found = ! known ? String() : ai::isStrong (helper.currentModel().isNotEmpty() ? helper.currentModel() : currentModel, 0) ? String ("  (strong)") : String ("  (simple)");
+    levels.addItem ("Find out by itself" + found, true, now.level == Settings::Level::automatic, choose (Settings::Level::automatic));
+    levels.addItem ("Strong: remembers everything, plans, may ask", true, now.level == Settings::Level::strong, choose (Settings::Level::strong));
+    levels.addItem ("Simple: short steps, only the last requests", true, now.level == Settings::Level::weak, choose (Settings::Level::weak));
+    m.addSubMenu ("How good the model is", levels);
+    // on this computer nothing leaves it
+    m.addItem ("Other projects and their chats", ! helper.isOnThisComputer(), helper.isOnThisComputer() || now.otherProjects,
+               [this, now] { auto s = now; s.otherProjects = ! s.otherProjects; session.setAssistant (s); });
     PopupMenu languages;
     const auto chosen = session.spokenLanguage();
     for (auto& [code, name] : std::initializer_list<std::pair<const char*, const char*>> { { "ru", "Russian" }, { "en", "English" }, { "de", "German" }, { "uk", "Ukrainian" }, { "any", "Any language (slower)" } })
@@ -293,12 +337,13 @@ void AiPanel::openMenu()
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (model));
 }
 
-void AiPanel::askForAddress()
+void AiPanel::askForAddress (const String& address)
 {
     const auto now = session.assistant().settings();
-    auto* w = new AlertWindow ("Where the neural network runs", "LM Studio on this computer: " + String (ai::Assistant::usualAddress) + "\nAny other server that is compatible with OpenAI works too. The song's names and settings are sent there, but no sound.\nThe key stays on this computer.", MessageBoxIconType::NoIcon);
-    w->addTextEditor ("address", now.address, "Address");
-    w->addTextEditor ("key", now.key, "Key, if it wants one", true);
+    const bool same = address == now.address;
+    auto* w = new AlertWindow ("Where the neural network runs", "LM Studio on this computer: " + String (ai::Assistant::usualAddress) + "\nChatGPT: https://api.openai.com, Claude: https://api.anthropic.com. They need a key for their API, which is paid for by use; a subscription does not include it. Other servers that are compatible with OpenAI work too.\nThe song's names and settings and the chat with the assistant are sent there, but no sound. The key stays on this computer.", MessageBoxIconType::NoIcon);
+    w->addTextEditor ("address", address, "Address");
+    w->addTextEditor ("key", same ? now.key : String(), "Key, if it wants one", true);
     w->addButton ("OK", 1, KeyPress (KeyPress::returnKey));
     w->addButton ("Cancel", 0, KeyPress (KeyPress::escapeKey));
     w->enterModalState (true, ModalCallbackFunction::create ([w, now, safe = SafePointer<AiPanel> (this)] (int result)
@@ -309,7 +354,12 @@ void AiPanel::askForAddress()
         s.address = w->getTextEditorContents ("address").trim();
         s.key = w->getTextEditorContents ("key").trim();
         if (s.address != now.address)
+        {
             s.model.clear();
+            // a key is not shown to somebody else
+            if (s.key == now.key)
+                s.key.clear();
+        }
         safe->session.setAssistant (s);
     }), true);
 }

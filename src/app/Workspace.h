@@ -58,7 +58,7 @@ private:
     /** Whether the MIDI editor has taken the command, because one is working in it. */
     bool forNotes (MidiEditor::Do);
     std::unique_ptr<Mixer> mixer;                       ///< below the tracks, or in the window
-    std::unique_ptr<juce::DocumentWindow> mixerWindow, audioWindow, keysWindow, aboutWindow, matrixWindow, mediaWindow;
+    std::unique_ptr<juce::DocumentWindow> mixerWindow, audioWindow, midiDevicesWindow, oscWindow, touchDesignerWindow, checkWindow, padsWindow, keysWindow, aboutWindow, matrixWindow, mediaWindow;
     void showMatrix();
     void showMedia();
     int mixerHeight = 330, mixerLowest = 0, mixerExtra = 0;
@@ -131,6 +131,7 @@ private:
     look::Button pages { "PAGE", look::orange, "Turns the page when the line leaves the window. With FOLLOW off too, the view stays where it is" };
     look::Button centre { "FOLLOW", look::orange, "The line stays a third of the way into the window and the song moves under it" };
     look::Button selectionOnly { "SELECTION", look::orange, "Plays what is selected, once: from its beginning to its end. Drag in the ruler to choose it. With LOOP on, the loop goes first" };
+    look::Button pointer { "POINTER", look::orange, "While it plays, a click or a selection only moves the pointer, and playing goes on. The next start begins at the pointer. A double click on the ruler goes there at once. Only for you" };
     void slide (look::Drawer&);
     void layOutBar();
     look::Button external { "MIDI", look::green, "External sync: TORCH starts, stops and runs with MIDI Clock or MIDI Timecode from another device or program, and takes over its tempo" };
@@ -187,6 +188,11 @@ private:
     void exportAaf();
     void showRender();
     void showAudioSettings();
+    void showMidiSettings();
+    void showOthers (bool touchDesigner);
+    void showPads (const juce::String& rackId);
+    void showConnectionCheck();
+    void takeOverFrom (std::shared_ptr<nd::StoredProject>);
     void showPlugin (const juce::String& insertId);
     void openPluginWindow (const juce::String& insertId, bool quietly);
     void chooseFiles();

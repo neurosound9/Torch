@@ -242,34 +242,6 @@ struct Reader
     }
 
     //==========================================================================
-    static bool readPreset (const juce::MemoryBlock& m, ImportedProject::Plugin& plugin)
-    {
-        // "VST3", version, 32 digits of the class, where the list of parts is: "List", number, then name, place and size of each
-        juce::MemoryInputStream in (m, false);
-        char mark[4] {}, digits[32] {};
-        in.read (mark, 4);
-        in.readInt();
-        in.read (digits, 32);
-        const auto list = in.readInt64();
-        if (std::memcmp (mark, "VST3", 4) != 0 || list < 48 || list > (juce::int64) m.getSize() - 8)
-            return false;
-        plugin.uid = ImportedProject::Plugin::uidOf (String (digits, 32));
-        in.setPosition (list + 4);
-        const auto count = juce::jlimit (0, 64, in.readInt());
-        for (int i = 0; i < count; ++i)
-        {
-            in.read (mark, 4);
-            const auto from = in.readInt64(), size = in.readInt64();
-            if (from < 0 || size < 0 || from + size > (juce::int64) m.getSize())
-                return false;
-            if (std::memcmp (mark, "Comp", 4) == 0)
-                plugin.component = { juce::addBytesToPointer (m.getData(), from), (size_t) size };
-            else if (std::memcmp (mark, "Cont", 4) == 0)
-                plugin.controller = { juce::addBytesToPointer (m.getData(), from), (size_t) size };
-        }
-        return ! plugin.component.isEmpty();
-    }
-
     /** One slot of a rack, or an instrument. */
     void readDevice (const XmlElement* slot, bool instrument, std::vector<ImportedProject::Plugin>& out, bool on = true)
     {
@@ -289,7 +261,7 @@ struct Reader
         {
             plugin.format = "VST3";
             plugin.uid = ImportedProject::Plugin::uidOf ((info != nullptr ? info->getStringAttribute ("classID") : String()).removeCharacters ("{}-"));
-            plugin.readable = readPreset (load (file), plugin);
+            plugin.readable = importing::readPreset (load (file), plugin);
         }
         else if (kind.startsWith ("VST2") || kind.startsWith ("VST") || file.endsWith (".fxb") || file.endsWith (".fxp"))
         {

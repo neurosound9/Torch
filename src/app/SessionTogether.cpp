@@ -128,6 +128,7 @@ void Session::setTogether (bool on)
     if (! on && isObserver())
         return showMessage (observerText);
     joined = on;
+    coupled = false;
     followTransport (on || aloneShares ("Transport"));
     if (on)
     {
@@ -268,7 +269,9 @@ void Session::liveCame (int from, const String& key, const var& data)
                     t.size = jmax ((int64) 0, (int64) v["size"]);
                     t.at = jlimit ((int64) 0, t.size, (int64) v["at"]);
                     t.speed = jmax (0.0, (double) v["v"]);
-                    t.from = v["from"];
+                    if (auto* givers = v["from"].getArray())
+                        for (auto& g : *givers)
+                            t.from.push_back (g);
                     told.files.push_back (t);
                 }
         return ChangeBroadcaster::sendChangeMessage();
@@ -285,6 +288,8 @@ void Session::liveCame (int from, const String& key, const var& data)
     }
     if (key.startsWith ("wave:"))
         return waveCame (key.substring (5), data);
+    if (key.startsWith ("notes:"))
+        return notesCame (key.substring (6), data);
     if (key != "drag")
         return;
     Transaction t;
@@ -378,17 +383,96 @@ void Session::freeTrack (const String& track)
     shared->freeTrack (track);
 }
 
-/** With everybody in FULL COOP there is one record button, as there is one transport: it counts for all armed tracks. */
+bool Session::isMultiRec() const                { return doc().project().flag ("multiRec"); }
+
+void Session::setMultiRec (bool on)
+{
+    if (mayNot())
+        return;
+    recordsWhere = {};
+    perform ({ Change::set (Document::projectId, { { "multiRec", on } }) });
+    showMessage (on ? "MULTI REC: ANY RECORD BUTTON RECORDS ON THE ARMED TRACKS OF EVERYBODY" : "THE RECORD BUTTON IS FOR YOUR OWN TRACKS", 4000);
+}
+
+String Session::recordsAt() const
+{
+    const auto& others = shared->getOthers();
+    return std::any_of (others.begin(), others.end(), [this] (auto& o) { return o.name == recordsWhere; }) ? recordsWhere : String();
+}
+
+void Session::setRecordsAt (const String& name)
+{
+    recordsWhere = name;
+    if (name.isNotEmpty())
+        showMessage ("THE RECORD BUTTON NOW RECORDS ON THE ARMED TRACKS OF " + name.toUpperCase() + " ONLY", 4000);
+    sendChangeMessage();
+}
+
+/** Whether REC reaches somebody else who has a track ready. */
+bool Session::startsForOthers()
+{
+    const auto where = recordsAt();
+    if (where.isEmpty() && ! isMultiRec())
+        return false;
+    const auto& others = shared->getOthers();
+    return std::any_of (others.begin(), others.end(), [&] (auto& o) { return ! o.observer && ! o.armed.empty() && (where.isEmpty() || o.name == where); });
+}
+
+/** Says it to those for whom my record button counts. */
 void Session::tellRecording (bool on)
 {
-    if (joined)
-        shared->sendNote (0, "record", {}, on ? "on" : "off");
+    const auto where = recordsAt();
+    if (where.isEmpty() && ! isMultiRec())
+        return;
+    int to = 0;
+    for (auto& o : shared->getOthers())
+        if (o.name == where)
+            to = o.id;
+    shared->sendNote (to, "record", {}, on ? "on" : "off");
+    ledRecording = on && ! recordWanted && ! counting.on;
+}
+
+/** Somebody in SOLO VIEW uses the shared transport for as long as this recording lasts, or it could not begin at the same moment everywhere. */
+void Session::couple()
+{
+    coupledAt = monotonicMs();
+    if (together)
+        return;
+    followTransport (true);
+    coupled = true;
+}
+
+void Session::followMultiRec()
+{
+    if (recordLater)
+    {
+        const auto& t = shared->transport();
+        if (! t.playing && std::abs (t.beat - *recordLater) < 1.0e-6)
+        {
+            recordLater.reset();
+            toggleRecord();
+        }
+        else if (monotonicMs() - coupledAt > 3000)
+        {
+            recordLater.reset();
+            showMessage ("THE HOST DOES NOT ANSWER");
+        }
+        return;
+    }
+    if (isPlaying() || recordWanted || counting.on || audio->isRecording() || monotonicMs() - coupledAt < 2000)
+        return;
+    if (std::exchange (ledRecording, false))
+        sendChangeMessage();
+    if (std::exchange (coupled, false))
+        followTransport (joined || aloneShares ("Transport"));
 }
 
 void Session::recordingTold (bool on)
 {
-    if (! joined || isObserver() || on == recordWanted || (on && (! readyToRecord() || slow)))
+    if (isObserver() || on == recordWanted || (on && (! readyToRecord() || slow)))
         return;
+    if (on)
+        couple();
     if (! on)
     {
         if (counting.on)
@@ -803,8 +887,13 @@ void Session::tellTransfers()
     for (auto* sync : { &shared->files(), &shared->chatFiles() })
         for (auto& t : sync->getTransfers())
             if (list.size() < 12 && t.state != FileSync::Transfer::State::done)
+            {
+                Array<var> givers;
+                for (auto g : t.from)
+                    givers.add (g);
                 list.add (message ("file", { { "n", t.name.substring (0, 12) }, { "up", t.up }, { "s", (int) t.state }, { "size", t.size }, { "at", t.at },
-                                             { "v", roundToInt (t.speed) }, { "from", t.from } }));
+                                             { "v", roundToInt (t.speed) }, { "from", givers } }));
+            }
     if (! list.isEmpty() || toldTransfers)
         shared->sendLive ("transfers", list);
     toldTransfers = ! list.isEmpty();
@@ -821,7 +910,7 @@ void Session::learnTitles()
         else if (e.type == "track")
             name (e.str ("frozen"), e.str ("name") + ", frozen");
         else if (e.type == "insert")
-            for (auto* key : { "state", "origin" })
+            for (auto* key : { "state", "origin", "sample" })
                 name (e.str (key), "Settings of " + e.str ("name"));
     }
     for (auto& m : shared->chat())
@@ -836,13 +925,33 @@ std::vector<Session::Transfer> Session::getTransfers() const
         if (o.host)
             host = o.id;
     std::vector<Transfer> out;
+    std::map<String, size_t> lines;             // one for each file
     const auto put = [&] (const FileSync::Transfer& t, int person, int me)
     {
-        const auto giver = t.from == 0 ? host : t.from == me ? 0 : t.from;
-        const auto title = titles.find (t.name.substring (0, 12));
-        const auto place = shared->folder().placeOf (t.name).fromLastOccurrenceOf ("/", false, false);
-        out.push_back ({ title != titles.end() ? title->second : place.isNotEmpty() ? place : String ("A file that is no longer used"),
-                         t.up ? person : giver, t.up ? host : person, t.state, t.size, t.at, t.speed });
+        const int to = t.up ? host : person;
+        std::vector<int> givers;
+        if (t.up)
+            givers.push_back (person);
+        else
+            for (auto g : t.from)
+                givers.push_back (g == 0 ? host : g == me ? 0 : g);
+        std::erase (givers, to);
+        if (givers.empty())
+            return;                             // the host's own copy goes nowhere
+        const auto key = t.name.substring (0, 12);
+        const auto [line, fresh] = lines.try_emplace (key, out.size());
+        if (fresh)
+        {
+            const auto title = titles.find (key);
+            const auto place = shared->folder().placeOf (t.name).fromLastOccurrenceOf ("/", false, false);
+            out.push_back ({ title != titles.end() ? title->second : place.isNotEmpty() ? place : String ("A file that is no longer used"), {}, {}, t.state, 0, 0, 0 });
+        }
+        auto& all = out[line->second];
+        const auto same = std::find_if (all.to.begin(), all.to.end(), [&] (auto& r) { return r.person == to; });
+        auto& r = same != all.to.end() ? *same : all.to.emplace_back();
+        if (same != all.to.end() && r.state <= t.state)
+            return;                             // seen from both ends
+        r = { to, std::move (givers), t.state, t.size, t.at, t.speed };
     };
     const auto me = shared->myId();
     for (auto* sync : { &shared->files(), &shared->chatFiles() })
@@ -852,6 +961,28 @@ std::vector<Session::Transfer> Session::getTransfers() const
         if (monotonicMs() - told.at < 6000 && shared->personCalled (person) != nullptr)
             for (auto& t : told.files)
                 put (t, person, me);
+    for (auto& t : out)
+    {
+        int64 all = 0, at = 0;
+        for (auto& r : t.to)
+        {
+            t.state = jmin (t.state, r.state);
+            t.size = jmax (t.size, r.size);
+        }
+        for (auto& r : t.to)
+        {
+            all += t.size;
+            at += r.state == Transfer::State::done ? t.size : r.at;
+            t.speed += r.speed;
+            // who waits does not know yet from whom it will come
+            if (r.state == t.state)
+                for (auto g : r.from)
+                    if (std::find (t.from.begin(), t.from.end(), g) == t.from.end())
+                        t.from.push_back (g);
+        }
+        t.part = all > 0 ? (double) at / (double) all : 0.0;
+        t.left = all - at;
+    }
     std::stable_sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.state < b.state; });
     return out;
 }

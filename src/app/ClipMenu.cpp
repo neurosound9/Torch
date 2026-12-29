@@ -319,6 +319,7 @@ void addClipMenu (PopupMenu& m, Session& s, const String& id)
             CallOutBox::launchAsynchronously (std::make_unique<QuantisePanel> (s, [&s, notes] { return midi::notesIn (s.doc(), notes); }), Rectangle<int> (mouse.x - 2, mouse.y - 2, 4, 4), nullptr);
         });
         m.addItem ("Timing as played", [&s, notes] { s.perform (midi::restoreTiming (s.doc(), midi::notesIn (s.doc(), notes))); });
+        m.addItem ("Export as .mid...", [&s, chosen] { tracks::exportMidi (s, chosen, false); });
         return;
     }
     m.addSeparator();

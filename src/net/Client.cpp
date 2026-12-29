@@ -14,7 +14,7 @@ juce::StringArray filesOf (const Entity& e)
 {
     juce::StringArray out;
     if (e.type == "audio")          out = { e.str ("file") };
-    else if (e.type == "insert")    out = { e.str ("state"), e.str ("origin") };
+    else if (e.type == "insert")    out = { e.str ("state"), e.str ("origin"), e.str ("sample") };
     else if (e.type == "track")     out = { e.str ("frozen") };
     out.removeEmptyStrings();
     out.removeDuplicates (false);

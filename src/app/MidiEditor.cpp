@@ -1,6 +1,8 @@
 #include "MidiEditor.h"
 #include "TrackTools.h"
 #include "Touch.h"
+#include "../core/Pads.h"
+#include "../core/Routing.h"
 
 using namespace juce;
 using namespace nd;
@@ -196,14 +198,51 @@ String MidiEditor::nameOf (int pitch) const
     return MidiMessage::getMidiNoteName (pitch, true, true, 4);
 }
 
+/** The Pad Rack that the clip lies on: then each row is a pad, and the scale means nothing. */
+String MidiEditor::rack() const
+{
+    auto* clip = clips().empty() ? nullptr : clips().front();
+    auto* holder = clip != nullptr ? session.doc().find (clip->parent()) : nullptr;
+    if (holder != nullptr && holder->type == "playlist")
+        holder = session.doc().find (holder->parent());
+    return holder != nullptr && routing::isRack (*holder) ? holder->id : String();
+}
+
 void MidiEditor::collectRows()
 {
-    rows.clear();
+    if (mode != Mode::nothing && ! rows.empty())
+        return;                 // nothing may move away under the mouse
+    const auto& project = session.doc().project();
+    const auto root = (int) project.num ("root"), scaleNow = rack().isNotEmpty() ? 0 : (int) project.num ("scale");
+    std::set<int> used;
+    if (scaleNow > 0)
+        for (auto* c : clips())
+            for (auto* n : session.doc().childrenOfType (c->id, "note"))
+                used.insert ((int) n->num ("pitch"));
+    std::vector<int> all;
     for (int p = 127; p >= 0; --p)
-        rows.push_back (p);
+        if (scaleNow <= 0 || midi::isInScale (p, root, scaleNow) || used.count (p) != 0)
+            all.push_back (p);
+    if (all == rows)
+        return;
+    // the pitch in the middle stays there
+    const auto half = noteArea().getHeight() / at().row / 2;
+    const auto middle = rows.empty() ? -1 : rows[(size_t) jlimit (0, (int) rows.size() - 1, (int) (at().top + half))];
+    rows = std::move (all);
     rowOf.fill (-1);
     for (size_t i = 0; i < rows.size(); ++i)
         rowOf[(size_t) rows[i]] = (int) i;
+    if (middle >= 0)
+    {
+        const auto now = std::find_if (rows.begin(), rows.end(), [middle] (int p) { return p <= middle; });
+        at().top = jlimit (0.0, jmax (0.0, (double) rows.size() - half * 2), (double) std::distance (rows.begin(), now) - std::floor (half));
+    }
+}
+
+bool MidiEditor::isOutside (int pitch) const
+{
+    const auto& project = session.doc().project();
+    return rack().isEmpty() && project.num ("scale") > 0 && ! midi::isInScale (pitch, (int) project.num ("root"), (int) project.num ("scale"));
 }
 
 //==============================================================================
@@ -473,7 +512,9 @@ void MidiEditor::finish()
 void MidiEditor::transpose (int by)
 {
     const auto notes = meant();
-    const auto c = midi::transpose (session.doc(), notes, by);
+    const auto& project = session.doc().project();
+    const auto c = project.num ("scale") > 0 && std::abs (by) == 1 ? midi::stepInScale (session.doc(), notes, by, (int) project.num ("root"), (int) project.num ("scale"))
+                                                                   : midi::transpose (session.doc(), notes, by);
     if (c.empty() && ! notes.empty())
         return session.showMessage ("THERE ARE NO NOTES FURTHER THAN THAT");
     session.perform (c);
@@ -833,7 +874,8 @@ void MidiEditor::mouseDown (const MouseEvent& e)
     if (rulerArea().toFloat().contains (e.position))
     {
         mode = Mode::ruler;
-        session.locate (snap (beatAt (e.position.x), e.mods));
+        if (e.getNumberOfClicks() == 2)
+            session.locate (snap (beatAt (e.position.x), e.mods));
         return;
     }
     const auto area = noteArea();
@@ -940,7 +982,18 @@ void MidiEditor::mouseDrag (const MouseEvent& e)
             }
             break;
         }
-        case Mode::ruler:       session.locate (snap (beatAt (e.position.x), e.mods)); break;
+        case Mode::ruler:
+        {
+            // the same stretch as in Edit: the loop if it is on, and otherwise what is selected
+            if (e.getDistanceFromDragStart() < 3 && ! drawsRange)
+                break;
+            drawsRange = true;
+            const auto a = snap (beatAt (start.x), e.mods), b = snap (beatAt (e.position.x), e.mods);
+            if (session.shownLoop().on)     newLoop = { jmin (a, b), jmax (a, b), true };
+            else                            session.selectTime (a, b);
+            repaint();
+            break;
+        }
         case Mode::keys:
             if (auto* c = active())
                 sound (trackOf (*c), pitchAt (e.position.y), 100);
@@ -1129,9 +1182,22 @@ void MidiEditor::dragLane (const MouseEvent& e)
     setPreview (std::move (all));
 }
 
-void MidiEditor::mouseUp (const MouseEvent&)
+void MidiEditor::mouseUp (const MouseEvent& e)
 {
     const auto was = std::exchange (mode, Mode::nothing);
+    if (was == Mode::ruler)
+    {
+        const auto l = std::exchange (newLoop, {});
+        if (! std::exchange (drawsRange, false))
+        {
+            if (e.getNumberOfClicks() < 2)
+                session.clickAt (snap (beatAt (e.position.x), e.mods));
+        }
+        else if (l.hasRange())
+            session.setLoop (l);
+        else if (! session.range.isEmpty() && (session.hasPointer() || ! session.isPlaying()))
+            session.clickAt (session.selectedBeats().getStart());
+    }
     silence();
     if (! preview.empty())
     {
@@ -1334,7 +1400,35 @@ void MidiEditor::paintKeys (Graphics& g)
     g.setFont (look::font (jlimit (8.0f, 11.0f, h - 3)));
     // As on a piano: a white key reaches half behind the black ones beside it, and the black ones are shorter and lie on top.
     const auto isBlack = [] (int pitch) { return pitch >= 0 && pitch < 128 && MidiMessage::isMidiNoteBlack (pitch); };
+    // with a scale some keys are missing
+    const auto beside = [this] (int row, int by) { return isPositiveAndBelow (row + by, (int) rows.size()) && rows[(size_t) (row + by)] == rows[(size_t) row] - by; };
     const auto width = (float) keyWidth - 3, shorter = std::round (width * 0.6f);
+    if (const auto pads = rack(); pads.isNotEmpty())
+    {
+        const auto there = nd::pads::of (session.doc(), pads);
+        for (int i = 0; i < (int) rows.size(); ++i)
+        {
+            const auto pitch = rows[(size_t) i];
+            const auto y = yOf (i);
+            if (y > (float) area.getBottom() || y + h < (float) area.getY())
+                continue;
+            const auto pad = there.find (pitch);
+            const bool full = pad != there.end(), on = sounding.pitch == pitch;
+            const Rectangle<float> r (0, y, width, h - 0.8f);
+            g.setColour (on ? look::orange : full ? look::control : look::panelDark);
+            g.fillRoundedRectangle (r, 2);
+            if (full)
+            {
+                g.setColour (look::track ((int) pad->second->num ("colour")));
+                g.fillRect (r.withWidth (3));
+            }
+            if (! full && h < 9 && pitch % 12 != 0)
+                continue;
+            g.setColour (on ? look::background : full ? look::text : look::faint);
+            g.drawText (full ? pad->second->str ("name") : nd::pads::nameOfNote (pitch), r.withTrimmedLeft (7).withTrimmedRight (3), full ? Justification::centredLeft : Justification::centredRight);
+        }
+        return;
+    }
     const auto ivory = Colour (0xffd6d7da), ebony = Colour (0xff1b1c20);
     for (const bool black : { false, true })
         for (int i = 0; i < (int) rows.size(); ++i)
@@ -1346,7 +1440,7 @@ void MidiEditor::paintKeys (Graphics& g)
             const bool on = sounding.pitch == pitch;
             const Rectangle<float> row (0, y, black ? shorter : width, h);
             const auto r = black ? row.reduced (0, h * 0.06f)
-                                 : row.withTop (y - (isBlack (pitch + 1) ? h / 2 : 0)).withBottom (y + h + (isBlack (pitch - 1) ? h / 2 : 0)).withTrimmedBottom (0.8f);
+                                 : row.withTop (y - (isBlack (pitch + 1) && beside (i, -1) ? h / 2 : 0)).withBottom (y + h + (isBlack (pitch - 1) && beside (i, 1) ? h / 2 : 0)).withTrimmedBottom (0.8f);
             const auto round = jmin (3.0f, h / 4);
             Path key;
             key.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), round, round, false, true, false, true);
@@ -1360,7 +1454,7 @@ void MidiEditor::paintKeys (Graphics& g)
             }
             if (h >= 9 || pitch % 12 == 0)
             {
-                g.setColour (on ? look::background : black ? ivory.withAlpha (0.8f) : look::background.withAlpha (pitch % 12 == 0 ? 1.0f : 0.6f));
+                g.setColour (on ? look::background : isOutside (pitch) ? look::red : black ? ivory.withAlpha (0.8f) : look::background.withAlpha (pitch % 12 == 0 ? 1.0f : 0.6f));
                 g.drawText (MidiMessage::getMidiNoteName (pitch, true, pitch % 12 == 0, 4), row.withTrimmedRight (5), Justification::centredRight);
             }
         }
@@ -1445,7 +1539,7 @@ void MidiEditor::paint (Graphics& g)
     const auto area = noteArea();
     const auto& doc = shown();
     const auto h = (float) at().row;
-    const auto root = (int) doc.project().num ("root"), scaleNow = (int) doc.project().num ("scale");
+    const auto root = (int) doc.project().num ("root"), scaleNow = rack().isNotEmpty() ? 0 : (int) doc.project().num ("scale");
     const auto all = clips();
     auto* mine = active();
     const auto bar = edits::barLength (doc);
@@ -1459,8 +1553,9 @@ void MidiEditor::paint (Graphics& g)
             if (y > (float) area.getBottom() || y + h < (float) area.getY())
                 continue;
             const auto pitch = rows[(size_t) i];
-            const bool dark = scaleNow > 0 ? ! midi::isInScale (pitch, root, scaleNow) : MidiMessage::isMidiNoteBlack (pitch);
-            g.setColour (dark ? look::background : scaleNow > 0 && (pitch - root + 120) % 12 == 0 ? look::panel.overlaidWith (look::cyan.withAlpha (0.13f)) : look::panel);
+            // of those outside the scale only the ones with notes are here, and they stand out
+            const bool dark = scaleNow <= 0 && MidiMessage::isMidiNoteBlack (pitch);
+            g.setColour (isOutside (pitch) ? look::panel.overlaidWith (look::red.withAlpha (0.20f)) : dark ? look::background : scaleNow > 0 && (pitch - root + 120) % 12 == 0 ? look::panel.overlaidWith (look::cyan.withAlpha (0.13f)) : look::panel);
             g.fillRect ((float) keyWidth, y, (float) getWidth(), h - 0.5f);
         }
         paintKeys (g);
@@ -1486,6 +1581,21 @@ void MidiEditor::paint (Graphics& g)
         g.setColour (look::dim);
         for (auto n = jmax (0, (int) std::floor (at().first / bar) / barsApart * barsApart); xOf (n * bar) < (float) getWidth(); n += barsApart)
             g.drawText (String (n + 1), roundToInt (xOf (n * bar)) + 4, rulerArea().getY(), 40, rulerHeight, Justification::centredLeft);
+        // grey: what is selected. Green: the loop
+        const auto stretch = [&] (double from, double to, Colour colour)
+        {
+            const Rectangle<float> band (xOf (from), (float) rulerArea().getY() + 1, jmax (2.0f, xOf (to) - xOf (from)), (float) rulerHeight - 2);
+            g.setColour (colour);
+            g.fillRoundedRectangle (band.withHeight (4), 2);
+            for (auto x : { band.getX(), band.getRight() - 2 })
+                g.fillRect (x, band.getY(), 2.0f, 8.0f);
+            g.setColour (colour.withAlpha (0.10f));
+            g.fillRect (band);
+        };
+        if (! session.range.isEmpty())
+            stretch (session.selectedBeats().getStart(), session.selectedBeats().getEnd(), look::dim);
+        if (const auto& l = newLoop.hasRange() ? newLoop : session.shownLoop(); l.on && l.hasRange())
+            stretch (l.from, l.to, look::green);
 
         // where there is no clip
         g.reduceClipRegion (Rectangle<int> (area.getX(), area.getY(), area.getWidth(), (int) bottom - area.getY()));
@@ -1577,6 +1687,9 @@ void MidiEditor::paint (Graphics& g)
 
 void MidiEditor::paintOverChildren (Graphics& g)
 {
+    if (session.pointer() && active() != nullptr)
+        if (const auto x = xOf (*session.pointer()); x >= keyWidth && x < (float) noteArea().getRight())
+            paintPointer (g, x, (float) rulerArea().getY(), (float) lanesArea().getBottom());
     if (const auto x = xOf (session.getBeat()); x >= keyWidth && x < (float) noteArea().getRight() && active() != nullptr)
     {
         g.setColour (session.isTogether() ? look::orange : look::text);

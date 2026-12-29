@@ -40,7 +40,8 @@ const std::vector<Schema>& schemas()
             { "sigDen",   K::number, 1, 32, 4 },
             { "name",     K::text, 0, 0, 0 },
             { "scale",    K::number, 0, 32, 0 },             // Midi.h: 0 is none
-            { "root",     K::number, 0, 11, 0 } } },
+            { "root",     K::number, 0, 11, 0 },
+            { "multiRec", K::boolean, 0, 0, 0 } } },         // any record button is for the armed tracks of everybody
 
         { "track", nullptr,
           { { "name",     K::text, 0, 0, 0 },
@@ -61,6 +62,10 @@ const std::vector<Schema>& schemas()
             { "inQuantise", K::boolean, 0, 0, 0 },          // MIDI: what is recorded goes to a grid of this many beats
             { "inGrid",   K::number, 0.015625, 4, 0.25 },
             { "inStrength", K::number, 0, 1, 1 },
+            { "rack",     K::boolean, 0, 0, 0 },             // MIDI: its notes are played by the pads inside it, see Pads.h
+            { "pad",      K::number, -1, 127, -1 },          // a pad: the note of the rack that it plays
+            { "padKey",   K::number, 0, 127, 60 },           // the note that its instrument gets for that
+            { "choke",    K::number, 0, 16, 0 },             // pads with the same number cut each other off, 0: none
             { "owner",    K::text, 0, 0, 0 },                // remote tracks: who sends what is heard there
             { "master",   K::boolean, 0, 0, 0 },             // their master is in it
             { "quality",  K::boolean, 0, 0, 0 },             // without any loss, but later
@@ -88,6 +93,7 @@ const std::vector<Schema>& schemas()
             { "length",   K::number, 0.001, maxSeconds, 1 },
             { "offset",   K::number, 0, maxSeconds, 0 },
             { "source",   K::number, 0, maxSeconds, 0 },     // length of the whole file
+            { "side",     K::number, 0, 2, 0 },              // one channel of the file: 1 the left, 2 the right, 0 all
             { "gain",     K::number, -60, 24, 0 },
             { "fadeIn",   K::number, 0, maxSeconds, 0 },
             { "fadeOut",  K::number, 0, maxSeconds, 0 },
@@ -138,7 +144,7 @@ const std::vector<Schema>& schemas()
             { "pitch",    K::number, 0, 127, 60 },
             { "name",     K::text, 0, 0, 0 } } },
 
-        // An effect or an instrument on a track. The knobs of a built-in effect are p0..p7, from 0 to 1;
+        // An effect or an instrument on a track. The knobs of a built-in effect are p0..p11, from 0 to 1;
         // Effects.h says what they mean. A plugin has "param" children and a file with its complete state.
         { "insert", "track",
           { { "parent",   K::parentId, 0, 0, 0 },
@@ -147,6 +153,9 @@ const std::vector<Schema>& schemas()
             { "on",       K::boolean, 0, 0, 1 },
             { "p0", K::number, 0, 1, 0 }, { "p1", K::number, 0, 1, 0 }, { "p2", K::number, 0, 1, 0 }, { "p3", K::number, 0, 1, 0 },
             { "p4", K::number, 0, 1, 0 }, { "p5", K::number, 0, 1, 0 }, { "p6", K::number, 0, 1, 0 }, { "p7", K::number, 0, 1, 0 },
+            { "p8", K::number, 0, 1, 0 }, { "p9", K::number, 0, 1, 0 }, { "p10", K::number, 0, 1, 0 }, { "p11", K::number, 0, 1, 0 },
+            { "keyFrom",  K::parentId, 0, 0, 0 },           // the track whose sound arrives at its sidechain input
+            { "sample",   K::fileName, 0, 0, 0 },           // what the built-in sampler plays
             { "state",    K::fileName, 0, 0, 0 },
             // Settings that it came with from another program. Knobs that nobody has touched are where they are in here.
             { "origin",   K::fileName, 0, 0, 0 } } },

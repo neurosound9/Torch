@@ -24,6 +24,7 @@ struct Effect
     const char* id;
     const char* name;
     std::vector<Knob> knobs;
+    bool instrument = false;
 
     static const std::vector<Effect>& all();
     static const Effect* find (const String& id);
@@ -39,6 +40,15 @@ struct PluginRef
     String toString() const;    ///< what stands in an insert's "effect"
     static std::optional<PluginRef> parse (const String& effect);
 };
+
+/** The knobs of the built-in sampler, by number. */
+namespace SamplerKnob
+{
+enum { gain, pitch, fine, start, end, attack, decay, sustain, release, velocity, gate };
+}
+
+/** Whether this insert plays notes: a plugin, or the built-in sampler. */
+bool isInstrument (const String& effect);
 
 /** What the slot shows for an insert's "effect". */
 String effectName (const String& id);

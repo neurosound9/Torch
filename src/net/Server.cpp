@@ -6,6 +6,8 @@
 
 namespace nd
 {
+std::atomic<int> Server::slowness { 0 };
+
 using juce::String;
 using juce::var;
 using juce::File;
@@ -1136,6 +1138,7 @@ void Server::serveFiles (Connection& c)
         return;
 
     Frame f;
+    Pace pace;
     while (c.socket.read (f, fileIdleTimeout, maxMessage) && f.kind == FrameKind::json)
     {
         const auto m = f.json();
@@ -1168,7 +1171,8 @@ void Server::serveFiles (Connection& c)
             return;
 
         if (type == "put"       && ! receiveFile (c, m))    return;
-        if (type == "get"       && ! sendFile (c, m))       return;
+        if (type == "get"       && ! sendFile (c, m, pace)) return;
+        if (type == "who"       && ! c.socket.write (whoGives (m)))     return;
     }
 }
 
@@ -1332,8 +1336,33 @@ int Server::sourceFor (const String& file, int person, bool direct)
     return i != now.from.end() ? i->second : 0;
 }
 
-bool Server::sendFile (Connection& c, const var& m)
+/** Where else a file may be, for somebody who takes it from several people at once. Whether they have it, they say themselves. */
+var Server::whoGives (const var& m)
 {
+    const auto name = m["name"].toString();
+    const auto person = (int) m["person"];
+    juce::Array<var> people;
+    const bool here = files->isHere (name);
+    const std::lock_guard<std::mutex> l (lock);
+    if (auto* o = m["speeds"].getDynamicObject())           // what they have seen lately
+        for (auto& s : o->getProperties())
+            if (const int who = s.name.toString().getIntValue(); who > 0 && (double) s.value > 0)
+                upload[who] = s.value;
+    for (auto& [who, d] : doors)
+        if (who != person)
+        {
+            juce::Array<var> addresses;
+            for (auto& a : d.addresses)
+                addresses.add (a);
+            const auto speed = upload.find (who);
+            people.add (message ("door", { { "person", who }, { "port", d.port }, { "addresses", addresses }, { "internet", d.internet }, { "speed", speed != upload.end() ? speed->second : 0.0 } }));
+        }
+    return message ("who", { { "size", here ? files->fileFor (name).getSize() : (juce::int64) 0 }, { "place", files->placeOf (name) }, { "people", people } });
+}
+
+bool Server::sendFile (Connection& c, const var& m, Pace& pace)
+{
+    const auto until = (juce::int64) m["until"];
     const auto name = m["name"].toString();
     const auto person = (int) m["person"], tried = (int) m["tried"];
     if (tried != 0)
@@ -1350,7 +1379,7 @@ bool Server::sendFile (Connection& c, const var& m)
     if (! readerFor (*files, name, size, place))
         return c.socket.write (message ("missing"));
 
-    if (const auto from = sourceFor (name, person, tried != 0 || size - (juce::int64) m["offset"] < worthPassingOn); from != 0)
+    if (const auto from = until > 0 ? 0 : sourceFor (name, person, tried != 0 || size - (juce::int64) m["offset"] < worthPassingOn); from != 0)
     {
         const std::lock_guard<std::mutex> l (lock);
         if (const auto d = doors.find (from); d != doors.end())
@@ -1376,6 +1405,14 @@ bool Server::sendFile (Connection& c, const var& m)
             ownUpload = juce::jmax (ownUpload * 0.98, sent * 1000 / took);
     } };
     return giveFile (c.socket, *files, name, (juce::int64) m["offset"], [this] { return ! threadShouldExit(); },
-                     [this] { return room (Meter::up); }, [&] (int n, juce::int64) { sent += n; line->addFile (Meter::up, (size_t) n); gave (n); });
+                     [this] { return room (Meter::up); }, [&] (int n, juce::int64)
+    {
+        sent += n;
+        line->addFile (Meter::up, (size_t) n);
+        gave (n);
+        if (const int most = slowness; most > 0)
+            while (sent * 1000 / most > monotonicMs() - began && ! threadShouldExit())
+                juce::Thread::sleep (5);
+    }, until, &pace);
 }
 } // namespace nd

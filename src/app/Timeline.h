@@ -41,6 +41,9 @@ private:
     void move (double to);
 };
 
+/** Where the next start begins, see Session::hasPointer. */
+void paintPointer (juce::Graphics&, float x, float top, float bottom);
+
 /** The Edit window's tracks: controls on the left, clips on the right.
 
     One smart cursor does everything on audio clips, as in Pro Tools: the upper half
@@ -169,6 +172,7 @@ private:
     int heldTotal = 1;
     struct { float zoomed = 0; juce::uint32 last = 0; } touchGrown;      ///< two fingers one above the other
     void setTracksTo (double factor);
+    std::map<juce::String, double> exactHeights;        ///< while the wheel changes them
     void connectBars();
     void layoutBars();
     int totalHeight = 0;                    ///< of all rows
@@ -206,12 +210,13 @@ private:
     /** Seconds of the file at a place in the window. */
     double sourceAt (const nd::Entity& clip, double x) const;
     void paintLiveWave (juce::Graphics&, const juce::String& track, juce::Rectangle<float>, juce::Colour);
+    void paintLiveNotes (juce::Graphics&, const juce::String& track, juce::Rectangle<float>, juce::Colour);
     void chooseSpan (const juce::String& track, const nd::Entity& clip);
     void showLineMenu (const nd::automation::Target&, const juce::String& point);
     juce::String freshPoint;                ///< that the last click made
     void addMidiClip (const juce::String& track, double beat);
-    void paintWave (juce::Graphics&, juce::Rectangle<int> area, const Wave&, double from, double to, double gain);
-    void paintSamples (juce::Graphics&, juce::Rectangle<int> area, const juce::String& file, double from, double to, double gain);
+    void paintWave (juce::Graphics&, juce::Rectangle<int> area, const Wave&, int only, double from, double to, double gain);
+    void paintSamples (juce::Graphics&, juce::Rectangle<int> area, const juce::String& file, int only, double from, double to, double gain);
 
     bool freeHand = false;                  ///< with Ctrl held, nothing snaps
     double snap (double beat) const         { return freeHand ? juce::jmax (0.0, beat) : session.snap (beat); }

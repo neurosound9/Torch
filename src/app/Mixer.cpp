@@ -1,4 +1,5 @@
 #include "Mixer.h"
+#include "../core/Pads.h"
 #include "TrackTools.h"
 #include "MapOverlay.h"
 #include "People.h"
@@ -50,6 +51,7 @@ public:
         on.onClick = [this] { session.perform ({ Change::set (insertId, { { "on", ! on.getToggleState() } }) }); };
         addAndMakeVisible (remove);
         addAndMakeVisible (on);
+        addChildComponent (key);
         const auto columns = jmin (4, knobs.size());
         const auto rows = (knobs.size() + columns - 1) / columns;
         setSize (columns * 84 + 24, rows * 100 + 50);
@@ -76,6 +78,8 @@ public:
         remove.setBounds (top.removeFromRight (70));
         top.removeFromRight (6);
         on.setBounds (top.removeFromRight (44));
+        top.removeFromRight (6);
+        key.setBounds (top.removeFromRight (110));
         r.removeFromTop (6);
         const auto columns = jmax (1, jmin (4, knobs.size()));
         for (int i = 0; i < knobs.size(); ++i)
@@ -88,6 +92,7 @@ private:
     const Effect* effect = nullptr;
     OwnedArray<look::LabelledKnob> knobs;
     look::Button on { "ON", look::orange }, remove { "REMOVE" };
+    SidechainButton key { session, insertId };
     String gesture;
     MapOverlay map { session, *this };
 
@@ -106,6 +111,7 @@ private:
             return closeBox();          // somebody removed it
 
         on.setToggleState (e->flag ("on"), dontSendNotification);
+        key.refresh();
         for (int i = 0; i < knobs.size(); ++i)
         {
             knobs[i]->slider.setValue (e->num (("p" + String (i)).toRawUTF8()), dontSendNotification);
@@ -188,6 +194,15 @@ void InsertSlots::paint (Graphics& g)
         const auto effect = insert.str ("effect");
         const bool here = resting || ! PluginRef::parse (effect) || session.engine().pluginFor (insert.id) != nullptr;
         const bool on = insert.flag ("on") && here && ! resting;
+        if (session.doc().find (insert.str ("keyFrom")) != nullptr)
+        {
+            // an arrow into it from the side: another track controls it
+            Path p;
+            const auto x = (float) r.getRight() - 4, y = (float) r.getCentreY();
+            p.addTriangle (x, y - 3.5f, x, y + 3.5f, x - 5, y);
+            g.setColour (on ? look::orange : look::faint);
+            g.fillPath (p);
+        }
         g.setColour (on ? look::orange : look::faint);
         g.fillEllipse ((float) r.getX() + (grid.isNarrow() ? 3 : 6), (float) r.getCentreY() - 2.5f, 5, 5);
         g.setColour (on ? look::text : look::faint);
@@ -324,6 +339,8 @@ void InsertSlots::addInsertItems (PopupMenu& m, const String& id, Rectangle<int>
         if (auto* i = session.doc().find (id))
             session.perform ({ Change::set (id, { { "on", ! i->flag ("on") } }) });
     });
+    if (session.engine().hasSidechain (id) || insert->str ("keyFrom").isNotEmpty())
+        m.addSubMenu ("Sidechain from", tracks::sidechainMenu (session, id));
 }
 
 void InsertSlots::showPlugins (Rectangle<int> area)
@@ -350,9 +367,8 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
     };
 
     auto* old = session.doc().find (instead);
-    const auto oldPlugin = old != nullptr ? PluginRef::parse (old->str ("effect")) : std::nullopt;
-    const bool instrument = oldPlugin && oldPlugin->instrument;
-    const bool midi = old != nullptr ? instrument : session.doc().find (trackId)->str ("kind") == "midi";
+    const bool instrument = old != nullptr && isInstrument (old->str ("effect"));
+    const bool midi = old != nullptr ? instrument : routing::playsNotes (*session.doc().find (trackId)) && ! routing::isRack (*session.doc().find (trackId));
     PopupMenu m;
     const auto fill = [&] (PopupMenu& into, bool wantInstruments)
     {
@@ -372,8 +388,8 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
     if (midi)
     {
         m.addSectionHeader ("INSTRUMENTS");
-        if (fill (m, true) == 0)
-            m.addItem ("None found", false, false, [] {});
+        fill (m, true);
+        m.addItem ("TORCH SAMPLER", add (pads::sampler));
     }
     if (! instrument)
     {
@@ -381,7 +397,8 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
         fill (m, false);
         PopupMenu basic;
         for (auto& effect : Effect::all())
-            basic.addItem (effect.name, add (effect.id));
+            if (! effect.instrument)
+                basic.addItem (effect.name, add (effect.id));
         m.addSubMenu ("TORCH", basic);
     }
     m.addSeparator();
@@ -669,17 +686,19 @@ public:
     FoldButton() : look::Button ("", look::text, "") {}
     void setClosed (bool c)         { if (std::exchange (closed, c) != c) repaint(); }
     bool isClosed() const           { return closed; }
+    /** It lies on a plate in the colour of its track. */
+    void setOnColour (bool c)       { if (std::exchange (onColour, c) != c) repaint(); }
     void paintButton (Graphics& g, bool over, bool) override
     {
         const auto r = getLocalBounds().toFloat().withSizeKeepingCentre (9, 9);
         Path p;
         if (closed)     p.addTriangle (r.getX() + 1, r.getY(), r.getX() + 1, r.getBottom(), r.getRight(), r.getCentreY());
         else            p.addTriangle (r.getX(), r.getY() + 1, r.getRight(), r.getY() + 1, r.getCentreX(), r.getBottom());
-        g.setColour (over ? look::orange : look::text);
+        g.setColour (onColour ? look::background : over ? look::orange : look::text);
         g.fillPath (p);
     }
 private:
-    bool closed = false;
+    bool closed = false, onColour = false;
 };
 
 /** By how many samples the plugins of a channel delay it. */
@@ -747,7 +766,7 @@ public:
         pan.setVisible (true);
         mute.setVisible (! isMaster());
         soloButton.setVisible (! isMaster());
-        open.setVisible (kind == "folder");
+        open.setVisible (holds());
         mute.onClick = [this] { session.toggleMute (trackId); };
         soloButton.onClick = [this] { session.toggleSolo (trackId); };
         phase.onClick = [this] { session.togglePhase (trackId); };
@@ -756,11 +775,12 @@ public:
         setMidiTarget (soloButton, { trackId, "solo" });
         setMidiTarget (arm, { trackId, "arm" });
         open.onClick = [this] { session.toggleFolder (trackId); };
-        setTooltip (kind == "folder" ? "Folder: fader, inserts and mute work on everything inside" : String());
+        setTooltip (holds() ? "Folder: fader, inserts and mute work on everything inside" : String());
         refresh();
     }
 
     bool isMaster() const       { return kind == "master"; }
+    bool holds() const          { auto* t = session.doc().find (trackId); return t != nullptr && routing::holds (*t); }
     bool isSending() const      { return kind == "remote" && session.isMyRemote (trackId); }
 
     void refresh()
@@ -770,7 +790,7 @@ public:
             return;
         auto& v = session.view;
         // my own remote track only sends: it is heard elsewhere
-        const bool sending = isSending(), source = kind == "audio" || kind == "midi";
+        const bool sending = isSending(), source = (kind == "audio" || kind == "midi") && ! pads::isPad (session.doc(), trackId);
         inserts.setVisible (v.mixInserts && ! sending);
         sends.setVisible (v.mixSends && ! isMaster() && ! sending);
         routing.show (v.mixOutput && ! sending, v.mixGroup && ! isMaster() && ! sending);
@@ -798,8 +818,9 @@ public:
         soloButton.setToggleState (session.solo.count (trackId) != 0, dontSendNotification);
         arm.refresh();
         listen.refresh();
-        open.setClosed (v.closedFolders.count (trackId) != 0);
-        const auto within = kind == "folder" ? routing::inside (session.doc(), trackId).size() : 0;
+        open.setClosed (session.isClosed (*t));
+        open.setOnColour (t->flag ("rack"));
+        const auto within = holds() ? routing::inside (session.doc(), trackId).size() : 0;
         open.setTooltip (open.isClosed() ? "Show the " + String (within) + " tracks of this folder" : String ("Hide the tracks of this folder"));
         around.clear();
         for (auto f = routing::folderOf (session.doc(), trackId); f.isNotEmpty() && around.size() < 4; f = routing::folderOf (session.doc(), f))
@@ -831,11 +852,11 @@ public:
         paintOwner (g, session, trackId, getLocalBounds().toFloat());
         // a line for each folder that it is in runs along the top of all its strips, and begins at the folder
         auto lines = around;
-        if (kind == "folder")
+        if (holds())
             lines.push_back (colour);
         for (size_t i = 0; i < lines.size(); ++i)
         {
-            const bool begins = kind == "folder" && i + 1 == lines.size();
+            const bool begins = holds() && i + 1 == lines.size();
             g.setColour (lines[i]);
             g.fillRect (begins ? 8.0f : 0.0f, 1.0f + (float) i * 3, (float) getWidth(), 2.0f);
         }
@@ -872,7 +893,7 @@ public:
         else                            g.fillRoundedRectangle (name.toFloat(), 4);
         g.setColour (bus ? look::onDark (colour) : look::textOn (colour));
         g.setFont (look::font (11));
-        g.drawFittedText (isMaster() ? String ("MASTER") : t->str ("name"), (kind == "folder" ? name.withTrimmedLeft (20).withTrimmedRight (3) : name.reduced (4, 0)), Justification::centred, 1);
+        g.drawFittedText (isMaster() ? String ("MASTER") : t->str ("name"), (holds() ? name.withTrimmedLeft (20).withTrimmedRight (3) : name.reduced (4, 0)), Justification::centred, 1);
     }
 
     void mouseDown (const MouseEvent& e) override

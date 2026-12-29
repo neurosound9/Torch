@@ -1,5 +1,7 @@
 #include "Session.h"
+#include "../core/Pads.h"
 #include "../core/Routing.h"
+#include "../net/StoredProject.h"
 
 using namespace juce;
 using namespace nd;
@@ -106,7 +108,7 @@ struct Session::Desk : ai::Desk
         {
             Session::Range r;
             for (auto& t : tracks)
-                if (auto* track = doc().find (t); track != nullptr && ! routing::isBus (*track))
+                if (auto* track = doc().find (t); track != nullptr && ! routing::isBus (*track) && ! pads::isPad (doc(), t))
                 {
                     auto* playlist = doc().activePlaylist (t);
                     r.lanes.push_back (playlist != nullptr ? playlist->id : t);
@@ -172,6 +174,33 @@ struct Session::Desk : ai::Desk
     }
 
     void chat (const String& text) override             { s.client().say (text); }
+
+    std::vector<Project> projects() const override
+    {
+        std::vector<Project> out;
+        std::set<File> seen { s.server != nullptr ? s.server->file() : s.copyFile };
+        const auto add = [&] (const File& f, const String& title)
+        {
+            if (f.existsAsFile() && seen.insert (f).second)
+                out.push_back ({ title.isNotEmpty() ? title : f.getFileNameWithoutExtension(), f.getLastModificationTime().formatted ("%d.%m.%Y"), f });
+        };
+        for (auto& r : RecentProject::load (s.settings))
+            add (r.file, r.title);
+        for (auto& folder : s.ownProjects().findChildFiles (File::findDirectories, false))
+            add (ProjectFolder::projectFileIn (folder), {});
+        std::stable_sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.file.getLastModificationTime() > b.file.getLastModificationTime(); });
+        return out;
+    }
+
+    bool read (const Project& p, Document& song, String& said) override
+    {
+        StoredProject other;
+        if (StoredProject::read (p.file, other).failed())
+            return false;
+        song = std::move (other.doc);
+        said = ai::Assistant::read (Session::assistantFile (p.file.getParentDirectory()));
+        return true;
+    }
 };
 
 void Session::startAssistant (const File& folder)
@@ -183,7 +212,11 @@ void Session::startAssistant (const File& folder)
     a.address = settings.getValue ("aiAddress", a.address);
     a.key = settings.getValue ("aiKey");
     a.model = settings.getValue ("aiModel");
+    a.level = (ai::Assistant::Settings::Level) jlimit (0, 2, settings.getIntValue ("aiLevel"));
+    a.otherProjects = settings.getBoolValue ("aiOtherProjects");
     helper->setSettings (a);
+    if (shared->folder().isOpen())
+        helper->setFile (assistantFile (shared->folder().root()));
 }
 
 void Session::setAssistant (const ai::Assistant::Settings& a)
@@ -191,6 +224,8 @@ void Session::setAssistant (const ai::Assistant::Settings& a)
     settings.setValue ("aiAddress", a.address);
     settings.setValue ("aiKey", a.key);
     settings.setValue ("aiModel", a.model);
+    settings.setValue ("aiLevel", (int) a.level);
+    settings.setValue ("aiOtherProjects", a.otherProjects);
     settings.saveIfNeeded();
     helper->setSettings (a);
 }

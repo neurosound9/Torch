@@ -3,6 +3,7 @@
 #include "../net/Nearby.h"
 #include "../engine/CarryOver.h"
 #include "../engine/RenderJob.h"
+#include "KeyPiano.h"
 #include "Look.h"
 #include "Recent.h"
 #include "../core/Actions.h"
@@ -18,10 +19,12 @@
 #include "../engine/EngineBridge.h"
 #include "../engine/Consolidate.h"
 #include "../engine/Lossless.h"
+#include "../engine/ShowFeed.h"
 #include "../engine/TrackFreezer.h"
 #include "../engine/Warper.h"
 #include "../net/Client.h"
 #include "../net/LineTest.h"
+#include "../net/OscLink.h"
 #include "../net/Server.h"
 #include "../net/StoredProject.h"
 #include "../voice/InputShare.h"
@@ -128,17 +131,25 @@ public:
     };
     /** Of a person, or with 0 my own. */
     Health healthOf (int person) const;
-    /** A file that goes from one person to another. */
+    /** A file that goes from some people to others. 0 is me. */
     struct Transfer
     {
         using State = nd::FileSync::Transfer::State;
+        struct Receiver
+        {
+            int person = 0;
+            std::vector<int> from;
+            State state = State::queued;
+            juce::int64 size = 0, at = 0;
+            double speed = 0;
+        };
         juce::String name;                      ///< what a person calls it
-        int from = 0, to = 0;                   ///< persons, 0 is this one here
-        State state = State::queued;
-        juce::int64 size = 0, at = 0;
-        double speed = 0;
+        std::vector<int> from;
+        std::vector<Receiver> to;
+        State state = State::queued;            ///< of all: done when everybody has it
+        juce::int64 size = 0, left = 0;         ///< left: for all of them together
+        double speed = 0, part = 0;             ///< part: 0 to 1
     };
-    /** Everybody's, those under way first. */
     std::vector<Transfer> getTransfers() const;
     /** The files that go around at the moment, all together: "3 files, 120 MB left, about 2 min". */
     juce::String transfersText() const;
@@ -223,12 +234,50 @@ public:
     /** The name of it, or nothing. */
     juce::String midiTargetName (const juce::String& trackId) const;
 
+    // ---- one record button for several people
+    /** Everybody's: REC of any of them records on the armed tracks of all, also of those in SOLO VIEW. */
+    bool isMultiRec() const;
+    void setMultiRec (bool);
+    /** Mine: REC is only for the armed tracks of this colleague. Nothing: for my own. */
+    juce::String recordsAt() const;
+    void setRecordsAt (const juce::String& name);
+    /** Whether REC is lit: I record, or somebody else does because I pressed it. */
+    bool isRecIn() const                        { return isRecording() || ledRecording; }
+
     // ---- recording with a colleague's sound card
     /** Asks for the names of their inputs. They are here a moment later. */
     void askInputsOf (int person);
     const std::vector<nd::EngineBridge::Input>& inputsOf (int person) const;
     /** Arms a track on their computer, or lets it go. The first time in a session they are asked. */
     void armAt (int person, const juce::String& trackId, const juce::String& inputId, bool on);
+    /** The input of a colleague that I have chosen for a track, instead of one of mine. */
+    struct TheirInput { juce::String person, input, name; };
+    const TheirInput* theirInput (const juce::String& trackId) const
+    {
+        const auto i = chosenThere.find (trackId);
+        return i != chosenThere.end() ? &i->second : nullptr;
+    }
+    void setTheirInput (const juce::String& trackId, const TheirInput&);
+    /** On the input that I chose for it there, or else the one it has there. */
+    void armThere (int person, const juce::String& trackId);
+
+    /** What a colleague's sound card is connected to, and how. A moment after askCardOf(). */
+    struct Card
+    {
+        std::vector<nd::EngineBridge::Input> inputs;
+        std::vector<nd::EngineBridge::Output> outputs;
+        juce::String master;                                ///< the output of the master
+        std::map<juce::String, juce::String> in, out;       ///< by track. No output: through the master
+    };
+    void askCardOf (int person)                             { shared->sendNote (person, "card?", {}); }
+    const Card* cardOf (int person) const                   { const auto i = theirCards.find (person); return i != theirCards.end() ? &i->second : nullptr; }
+    /** Changes it there at once. The first time in a session they are asked, once for this and for recording. */
+    void connectAt (int person, const juce::String& trackId, bool output, const juce::String& id);
+    std::function<void (int person)> onCard;
+    /** Who may use my sound card, and how to end that. */
+    juce::StringArray allowedHere() const;
+    void allowNoLonger (const juce::String& name);
+
     /** Somebody wants that from me: ask the person here, and give the answer to the function. */
     std::function<void (const juce::String& who, const juce::String& track, const juce::String& input, std::function<void (bool)>)> onArmWish;
     /** Something is known now that a menu may be waiting for. */
@@ -270,6 +319,40 @@ public:
         const auto i = liveWaves.find (trackId);
         return i != liveWaves.end() ? &i->second : nullptr;
     }
+    /** The notes that are being recorded into a track, by me or somebody else. */
+    struct LiveNotes
+    {
+        std::vector<nd::EngineBridge::LiveNote> notes;
+        double began = 0, at = 0;
+    };
+    const std::vector<nd::EngineBridge::LiveNote>& notesBeingRecorded (const juce::String& trackId) const
+    {
+        static const std::vector<nd::EngineBridge::LiveNote> none;
+        const auto i = liveNotes.find (trackId);
+        return i != liveNotes.end() ? i->second.notes : none;
+    }
+
+    // ---- MIDI devices of this computer
+    nd::MidiRules midiRules (bool output, const juce::String& device) const;
+    void setMidiRules (bool output, const juce::String& device, const nd::MidiRules&);
+
+    // ---- other programs on this computer, see SessionShow.cpp
+    struct ShowSettings
+    {
+        bool on = false, sound = true, notes = true, clock = true, mixer = true;
+        std::set<juce::String> without;             ///< tracks that are not sent
+    };
+    const ShowSettings& showSettings() const        { return show; }
+    void setShow (const ShowSettings&);
+    bool isShowing() const;
+    bool showIsTaken() const;
+    std::vector<nd::ShowFeed::Entry> tracksForOthers() const;
+    nd::OscLink::Settings oscSettings() const;
+    void setOsc (const nd::OscLink::Settings&);
+    juce::String oscProblem() const;
+    /** Whether a key plays a note now instead of being a shortcut. */
+    bool isPianoKey (const juce::KeyPress& k) const         { return piano != nullptr && piano->takes (k); }
+
     std::vector<nd::EngineBridge::Input> inputs() const     { return audio->getInputs(); }
     void inputsChanged();
 
@@ -320,9 +403,9 @@ public:
     /** Whether the small button goes in and out while it plays. */
     bool isAutomationPunch() const                              { return preference ("automationPunch") == "on"; }
     void setAutomationPunch (bool on)                           { setPreference ("automationPunch", on ? "on" : ""); sendChangeMessage(); }
-    /** Both record buttons go on and off together. */
-    bool areRecordsLinked() const                               { return preference ("recordsLinked") == "on"; }
-    void linkRecords (bool on)                                  { setPreference ("recordsLinked", on ? "on" : ""); sendChangeMessage(); }
+    /** The main record button takes the small one along, on and off. Not the other way round. */
+    bool doesAutoFollow() const                                 { return preference ("recordsLinked") == "on"; }
+    void setAutoFollows (bool on)                                  { setPreference ("recordsLinked", on ? "on" : ""); sendChangeMessage(); }
     void muteLine (const nd::automation::Target& t, bool on)    { perform (nd::automation::setMuted (doc(), t, on)); }
 
     /** Whether a line for this is shown under its track. Personal. */
@@ -383,6 +466,8 @@ public:
     std::vector<Shown> shownTracks() const;
     void setShown (const juce::String& trackId, bool);
     void toggleFolder (const juce::String& folderId);
+    /** Whether what is in this folder or rack is not shown. A rack is closed until somebody opens it. */
+    bool isClosed (const nd::Entity& track) const;
 
     /** Mute, solo, record and fader go to the whole group of a track. */
     void toggleMute (const juce::String& trackId);
@@ -503,6 +588,20 @@ public:
     int placesCome = 0;
     void setReturning (bool);
     void setScrolling (int);
+    /** With the pointer on, a click or a selection while it plays leaves the song alone: it only sets the pointer, and from there the next
+        start plays. What the loop is changed to waits for the stop as well. Personal. */
+    bool hasPointer() const                         { return preference ("pointer") == "on"; }
+    void setPointer (bool);
+    /** What a click on the timeline does: there at once, or only the pointer. */
+    void clickAt (double beat);
+    /** Set while it played and not used yet. */
+    const std::optional<double>& pointer() const    { return pointerAt; }
+    /** Where something is pasted, cut or trimmed: at the pointer if there is one, otherwise at the playback line. */
+    double editBeat() const                         { return pointerAt.value_or (getBeat()); }
+    /** The loop as it will be after the stop, or as it is. */
+    const nd::Loop& shownLoop() const               { return loopLater ? *loopLater : loop(); }
+    /** This stretch on all tracks that hold clips. */
+    void selectTime (double beat1, double beat2);
     /** Playing begins where the selection begins and stops where it ends. Personal. */
     bool playsSelection() const                     { return preference ("playSelection") == "on"; }
     void setPlaysSelection (bool);
@@ -600,16 +699,44 @@ public:
     void forgetSearchFolder (const juce::String& path);
     /** Measures the line to the host, or as the host the lines of all others one after the other, and tells the result. */
     void testLine();
+
+    // ---- a look at everybody before it begins: SETTINGS > Connection check
+    struct LineCheck { bool running = false; nd::lineTest::Result result; };
+    /** What their sound card gets at this moment. */
+    struct Signals
+    {
+        juce::String device;
+        double rate = 0, at = 0;
+        std::vector<std::pair<juce::String, float>> peaks;
+    };
+    /** Measures all lines one after the other, whoever asks. Everybody sees the results. */
+    void checkLines();
+    bool isCheckingLines() const                            { return testing || (! lines.empty() && std::any_of (lines.begin(), lines.end(), [] (auto& l) { return l.second.running; })); }
+    /** Nothing as long as nobody has measured it. */
+    const LineCheck* lineOf (int person) const              { const auto i = lines.find (person); return i != lines.end() ? &i->second : nullptr; }
+    /** Everybody's program says for a few seconds what its inputs get. */
+    void askForInputs();
+    /** 0 is me. */
+    const Signals* signalsOf (int person) const               { const auto i = theirSignals.find (person); return i != theirSignals.end() ? &i->second : nullptr; }
     void replaceMissing (const juce::String& name, const juce::File&);
     void deleteUnused (const std::vector<juce::String>& names);
 
     /** Sound, MIDI files and projects of other programs. */
     static bool canImport (const juce::File&);
+    static bool isSound (const juce::File&);
+    /** Each of them on a pad of its own, from this note on. */
+    void soundsToPads (const juce::String& rackId, int note, const juce::Array<juce::File>&);
+    /** The window with the pads of a rack. */
+    std::function<void (const juce::String& rackId)> openPads;
     void importFiles (const juce::Array<juce::File>&, const juce::String& trackId, double beat);
     void importAudio (const juce::Array<juce::File>&, juce::String trackId, double beat);
     void importProject (const juce::File&);
     /** Takes tracks over from another TORCH project, with their files. */
     void takeOver (std::shared_ptr<nd::StoredProject>, const nd::edits::Wishes&);
+    /** What this project was here just before the session of now took the place of it. Nothing without such a state. */
+    std::shared_ptr<nd::StoredProject> ownVersion() const;
+    /** Whether there is one, and it is not the same as what everybody has. */
+    bool hasOwnVersion() const;
     /** A project that is to take the place of this one: of TORCH, or of another program. */
     static bool canOpen (const juce::File&);
     std::function<void (const juce::File&)> onOpenProject;
@@ -797,6 +924,14 @@ private:
     void keysTold (int from, const juce::String& track, const juce::String& text);
     void trackLost (const juce::String& track, const juce::String& by);
     void tellRecording (bool on);
+    void couple();
+    void followMultiRec();
+    bool startsForOthers();
+    juce::String recordsWhere;              ///< the name of the colleague whose tracks my REC is for
+    bool ledRecording = false;              ///< they record because I said so, and I do not
+    bool coupled = false;                   ///< in SOLO VIEW, but on the shared transport for this one recording
+    double coupledAt = 0;
+    std::optional<double> recordLater;      ///< from there, as soon as the shared transport stands there
     void recordingTold (bool on);
 
     static constexpr const char* observerText = "YOU ARE AN OBSERVER: YOU LISTEN, WATCH AND POINT. THE HOST CAN CHANGE THAT";
@@ -805,7 +940,26 @@ private:
     void lookBeforeLoading();
     void lookIn (const juce::Array<juce::File>&, bool quiet);
     std::map<int, juce::String> lineTests;      ///< who is asked, and what they said
-    bool testing = false;
+    struct Own
+    {
+        std::shared_ptr<nd::StoredProject> project;
+        juce::Time changed;
+        juce::int64 comparedAt = -1;
+        bool differs = false;
+    };
+    mutable Own own;
+    bool testing = false, quietTest = false;
+    std::map<int, LineCheck> lines;
+    std::map<int, Signals> theirSignals;
+    std::map<int, double> inputsAsked;          ///< by whom, and when the last time
+    double inputsTold = 0;
+    /** The highest value of each channel since it was looked at, only while somebody wants to know. */
+    struct InputPeaks { std::atomic<bool> on { false }; std::array<std::atomic<float>, 64> channels {}; };
+    std::shared_ptr<InputPeaks> inputPeaks = std::make_shared<InputPeaks>();
+    void testLines();
+    void lineIs (int person, const LineCheck&);
+    void tellInputs();
+    void inputsCame (int from, const juce::String& json);
     void runLineTest (std::function<void (const nd::lineTest::Result&)>);
     void lineTested (int person, const juce::String& result);
     juce::String lineText (const nd::lineTest::Result&, const juce::String& way, const juce::String& who) const;
@@ -843,7 +997,12 @@ private:
     void keepCopy (bool now);
     void keepView();
     juce::File viewFile() const         { return shared->folder().data().getChildFile ("view.json"); }
+    /** What was said to the assistant in a project, on this computer only. */
+    static juce::File assistantFile (const juce::File& projectFolder)      { return projectFolder.getChildFile ("Data").getChildFile ("assistant.json"); }
     bool viewWasChanged = false;
+    std::optional<double> pointerAt;
+    std::optional<nd::Loop> loopLater;
+    void followPointer();
     juce::File copyFile;
     juce::int64 copiedAt = -1;
     /** While the host changes. */
@@ -976,7 +1135,21 @@ private:
     std::map<juce::String, Route> routes;
     std::map<int, std::vector<nd::EngineBridge::Input>> theirInputs;
     std::set<int> mayArm;                   ///< persons who were allowed to
+    std::map<juce::String, TheirInput> chosenThere;
+    std::map<int, Card> theirCards;
+    struct Lent { int to = 0; std::optional<juce::String> before; };
+    std::map<juce::String, Lent> lent;      ///< tracks that somebody else has armed here, and the input I had chosen
+    void giveBackInputs();
+    void cardTold (const nd::Client::Note&);
+    void askForCard (int person, const juce::String& trackId, const juce::String& input, std::function<void()> then);
     std::map<juce::String, LiveWave> liveWaves;
+    std::map<juce::String, LiveNotes> liveNotes;
+    double lastNotes = 0, allNotesSent = 0;
+    void followLiveNotes();
+    void notesCame (const juce::String& track, const juce::var&);
+    std::map<juce::String, nd::MidiRules> midiIn, midiOut;
+    std::unique_ptr<KeyPiano> piano;            ///< goes before the engine
+    void followPiano();
     double lastWave = 0, onlySince = 0;
     void applyInputs (bool again = false);
     void followStreams (std::map<juce::String, nd::InputShare::Source>& out, std::map<juce::String, nd::InputShare::Whose>& in, std::set<juce::String>& tracks);
@@ -986,6 +1159,18 @@ private:
     void waveCame (const juce::String& track, const juce::var&);
     void armWished (const nd::Client::Note&);
     void saveMap (const char* key, const juce::var&);
+    ShowSettings show;
+    std::unique_ptr<nd::ShowFeed> feed;             ///< the engine keeps a pointer to it
+    std::unique_ptr<nd::OscLink> osc;
+    std::vector<nd::ShowFeed::Entry> shownNow;
+    bool shows = false;
+    double lastShow = 0;
+    std::pair<juce::String, std::pair<double, juce::String>> oscMoves;
+    void startShow();
+    void saveShow();
+    void followShow();
+    void oscWish (const nd::OscLink::Wish&);
+    juce::String oscStep (const juce::String& what);
     void readLiveSettings();
     std::map<juce::String, juce::String> chosenInputs, chosenOutputs;
     bool recordWanted = false;

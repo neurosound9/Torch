@@ -59,7 +59,15 @@ Document reduced (const Document& d, const String& trackId, bool withPlugins)
 String digest (const Document& d)
 {
     // these came later than the first projects with frozen tracks, and nobody hears them
-    const auto text = d.fingerprint ({ "retrig", "of", "full", "inactive" });
+    std::set<String> newer { "retrig", "of", "full", "inactive", "multiRec", "rack", "pad", "padKey", "choke" };
+    // these are heard, but only where somebody has set them
+    const std::set<String> heard { "keyFrom", "sample", "side", "p8", "p9", "p10", "p11" };
+    newer.insert (heard.begin(), heard.end());
+    auto text = d.fingerprint (newer);
+    for (auto& [id, e] : d.all())
+        for (auto& key : heard)
+            if (const auto p = e.props.find (key); p != e.props.end() && (p->second.isString() ? p->second.toString().isNotEmpty() : (double) p->second != 0))
+                text << id << ' ' << key << '=' << (p->second.isString() ? p->second.toString() : String (std::llround ((double) p->second * 1.0e6))) << '\n';
     return juce::SHA256 (text.toRawUTF8(), text.getNumBytesAsUTF8()).toHexString().substring (0, 32);
 }
 }

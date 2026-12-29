@@ -226,6 +226,23 @@ Changes transpose (const Document& d, const std::vector<String>& notes, int by)
     return out;
 }
 
+Changes stepInScale (const Document& d, const std::vector<String>& notes, int by, int root, int scale)
+{
+    Changes out;
+    for (auto& id : notes)
+        if (auto* n = d.find (id); n != nullptr && n->type == "note" && by != 0)
+        {
+            auto pitch = (int) n->num ("pitch");
+            do
+                pitch += by > 0 ? 1 : -1;
+            while (pitch >= 0 && pitch <= 127 && ! isInScale (pitch, root, scale));
+            if (pitch < 0 || pitch > 127)
+                return {};
+            out.push_back (Change::set (id, { { "pitch", pitch } }));
+        }
+    return out;
+}
+
 /** The notes with the places they have in the song, the first one first. */
 static std::vector<std::pair<double, const Entity*>> inOrder (const Document& d, const std::vector<String>& notes)
 {

@@ -1,4 +1,5 @@
 #include "PluginWindow.h"
+#include "TrackTools.h"
 #include "People.h"
 #include "Touch.h"
 
@@ -23,6 +24,7 @@ public:
         on.onClick = [this] { session.perform ({ Change::set (insertId, { { "on", ! on.getToggleState() } }) }); };
         addAndMakeVisible (remove);
         addAndMakeVisible (on);
+        addChildComponent (key);
         addAndMakeVisible (*editor);
         setSize (editor->getWidth(), editor->getHeight() + barHeight);
         refresh();
@@ -33,6 +35,7 @@ public:
         if (auto* i = session.doc().find (insertId))
         {
             on.setToggleState (i->flag ("on"), dontSendNotification);
+            key.refresh();
             auto* t = session.doc().find (i->parent());
             label = t != nullptr ? t->str ("name") : String();
             if (session.isMapping())
@@ -51,7 +54,7 @@ public:
         g.fillAll (look::background);
         g.setColour (session.isMapping() ? look::cyan : look::text);
         g.setFont (look::font (11));
-        g.drawText (label, 12, 0, getWidth() - 150, barHeight, Justification::centredLeft);
+        g.drawText (label, 12, 0, getWidth() - (key.isVisible() ? 266 : 150), barHeight, Justification::centredLeft);
     }
 
     void resized() override
@@ -60,6 +63,8 @@ public:
         remove.setBounds (bar.removeFromRight (70));
         bar.removeFromRight (6);
         on.setBounds (bar.removeFromRight (44));
+        bar.removeFromRight (6);
+        key.setBounds (bar.removeFromRight (110));
         if (editor->isResizable())
             editor->setBounds (getLocalBounds().withTrimmedTop (barHeight));
     }
@@ -79,6 +84,7 @@ private:
     const String insertId;
     const std::unique_ptr<AudioProcessorEditor> editor;
     look::Button on { "ON", look::orange }, remove { "REMOVE" };
+    SidechainButton key { session, insertId };
     String label;
 };
 

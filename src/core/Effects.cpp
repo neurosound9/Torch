@@ -32,7 +32,14 @@ const std::vector<Effect>& Effect::all()
             { "MIX",       " %", 0, 100, 25, 50, 0 } } },
         { "reverb", "REVERB",
           { { "SIZE",      " %", 0, 100, 50, 50, 0 },       { "DAMP",      " %", 0, 100, 50, 50, 0 },
-            { "WIDTH",     " %", 0, 100, 100, 50, 0 },      { "MIX",       " %", 0, 100, 20, 50, 0 } } }
+            { "WIDTH",     " %", 0, 100, 100, 50, 0 },      { "MIX",       " %", 0, 100, 20, 50, 0 } } },
+        { "sampler", "SAMPLER",
+          { { "GAIN",      " dB", -36, 24, 0, -6, 1 },      { "PITCH",     " st", -48, 48, 0, 0, 0 },
+            { "FINE",      " ct", -50, 50, 0, 0, 0 },       { "START",     " %", 0, 100, 0, 50, 1 },
+            { "END",       " %", 0, 100, 100, 50, 1 },      { "ATTACK",    " ms", 0, 2000, 0, 100, 1 },
+            { "DECAY",     " ms", 1, 10000, 600, 600, 0 },  { "SUSTAIN",   " %", 0, 100, 100, 50, 0 },
+            { "RELEASE",   " ms", 1, 10000, 50, 300, 0 },   { "VELOCITY",  " %", 0, 100, 50, 50, 0 },
+            { "GATE",      "", 0, 1, 0, 0.5, 0 } }, true }
     };
     return list;
 }
@@ -58,6 +65,13 @@ std::optional<PluginRef> PluginRef::parse (const String& s)
     return PluginRef { rest.upToFirstOccurrenceOf (":", false, false).getHexValue32(), rest.fromFirstOccurrenceOf (":", false, false), s.startsWith ("vsti:") };
 }
 
+bool isInstrument (const String& id)
+{
+    if (const auto p = PluginRef::parse (id))   return p->instrument;
+    auto* e = Effect::find (id);
+    return e != nullptr && e->instrument;
+}
+
 String effectName (const String& id)
 {
     if (auto p = PluginRef::parse (id))     return p->name;
@@ -69,11 +83,10 @@ Changes edits::addInsert (const Document& d, const String& trackId, const String
 {
     auto* track = d.find (trackId);
     auto* effect = Effect::find (effectId);
-    const auto plugin = PluginRef::parse (effectId);
-    if (track == nullptr || (effect == nullptr && ! plugin))
+    if (track == nullptr || (effect == nullptr && ! PluginRef::parse (effectId)))
         return {};
 
-    const bool instrument = plugin && plugin->instrument;
+    const bool instrument = isInstrument (effectId);
     if (instrument && track->str ("kind") != "midi")
         return {};
 
@@ -81,7 +94,7 @@ Changes edits::addInsert (const Document& d, const String& trackId, const String
     Changes out;
     if (instrument)
         for (auto* i : existing)
-            if (const auto p = PluginRef::parse (i->str ("effect")); p && p->instrument)
+            if (isInstrument (i->str ("effect")))
                 out.push_back (Change::del (i->id));
 
     if (existing.size() - out.size() >= (size_t) maxInserts)
@@ -106,7 +119,6 @@ Changes edits::replaceInsert (const Document& d, const String& insertId, const S
     auto* old = d.find (insertId);
     if (old == nullptr || old->type != "insert")
         return {};
-    const auto isInstrument = [] (const String& e) { const auto p = PluginRef::parse (e); return p && p->instrument; };
     if (isInstrument (effectId) != isInstrument (old->str ("effect")))
         return {};
     Document without = d;
@@ -118,6 +130,7 @@ Changes edits::replaceInsert (const Document& d, const String& insertId, const S
         return {};
     added.back().props["order"] = old->num ("order");
     added.back().props["on"] = old->flag ("on");
+    added.back().props["keyFrom"] = old->str ("keyFrom");
     added.insert (added.begin(), Change::del (insertId));
     return added;
 }
@@ -156,12 +169,12 @@ Changes edits::placeInsert (const Document& d, const String& insertId, const Str
     auto* track = d.find (trackId);
     if (e == nullptr || e->type != "insert" || track == nullptr || track->type != "track")
         return {};
-    const auto isInstrument = [] (const Entity& i) { const auto p = PluginRef::parse (i.str ("effect")); return p && p->instrument; };
+    const auto playsIt = [] (const Entity& i) { return isInstrument (i.str ("effect")); };
     const auto there = d.insertsOf (trackId);
-    const bool same = e->parent() == trackId, instrument = isInstrument (*e);
+    const bool same = e->parent() == trackId, instrument = playsIt (*e);
     if (instrument && (same || track->str ("kind") != "midi"))
         return {};                      // a track has one, and it comes first
-    if (! instrument && ! there.empty() && isInstrument (*there.front()))
+    if (! instrument && ! there.empty() && playsIt (*there.front()))
         before = juce::jmax (1, before);
     if (same && ! copy)
     {
@@ -172,7 +185,7 @@ Changes edits::placeInsert (const Document& d, const String& insertId, const Str
     }
 
     Changes out;
-    if (instrument && ! there.empty() && isInstrument (*there.front()))
+    if (instrument && ! there.empty() && playsIt (*there.front()))
         out.push_back (Change::del (there.front()->id));
     if (there.size() - out.size() >= (size_t) maxInserts)
         return {};

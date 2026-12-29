@@ -31,6 +31,8 @@ int MidiOuts::open (const juce::String& id)
         }
     auto d = std::make_unique<Device>();
     d->id = id;
+    if (const auto p = passes.find (id); p != passes.end())
+        d->passes = p->second;
     if (onSend == nullptr)
         d->out = juce::MidiOutput::openDevice (id);
     const bool here = d->out != nullptr || onSend != nullptr;
@@ -54,6 +56,21 @@ void MidiOuts::push (int device, const juce::MidiMessage& m, double due)
     some.signal();
 }
 
+void MidiOuts::setPasses (std::map<juce::String, int> all)
+{
+    const juce::ScopedLock l (lock);
+    passes = std::move (all);
+    for (auto& d : devices)
+    {
+        const auto p = passes.find (d->id);
+        const int now = p != passes.end() ? p->second : (int) MidiRules::everything;
+        for (auto& m : d->held.leadingTo ({}))
+            if (! MidiRules::lets (now, m))
+                send (*d, m);
+        d->passes = now;
+    }
+}
+
 void MidiOuts::silence()
 {
     shouldBeSilent = true;
@@ -62,9 +79,9 @@ void MidiOuts::silence()
 
 void MidiOuts::send (Device& d, const juce::MidiMessage& m)
 {
-    const auto key = (m.getChannel() - 1) * 128 + m.getNoteNumber();
-    if (m.isNoteOn())           d.sounding.insert (key);
-    else if (m.isNoteOff())     d.sounding.erase (key);
+    if (! MidiRules::lets (d.passes, m))
+        return;
+    d.held.follow (m);
     if (onSend != nullptr)      onSend (d.id, m, monotonicMs());
     else if (d.out != nullptr)  d.out->sendMessageNow (m);
 }
@@ -75,12 +92,16 @@ void MidiOuts::run()
     {
         if (shouldBeSilent.exchange (false))
         {
-            { const auto r = fifo.read (fifo.getNumReady()); juce::ignoreUnused (r); }
-            waiting.clear();
+            {
+                const auto r = fifo.read (fifo.getNumReady());
+                r.forEach ([&] (int i) { waiting.push_back (events[(size_t) i]); });
+            }
+            // a machine that follows the clock still has to hear that it stops
+            std::erase_if (waiting, [] (auto& e) { return e.bytes[0] < 0xf0 || e.bytes[0] == 0xf8; });
             const juce::ScopedLock l (lock);
             for (auto& d : devices)
-                for (auto key : std::set<int> (d->sounding))
-                    send (*d, juce::MidiMessage::noteOff (key / 128 + 1, key % 128));
+                for (auto& m : d->held.leadingTo ({}))
+                    send (*d, m);
         }
         {
             const auto r = fifo.read (fifo.getNumReady());

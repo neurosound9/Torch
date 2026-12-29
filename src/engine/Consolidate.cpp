@@ -48,6 +48,8 @@ struct Voice
         }
         if (eq != nullptr)
             eq->process (mine, 0, n);
+        if (piece->side > 0)
+            mine.copyFrom (2 - piece->side, 0, mine, piece->side - 1, 0, n);
         const auto level = juce::Decibels::decibelsToGain (piece->gain, -200.0);
         for (int i = 0; i < n; ++i)
         {
@@ -78,7 +80,7 @@ double render (const Recipe& r, const std::map<String, juce::File>& files, const
         if (v->reader == nullptr || v->reader->sampleRate <= 0)
             return -1;
         rate = juce::jmax (rate, v->reader->sampleRate);
-        channels = juce::jmax (channels, juce::jmin (2, (int) v->reader->numChannels));
+        channels = juce::jmax (channels, p.side > 0 ? 1 : juce::jmin (2, (int) v->reader->numChannels));
         voices.push_back (std::move (v));
     }
     if (rate <= 0)
@@ -130,7 +132,7 @@ String Recipe::toText() const
     for (auto& p : pieces)
         list.add (message ("piece", { { "sound", p.sound }, { "at", p.at }, { "offset", p.offset }, { "length", p.length }, { "gain", p.gain }, { "eq", p.eq },
                                       { "fadeIn", p.fadeIn }, { "fadeOut", p.fadeOut }, { "centreIn", p.centreIn }, { "centreOut", p.centreOut },
-                                      { "curveIn", p.curveIn }, { "curveOut", p.curveOut } }));
+                                      { "curveIn", p.curveIn }, { "curveOut", p.curveOut }, { "side", p.side } }));
     return juce::JSON::toString (message ("recipe", { { "seconds", seconds }, { "title", title }, { "pieces", list } }), true);
 }
 
@@ -159,6 +161,7 @@ Recipe Recipe::read (const String& text)
             p.centreOut = number (x["centreOut"], 0.05, 0.95);
             p.curveIn = juce::jlimit (0, 3, (int) x["curveIn"]);
             p.curveOut = juce::jlimit (0, 3, (int) x["curveOut"]);
+            p.side = juce::jlimit (0, 2, (int) x["side"]);
             r.pieces.push_back (std::move (p));
         }
     return r;
@@ -204,7 +207,7 @@ Recipe recipeFor (const Document& d, const String& playlist, edits::Span span)
             continue;
         const auto sound = warp::soundOf (d, *c);
         r.pieces.push_back ({ sound.file, s.start - span.start, sound.offset, c->num ("length"), c->num ("gain"), c->num ("fadeIn"), c->num ("fadeOut"),
-                              c->num ("centreIn"), c->num ("centreOut"), (int) c->num ("curveIn"), (int) c->num ("curveOut"), c->str ("eq") });
+                              c->num ("centreIn"), c->num ("centreOut"), (int) c->num ("curveIn"), (int) c->num ("curveOut"), c->str ("eq"), (int) c->num ("side") });
     }
     // from the text, as everybody else reads it: not one digit may be different
     return Recipe::read (r.toText());

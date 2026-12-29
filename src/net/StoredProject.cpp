@@ -41,6 +41,22 @@ juce::Result StoredProject::read (const File& file, StoredProject& out)
     return juce::Result::ok();
 }
 
+File ownVersion::fileFor (const File& project)
+{
+    return project.getSiblingFile ("Backups").getChildFile (project.getFileNameWithoutExtension() + " (my version)" + ProjectFolder::extension);
+}
+
+void ownVersion::keep (const File& project, bool edited)
+{
+    const auto kept = fileFor (project);
+    if (! edited && kept.existsAsFile() && (bool) juce::JSON::parse (kept)["edited"])
+        return;
+    StoredProject now;
+    if (StoredProject::read (project, now).failed() || now.doc.tracks().empty())
+        return;
+    ProjectFolder::write (kept, now.doc, ProjectFolder::idOf (project), message ("project", { { "version", protocolVersion }, { "edited", edited } }));
+}
+
 namespace edits
 {
 std::set<String> filesFor (const Document& from, const std::vector<TrackWish>& wishes)
@@ -53,7 +69,7 @@ std::set<String> filesFor (const Document& from, const std::vector<TrackWish>& w
                 out.insert (f);
         if (w.part.plugins)
             for (auto* i : from.insertsOf (w.track))
-                for (auto* key : { "state", "origin" })
+                for (auto* key : { "state", "origin", "sample" })
                     if (const auto f = i->str (key); f.isNotEmpty())
                         out.insert (f);
     }
@@ -147,7 +163,7 @@ Changes takeOver (const Document& here, const Document& from, const Wishes& wish
             continue;
         Props p { { "name", t->str ("name") }, { "kind", t->str ("kind") }, { "colour", t->num ("colour") }, { "comment", t->str ("comment") }, { "order", order++ },
                   { "folder", busFor (t->str ("folder")) } };
-        for (auto* key : { "drums", "inQuantise", "inGrid", "inStrength", "quality" })
+        for (auto* key : { "drums", "inQuantise", "inGrid", "inStrength", "quality", "rack", "pad", "padKey", "choke" })
             p[key] = t->props.at (key);
         tracks.push_back (Change::add (place.at (t->id), "track", p));
         if (t->str ("kind") == "audio" && ! w->second->part.clips)
@@ -226,8 +242,12 @@ Changes takeOver (const Document& here, const Document& from, const Wishes& wish
                 const auto insert = newId();
                 auto p = i->props;
                 p["parent"] = id;
-                for (auto* key : { "state", "origin" })
+                for (auto* key : { "state", "origin", "sample" })
                     p[key] = called (i->str (key));
+                if (const auto key = place.find (i->str ("keyFrom")); key != place.end())
+                    p["keyFrom"] = key->second;
+                else if (scratch.find (i->str ("keyFrom")) == nullptr)
+                    p.erase ("keyFrom");
                 c.push_back (Change::add (insert, "insert", p));
                 for (auto* knob : from.childrenOfType (i->id, "param"))
                     c.push_back (Change::add (insert + "-" + knob->str ("key"), "param", { { "parent", insert }, { "key", knob->str ("key") }, { "value", knob->num ("value") } }));

@@ -38,7 +38,7 @@ std::vector<String> Session::unusedAudio()
 {
     std::set<String> used;
     for (auto& [id, e] : doc().all())
-        for (auto* key : { "file", "state", "origin", "frozen" })
+        for (auto* key : { "file", "state", "origin", "sample", "frozen" })
             if (const auto f = e.str (key); f.isNotEmpty())
                 used.insert (f);
     std::vector<String> out;

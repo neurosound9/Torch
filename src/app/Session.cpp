@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "../core/Pads.h"
 #include "../engine/PluginState.h"
 #include "../core/Freeze.h"
 #include "../core/Routing.h"
@@ -142,7 +143,18 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
     if (session->server != nullptr)
         session->nearby = std::make_unique<NearbyHost> (session->server->file().getFileNameWithoutExtension(), s.userName, session->server->getPort());
     session->inputShare = std::make_unique<InputShare> (s.address, s.userName);
-    session->audio->setInputListener ([share = session->inputShare.get()] (auto* in, int channels, int n, double rate) { share->take (in, channels, n, rate); });
+    session->audio->setInputListener ([share = session->inputShare.get(), peaks = session->inputPeaks] (auto* in, int channels, int n, double rate)
+    {
+        share->take (in, channels, n, rate);
+        if (peaks->on)
+            for (int c = 0; c < jmin (channels, (int) peaks->channels.size()); ++c)
+                if (in[c] != nullptr)
+                {
+                    const auto r = FloatVectorOperations::findMinAndMax (in[c], n);
+                    auto& top = peaks->channels[(size_t) c];
+                    top = jmax (top.load(), -r.getStart(), r.getEnd());
+                }
+    });
     if (session->server != nullptr && props.getValue ("internet") == "yes" && LinkProgram::isHere())
         session->setInternet (true);
 
@@ -189,6 +201,7 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
     for (auto [key, pencil] : { std::pair ("pencil", &session->lastPencil), std::pair ("lanePencil", &session->lanePencil) })
         if (const auto shape = session->preference (key).getIntValue(); shape > 0 && shape <= (int) Pencil::triangle)
             *pencil = (Pencil) shape;
+    session->startShow();
     session->startAssistant (props.getFile().getParentDirectory());
     session->audio->onOpening = [raw] (auto& name, int done, int all)
     {
@@ -231,6 +244,8 @@ void Session::folderChanged()
     // how this project looked here the last time
     if (const auto v = JSON::parse (viewFile()); v.hasProperty ("mixPhase"))
         view = ViewState::fromVar (v);
+    if (helper != nullptr)
+        helper->setFile (folder().isOpen() ? assistantFile (folder().root()) : File());
 }
 
 void Session::keepView()
@@ -288,7 +303,9 @@ void Session::projectCame()
         {
             // it may hold edits of its own, from when it was open without the host
             // but not when it was the host's own until a moment ago
-            const bool own = JSON::parse (file)["uids"].size() > 0 && preference ("handedOver") != shared->projectId();
+            const bool handedOver = preference ("handedOver") == shared->projectId(), own = JSON::parse (file)["uids"].size() > 0 && ! handedOver;
+            if (! handedOver)
+                ownVersion::keep (file, own);
             setPreference ("handedOver", {});
             ProjectFolder::keepOld (file);
             ProjectFolder::backUp (file);
@@ -297,7 +314,7 @@ void Session::projectCame()
                 if (f.getSize() == 0 || ! f.moveFileTo (folder().backups().getNonexistentChildFile (f.getFileNameWithoutExtension(), ".journal")))
                     f.deleteFile();
             if (own)
-                showMessage ("WHAT YOU CHANGED IN YOUR COPY ALONE IS KEPT IN ITS BACKUPS FOLDER", 12000);
+                showMessage ("WHAT YOU CHANGED IN YOUR COPY ALONE IS KEPT: PROJECT > IMPORT DATA FROM YOUR PROJECT VERSION", 12000);
         }
         folderChanged();
         copiedAt = -1;
@@ -377,6 +394,35 @@ String Session::autosaveName (Time t)
     return t.formatted (t.getYear() == now.getYear() && t.getDayOfYear() == now.getDayOfYear() ? "%H:%M" : "%d.%m.%Y %H:%M");
 }
 
+std::shared_ptr<StoredProject> Session::ownVersion() const
+{
+    const auto project = server != nullptr ? server->file() : copyFile;
+    const auto file = project == File() ? File() : ownVersion::fileFor (project);
+    if (! file.existsAsFile())
+        return {};
+    if (own.project == nullptr || own.project->file != file || own.changed != file.getLastModificationTime())
+    {
+        own = { std::make_shared<StoredProject>(), file.getLastModificationTime() };
+        if (StoredProject::read (file, *own.project).failed())
+            own.project->doc = {};
+        own.project->file = file;
+    }
+    return own.project;
+}
+
+bool Session::hasOwnVersion() const
+{
+    const auto v = ownVersion();
+    if (v == nullptr || v->doc.tracks().empty())
+        return false;
+    if (own.comparedAt != shared->sequence())
+    {
+        own.comparedAt = shared->sequence();
+        own.differs = ! v->doc.changesTo (doc()).empty();
+    }
+    return own.differs;
+}
+
 void Session::keepCopy (bool now)
 {
     if (copyFile == File() || shared->getState() == Client::State::connecting)
@@ -427,6 +473,7 @@ Session::~Session()
     internet.reset();
     inputShare->stop();
     talk.reset();
+    piano.reset();
     audio.reset();
     plugins.reset();
     shared.reset();
@@ -494,6 +541,8 @@ void Session::play()
     if (counting.on)
         return cancelCounting();
     playUntil.reset();
+    followPointer();
+    const auto from = std::exchange (pointerAt, std::nullopt).value_or (getBeat());
     if (const auto chosen = selectedBeats(); playsSelection() && ! recordWanted && ! loop().isActive() && ! chosen.isEmpty())
     {
         playFrom (chosen.getStart());
@@ -502,7 +551,59 @@ void Session::play()
     }
     // takes in a loop begin where it begins
     const bool fromStart = loop().isActive() && (recordWanted || (wantsQuickPunch() && readyToRecord()));
-    playFrom (fromStart ? loop().from : loop().contain (getBeat()));
+    playFrom (fromStart ? loop().from : loop().contain (from));
+}
+
+void Session::setPointer (bool on)
+{
+    setPreference ("pointer", on ? "on" : "");
+    if (! on)
+    {
+        pointerAt.reset();
+        if (const auto l = std::exchange (loopLater, std::nullopt))
+            setLoop (*l);
+    }
+    showMessage (on ? "WHILE IT PLAYS, A CLICK ONLY MOVES THE POINTER. THE NEXT START BEGINS THERE" : "WHILE IT PLAYS, A CLICK GOES THERE AT ONCE", 3000);
+    sendChangeMessage();
+}
+
+void Session::clickAt (double beat)
+{
+    if (! hasPointer() || ! isPlaying())
+        return locate (beat);
+    pointerAt = jmax (0.0, beat);
+    sendChangeMessage();
+}
+
+/** What was put off until it stops. */
+void Session::followPointer()
+{
+    if (loopLater && ! isPlaying() && ! recordWanted)
+        setLoop (*std::exchange (loopLater, std::nullopt));
+}
+
+void Session::selectTime (double beat1, double beat2)
+{
+    range = {};
+    const auto a = jmin (beat1, beat2), b = jmax (beat1, beat2);
+    if (b - a >= 1.0e-6)
+    {
+        selectedClip.clear();
+        selectedClips.clear();
+        selectedTracks.clear();
+        for (auto& s : shownTracks())
+        {
+            const auto lane = routing::playsNotes (*s.track) ? s.track->id : s.track->str ("kind") != "audio" || doc().activePlaylist (s.track->id) == nullptr ? String() : doc().activePlaylist (s.track->id)->id;
+            if (lane.isEmpty() || pads::isPad (doc(), s.track->id))
+                continue;
+            if (range.lanes.empty())
+                selectedTrack = s.track->id;
+            range.lanes.push_back (lane);
+            selectedTracks.insert (s.track->id);
+        }
+        range.seconds = { edits::beatsToSeconds (doc(), a), edits::beatsToSeconds (doc(), b) };
+    }
+    sendChangeMessage();
 }
 
 void Session::playFrom (double beat)
@@ -538,6 +639,7 @@ void Session::stop()
 /** The line has reached the end of the selection, or may go back now after a recording. */
 void Session::followSelectionEnd()
 {
+    followPointer();
     if (! isPlaying())
         playUntil.reset();
     else if (playUntil && getBeat() >= *playUntil)
@@ -646,6 +748,7 @@ void Session::locate (double beat)
     beat = jmax (0.0, isPlaying() ? loop().contain (beat) : beat);
     playedFrom = beat;
     playUntil.reset();
+    pointerAt.reset();
     if (follows())
     {
         shared->setTransport (isPlaying(), beat, loop());
@@ -667,7 +770,20 @@ void Session::setLoop (Loop l)
     if (recordWanted)
         return showMessage ("THE LOOP CANNOT BE CHANGED WHILE RECORDING");
     l.from = jmax (0.0, l.from);
-    if (l == loop() || mayNot())
+    if (mayNot())
+        return;
+    if (hasPointer() && isPlaying())
+    {
+        if (l == loop())
+            loopLater.reset();
+        else
+        {
+            loopLater = l;
+            showMessage ("THE LOOP CHANGES AFTER THE STOP", 2000);
+        }
+        return sendChangeMessage();
+    }
+    if (l == loop())
         return;
     const auto beat = isPlaying() ? l.contain (getBeat()) : getBeat();
     if (together)
@@ -684,7 +800,7 @@ void Session::setLoop (Loop l)
 
 void Session::toggleLoop()
 {
-    auto l = loop();
+    auto l = shownLoop();
     l.on = ! l.on;
     if (l.on)
     {
@@ -851,6 +967,8 @@ void Session::followExternal()
     const auto now = monotonicMs();
     const auto before = lead;
     lead = audio->externalClock().at (now);
+    if (const auto by = std::find_if (midiIn.begin(), midiIn.end(), [] (auto& r) { return r.second.sync; }); by != midiIn.end() && lead.running)
+        lead.at -= by->second.offset / 1000 * (lead.kind == ExternalClock::State::Kind::clock ? jmax (0.0, lead.bpm) / 60 : 1.0);
     if (before.kind != lead.kind || before.running != lead.running || std::abs (before.bpm - lead.bpm) > 0.04)
         sendChangeMessage();
     if (lead.kind == ExternalClock::State::Kind::none)
@@ -1128,8 +1246,6 @@ void Session::toggleAutomating()
 {
     if (mayNot())
         return;
-    if (areRecordsLinked() && (! armed.empty() || recordWanted || counting.on))
-        return toggleRecord();
     if (automating)
         return stopAutomating();
     for (auto i = armedLines.begin(); i != armedLines.end();)
@@ -1346,10 +1462,13 @@ void Session::timerCallback()
         peopleChanged();
     followHanding();
     followConsolidating();
+    followMultiRec();
     followHands();
     followTurned();
     followVoices();
     followLiveWaves();
+    followLiveNotes();
+    followShow();
     followFreezing();
     followTalk();
     followHandsOfOthers();
@@ -1392,6 +1511,8 @@ void Session::timerCallback()
         watchPeople();
     }
 
+    if (! inputsAsked.empty())
+        tellInputs();
     if (now - lastLevels > 35)
     {
         lastLevels = now;
@@ -1569,8 +1690,8 @@ std::vector<Session::Shown> Session::shownTracks() const
         if (closed >= 0 && p.depth > closed)
             continue;
         closed = -1;
-        const bool folder = p.track->str ("kind") == "folder", hidden = view.hiddenTracks.count (p.track->id) != 0;
-        if (folder && (hidden || view.closedFolders.count (p.track->id) != 0))
+        const bool folder = routing::holds (*p.track), hidden = view.hiddenTracks.count (p.track->id) != 0;
+        if (folder && (hidden || isClosed (*p.track)))
             closed = p.depth;
         if (! hidden)
             out.push_back ({ p.track, p.depth });
@@ -1583,6 +1704,11 @@ void Session::setShown (const String& id, bool on)
     if (on)     view.hiddenTracks.erase (id);
     else        view.hiddenTracks.insert (id);
     viewChanged();
+}
+
+bool Session::isClosed (const Entity& track) const
+{
+    return routing::holds (track) && (view.closedFolders.count (track.id) != 0) != routing::isRack (track);
 }
 
 void Session::toggleFolder (const String& id)
@@ -1831,6 +1957,7 @@ EngineBridge::Input Session::inputOf (const String& id) const
 
 void Session::applyArmed()
 {
+    giveBackInputs();
     applyInputs (true);
     shared->sendArmed (armed);          // from now on they are taken for the others
     sync();            // an armed track does not play its finished sound
@@ -1844,6 +1971,13 @@ void Session::toggleArmed (const String& id)
     if (mayNot())
         return;
     const bool on = armed.count (id) == 0;
+    if (const auto* there = theirInput (id))
+        for (auto& o : shared->getOthers())
+            if (o.name == there->person)
+            {
+                if (o.armed.count (id) != 0)    return armAt (o.id, id, {}, false);
+                if (on)                         return armThere (o.id, id);
+            }
     if (auto* owner = shared->ownerOf (id); on && owner != nullptr)
         return showMessage (owner->name.toUpperCase() + " RECORDS ON THIS TRACK" + (shared->amHost() ? ". RIGHT-CLICK THE DOT TO FREE IT" : ""));
     if (auto* t = doc().find (id); on && t != nullptr && t->flag ("freeze"))
@@ -1859,7 +1993,7 @@ void Session::toggleArmed (const String& id)
         auto* t = doc().find (i);
         if (! on)
             armed.erase (i);
-        else if (t != nullptr && ! routing::isBus (*t) && ! routing::isRemote (*t) && ! t->flag ("freeze") && shared->ownerOf (i) == nullptr && inputOf (i).id.isNotEmpty())
+        else if (t != nullptr && ! routing::isBus (*t) && ! routing::isRemote (*t) && ! pads::isPad (doc(), i) && ! t->flag ("freeze") && shared->ownerOf (i) == nullptr && inputOf (i).id.isNotEmpty())
             armed.insert (i);
     }
     applyArmed();
@@ -1868,6 +2002,8 @@ void Session::toggleArmed (const String& id)
 
 void Session::setInput (const String& track, const String& input)
 {
+    lent.erase (track);
+    chosenThere.erase (track);
     chosenInputs[track] = input;
     applyArmed();
 }
@@ -1904,7 +2040,7 @@ void Session::toggleRecord()
     const auto on = [this] { return recordWanted || counting.on; };
     const bool was = on();
     toggleRecordAlone();
-    if (! areRecordsLinked() || was == on())
+    if (! doesAutoFollow() || was == on())
         return;
     if (was)
         return stopAutomating();
@@ -1922,6 +2058,11 @@ void Session::toggleRecordAlone()
         tellRecording (false);
         return cancelCounting();
     }
+    if (ledRecording && ! recordWanted)
+    {
+        tellRecording (false);
+        return sendChangeMessage();
+    }
     if (recordWanted && ! audio->isQuickPunching())
     {
         tellRecording (false);
@@ -1930,7 +2071,7 @@ void Session::toggleRecordAlone()
     }
     if (slow)
         return showMessage ("RECORDING WORKS AT FULL SPEED ONLY");
-    if (audio->isQuickPunching())
+    if (audio->isQuickPunching() && recordsAt().isEmpty())
     {
         recordWanted = ! recordWanted;
         tellRecording (recordWanted);
@@ -1944,13 +2085,40 @@ void Session::toggleRecordAlone()
 
     for (auto i = armed.begin(); i != armed.end();)
         i = doc().find (*i) != nullptr ? std::next (i) : armed.erase (i);
+    const auto where = recordsAt();
+    const bool others = startsForOthers();
+    if (where.isNotEmpty() && ! others)
+        return showMessage (where.toUpperCase() + " HAS NO TRACK READY TO RECORD. RIGHT-CLICK THE RED DOT OF A TRACK TO SWITCH IT ON THERE", 6000);
+    if (others && ! together)
+    {
+        // first everybody's transport goes to where I am
+        const auto l = loop();
+        const auto from = isPlaying() || ! l.isActive() ? getBeat() : l.from;
+        couple();
+        shared->setTransport (false, from, l);
+        recordLater = from;
+        return;
+    }
+    if (others && (armed.empty() || where.isNotEmpty()))
+    {
+        couple();
+        if (! isPlaying())
+            play();
+        tellRecording (true);
+        return sendChangeMessage();
+    }
     if (auto* t = doc().find (selectedTrack); armed.empty() && t != nullptr && ! routing::isBus (*t))
-        toggleArmed (selectedTrack);
+    {
+        auto* rack = pads::rackOf (doc(), selectedTrack);
+        toggleArmed (rack != nullptr ? rack->id : selectedTrack);
+    }
     if (armed.empty())
         return showMessage ("PRESS R ON THE TRACK THAT YOU WANT TO RECORD");
     if (loop().isActive() && inSeconds (doc().tempo(), loop()).length() < EngineBridge::shortestRecordedLoop)
         return showMessage ("A LOOP TO RECORD IN HAS TO BE LONGER THAN 2 SECONDS");
 
+    if (others)
+        couple();
     recordWanted = true;
     recordedFrom = isPlaying() || ! loop().isActive() ? getBeat() : loop().from;
     if (audio->isPlaying())
@@ -2344,9 +2512,29 @@ void Session::share (Array<File> files, std::function<void (std::map<String, Imp
         });
 }
 
+bool Session::isSound (const File& f)       { return f.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3"); }
+
+void Session::soundsToPads (const String& rack, int note, const Array<File>& files)
+{
+    if (mayNot() || files.isEmpty())
+        return;
+    share (files, [this, rack, note, files] (auto shared)
+    {
+        std::vector<std::pair<String, String>> all;
+        for (auto& f : files)
+            if (const auto s = shared.find (f.getFullPathName()); s != shared.end())
+                all.push_back ({ s->second.name, f.getFileNameWithoutExtension() });
+        if (all.empty())
+            return showMessage ("THESE SOUNDS CANNOT BE READ");
+        const auto changes = edits::samplesToPads (doc(), rack, note, all);
+        if (! changes.empty())
+            perform (changes);
+    }, "LOADING THE SOUNDS");
+}
+
 bool Session::canImport (const File& f)
 {
-    return f.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3") || isMidiFile (f) || ImportedProject::isProject (f);
+    return isSound (f) || isMidiFile (f) || ImportedProject::isProject (f);
 }
 
 void Session::importFiles (const Array<File>& files, const String& trackId, double beat)
@@ -2478,67 +2666,26 @@ bool Session::canOpen (const File& f)       { return f.hasFileExtension (Project
 
 bool Session::isStereo (const String& trackId)
 {
-    const auto files = edits::filesOf (doc(), trackId);
-    return std::any_of (files.begin(), files.end(), [this] (auto& f) { auto* r = samplesOf (f); return r != nullptr && r->numChannels > 1; });
+    for (auto* p : doc().playlistsOf (trackId))
+        for (auto* c : doc().childrenOfType (p->id, "audio"))
+            if (auto* r = c->num ("side") == 0 ? samplesOf (c->str ("file")) : nullptr; r != nullptr && r->numChannels > 1)
+                return true;
+    return false;
 }
 
 void Session::splitToMono (const std::vector<String>& tracks)
 {
-    struct Half { File source; int channel; };
-    struct Job
-    {
-        std::map<String, edits::Sides> files;       ///< here still with the paths of the halves
-        std::map<String, Half> halves;
-        TemporaryFile folder;
-        ~Job()      { folder.getFile().deleteRecursively(); }
-    };
-    auto job = std::make_shared<Job>();
-    std::vector<String> stereo;
-    Array<File> all;
+    const auto step = "split " + newId();
     for (auto& id : tracks)
     {
         if (! isStereo (id))
             continue;
-        stereo.push_back (id);
+        std::set<String> mono;
         for (auto& f : edits::filesOf (doc(), id))
-        {
-            const auto source = soundFile (draw::soundOf (doc(), f));       // with what was drawn in it
-            if (! source.existsAsFile())
-                return showMessage ("NOT ALL FILES OF THIS TRACK ARE HERE YET");
-            auto* r = samplesOf (f);
-            if (r == nullptr || r->numChannels < 2 || job->files.count (f) != 0)
-                continue;
-            const auto name = File (folder().placeOf (f)).getFileNameWithoutExtension();
-            const auto place = job->folder.getFile().getChildFile (String (job->files.size()));
-            const auto left = place.getChildFile (name + ".L.wav"), right = place.getChildFile (name + ".R.wav");
-            job->files[f] = { left.getFullPathName(), right.getFullPathName() };
-            job->halves[left.getFullPathName()] = { source, 0 };
-            job->halves[right.getFullPathName()] = { source, 1 };
-            all.add (left);
-            all.add (right);
-        }
+            if (auto* r = samplesOf (f); r != nullptr && r->numChannels < 2)
+                mono.insert (f);
+        perform (edits::splitToMono (doc(), id, mono), step);
     }
-    if (all.isEmpty())
-        return;
-
-    share (all, [this, job, stereo] (auto shared)
-    {
-        std::map<String, edits::Sides> made;
-        for (auto& [file, paths] : job->files)
-        {
-            const auto left = shared.find (paths.left), right = shared.find (paths.right);
-            if (left == shared.end() || right == shared.end())
-                return showMessage ("THIS TRACK COULD NOT BE SPLIT: A FILE CANNOT BE READ OR WRITTEN");
-            made[file] = { left->second.name, right->second.name };
-        }
-        const auto step = "split " + newId();
-        for (auto& id : stereo)
-            perform (edits::splitToMono (doc(), id, made), step);
-    }, "SPLITTING", {}, ProjectFolder::Kind::audio, {}, [job] (const File& f)
-    {
-        const auto& half = job->halves.at (f.getFullPathName());
-        lossless::toMono (half.source, half.channel, f);
-    });
 }
 
 /** A plugin of another program's project: the same one here if possible, with its settings. */
@@ -3049,12 +3196,12 @@ void Session::splitAtCursor()
             {
                 for (auto& other : routing::partners (doc(), id))
                     clips.insert (other);
-                if (const auto s = edits::spanOf (doc(), *c), at = edits::Span { edits::beatsToSeconds (doc(), getBeat()), 0 }; at.start > s.start && at.start < s.end)
+                if (const auto s = edits::spanOf (doc(), *c), at = edits::Span { edits::beatsToSeconds (doc(), editBeat()), 0 }; at.start > s.start && at.start < s.end)
                     for (auto& lane : edits::lanesWithout (doc(), id))
-                        also (edits::cutLane (scratch, lane, getBeat()));
+                        also (edits::cutLane (scratch, lane, editBeat()));
             }
         for (auto& id : clips)
-            also (edits::split (scratch, id, getBeat()));
+            also (edits::split (scratch, id, editBeat()));
     }
     perform (all);
 }
@@ -3146,7 +3293,7 @@ std::set<String> Session::clipsAtCursor (double beat) const
 
 void Session::trimToCursor (bool end)
 {
-    const auto at = range.isEmpty() ? getBeat() : edits::secondsToBeats (doc(), end ? range.seconds.end : range.seconds.start);
+    const auto at = range.isEmpty() ? editBeat() : edits::secondsToBeats (doc(), end ? range.seconds.end : range.seconds.start);
     Changes all;
     for (auto& id : clipsAtCursor (at))
     {
@@ -3161,7 +3308,7 @@ void Session::trimToCursor (bool end)
 
 void Session::fadeToCursor (bool out)
 {
-    const auto at = range.isEmpty() ? getBeat() : edits::secondsToBeats (doc(), out ? range.seconds.start : range.seconds.end);
+    const auto at = range.isEmpty() ? editBeat() : edits::secondsToBeats (doc(), out ? range.seconds.start : range.seconds.end);
     Changes all;
     for (auto& id : clipsAtCursor (at))
         if (auto* c = doc().find (id); c->type == "audio")
@@ -3312,7 +3459,7 @@ void Session::paste()
     if (hasCopiedLine())
     {
         if (const auto to = lineUnderMouse ? lineUnderMouse : lastLine)
-            pasteLine (*to, snap (getBeat()));
+            pasteLine (*to, snap (editBeat()));
         return;
     }
     pasteClips();
@@ -3323,7 +3470,7 @@ void Session::pasteClips()
     if (clipboard.isEmpty())
         return;
     std::set<String> added;
-    perform (edits::paste (doc(), clipboard, selectedTrack, snap (getBeat()), trackOrder(), &added));
+    perform (edits::paste (doc(), clipboard, selectedTrack, snap (editBeat()), trackOrder(), &added));
     if (added.empty())
         return showMessage ("SELECT A TRACK OF THE SAME KIND TO PASTE ON");
     selectClips (added);
@@ -3511,7 +3658,7 @@ void Session::perform (Changes c, const String& mergeKey)
 bool Session::canBeFrozen (const String& id) const
 {
     auto* t = doc().find (id);
-    return t != nullptr && t->type == "track" && (t->str ("kind") == "audio" || t->str ("kind") == "midi");
+    return t != nullptr && t->type == "track" && (t->str ("kind") == "audio" || t->str ("kind") == "midi") && ! routing::isRack (*t) && ! pads::isPad (doc(), id);
 }
 
 void Session::setFrozen (const std::vector<String>& ids, bool on)
@@ -3538,7 +3685,7 @@ void Session::setFrozen (const std::vector<String>& ids, bool on)
         else if (! canFreeze (id))
         {
             const auto missing = audio->missingOn (doc(), id).joinIntoString (" AND ").toUpperCase();
-            showMessage (missing.isNotEmpty() ? "THIS TRACK NEEDS " + missing : String ("SOME AUDIO IS NOT HERE YET. TRY AGAIN IN A MOMENT"));
+            showMessage (edits::isKeyed (doc(), id) ? String ("A TRACK WITH A SIDECHAIN CAN NOT BE FROZEN: IT NEEDS THE OTHER TRACK") : missing.isNotEmpty() ? "THIS TRACK NEEDS " + missing : String ("SOME AUDIO IS NOT HERE YET. TRY AGAIN IN A MOMENT"));
         }
         else
         {
@@ -3596,10 +3743,10 @@ void Session::askForSound (const String& id)
 bool Session::canFreeze (const String& id) const
 {
     const auto part = freeze::only (doc(), id);
-    if (part.find (id) == nullptr || ! audio->missingOn (doc(), id).isEmpty())
+    if (part.find (id) == nullptr || edits::isKeyed (doc(), id) || ! audio->missingOn (doc(), id).isEmpty())
         return false;
     for (auto& [key, e] : part.all())
-        for (auto& file : e.type == "audio" ? StringArray { warp::soundOf (part, e).file } : e.type == "insert" ? StringArray { e.str ("state"), e.str ("origin") } : StringArray())
+        for (auto& file : e.type == "audio" ? StringArray { warp::soundOf (part, e).file } : e.type == "insert" ? StringArray { e.str ("state"), e.str ("origin"), e.str ("sample") } : StringArray())
             if (file.isNotEmpty() && ! soundFile (file).existsAsFile())
                 return false;
     return true;
@@ -3611,6 +3758,25 @@ void Session::noteArrived (const Client::Note& n)
         return keysTold (n.from, n.track, n.text);
     if (n.what == "record")
         return recordingTold (n.text == "on");
+    if (n.what == "card?" || n.what == "card" || n.what == "connect")
+        return cardTold (n);
+    if (n.what == "signals?")
+    {
+        inputsAsked[n.from] = monotonicMs();
+        return tellInputs();
+    }
+    if (n.what == "signals")
+        return inputsCame (n.from, n.text);
+    if (n.what == "checkLines")
+        return server != nullptr ? checkLines() : void();
+    if (n.what == "line")
+    {
+        const auto* p = shared->personCalled (n.from);
+        const auto v = JSON::parse (n.text);
+        if (p != nullptr && p->host)
+            lineIs (v["person"], { (bool) v["running"], lineTest::Result::fromVar (v["result"]) });
+        return;
+    }
     if (n.what == "typing")
     {
         typing[n.from] = monotonicMs();

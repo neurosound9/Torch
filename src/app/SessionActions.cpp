@@ -149,6 +149,36 @@ void Session::testLine()
             showReport ("Test of the line", lineText (r, healthOf (0).way, "the host"), {});
         });
     }
+    quietTest = false;
+    testLines();
+}
+
+void Session::checkLines()
+{
+    if (testing)
+        return;
+    if (server == nullptr)
+    {
+        if (shared->getState() != Client::State::online)
+            return showMessage ("THERE IS NO CONNECTION TO THE HOST AT THE MOMENT");
+        return shared->sendNote (0, "checkLines", {});
+    }
+    quietTest = true;
+    testLines();
+}
+
+/** What a line can do is known now, or it is being measured. The host tells everybody. */
+void Session::lineIs (int person, const LineCheck& check)
+{
+    lines[person] = check;
+    if (server != nullptr)
+        shared->sendNote (0, "line", {}, JSON::toString (message ("line", { { "person", person }, { "running", check.running }, { "result", check.result.toVar() } }), true));
+    sendChangeMessage();
+}
+
+/** The host's side: one line after the other. */
+void Session::testLines()
+{
     lineTests.clear();
     for (auto& o : shared->getOthers())
         lineTests[o.id] = {};
@@ -157,6 +187,7 @@ void Session::testLine()
     // one after the other, or they would share the line
     testing = true;
     showMessage ("MEASURING THE LINES OF ALL OTHERS, ABOUT 15 SECONDS EACH...", 60000);
+    lineIs (lineTests.begin()->first, { true, {} });
     shared->sendNote (lineTests.begin()->first, "testLine", {});
     Timer::callAfterDelay (60000 * (int) lineTests.size(), [weak = WeakReference<Session> (this)] { if (weak != nullptr && weak->testing && weak->server != nullptr) weak->showLineTests(); });
 }
@@ -174,10 +205,14 @@ void Session::lineTested (int person, const String& result)
     if (! testing || lineTests.count (person) == 0)
         return;
     const auto* p = shared->personCalled (person);
+    lineIs (person, { false, lineTest::Result::fromVar (JSON::parse (result)) });
     lineTests[person] = lineText (lineTest::Result::fromVar (JSON::parse (result)), healthOf (person).way, p != nullptr ? p->name : String ("Somebody who has left"));
     for (auto& [id, text] : lineTests)
         if (text.isEmpty() && shared->personCalled (id) != nullptr)
+        {
+            lineIs (id, { true, {} });
             return shared->sendNote (id, "testLine", {});
+        }
     showLineTests();
 }
 
@@ -185,10 +220,58 @@ void Session::showLineTests()
 {
     testing = false;
     showMessage ("THE LINES HAVE BEEN MEASURED");
+    for (auto& [id, check] : std::map<int, LineCheck> (lines))
+        if (check.running)
+            lineIs (id, {});            // no answer
+    if (quietTest)
+        return;
     StringArray all;
     for (auto& [id, text] : lineTests)
         all.add (text.isNotEmpty() ? text : String ("No answer from ") + (shared->personCalled (id) != nullptr ? shared->personCalled (id)->name : String ("somebody who has left")));
     showReport ("Test of the line", all.joinIntoString ("\n\n"), {});
+}
+
+//============================================================================== what comes in at everybody's sound card
+void Session::askForInputs()
+{
+    inputsAsked[0] = monotonicMs();
+    shared->sendNote (0, "signals?", {});
+    tellInputs();
+}
+
+/** To those who asked a moment ago. */
+void Session::tellInputs()
+{
+    const auto now = monotonicMs();
+    std::erase_if (inputsAsked, [now] (auto& a) { return now - a.second > 4000; });
+    inputPeaks->on = ! inputsAsked.empty();
+    if (inputsAsked.empty() || now - inputsTold < 150)
+        return;
+    inputsTold = now;
+    std::array<float, 64> peaks;
+    for (size_t c = 0; c < peaks.size(); ++c)
+        peaks[c] = inputPeaks->channels[c].exchange (0);
+    Array<var> all;
+    for (auto& i : inputs())
+        if (! i.midi && ! i.stereo && all.size() < 32)
+            if (const auto c = audio->channelsOf (i.id); c.size() == 1 && isPositiveAndBelow (c[0], (int) peaks.size()))
+                all.add (message ("input", { { "name", i.name }, { "peak", std::round (peaks[(size_t) c[0]] * 1000) / 1000 } }));
+    auto* device = audio->devices().getCurrentAudioDevice();
+    const auto text = JSON::toString (message ("inputs", { { "device", device != nullptr ? device->getName() : String() }, { "rate", device != nullptr ? device->getCurrentSampleRate() : 0.0 }, { "all", all } }), true);
+    for (auto& [who, when] : inputsAsked)
+        if (who == 0)   inputsCame (0, text);
+        else            shared->sendNote (who, "signals", {}, text);
+}
+
+void Session::inputsCame (int from, const String& json)
+{
+    const auto v = JSON::parse (json);
+    Signals all { v["device"].toString().substring (0, 80), v["rate"], monotonicMs(), {} };
+    if (auto* a = v["all"].getArray())
+        for (auto& i : *a)
+            if (all.peaks.size() < 32)
+                all.peaks.push_back ({ i["name"].toString().substring (0, 40), jlimit (0.0f, 4.0f, (float) i["peak"]) });
+    theirSignals[from] = std::move (all);
 }
 
 /** "to" and "from" as the one sees it who measured, which is always the guest. */

@@ -22,6 +22,9 @@ bool isInactive (const Document& d, const String& trackId)
     return false;
 }
 
+bool playsNotes (const Entity& t)     { return t.type == "track" && t.str ("kind") == "midi"; }
+bool isRack (const Entity& t)         { return playsNotes (t) && t.flag ("rack"); }
+bool holds (const Entity& t)          { return t.type == "track" && (t.str ("kind") == "folder" || isRack (t)); }
 bool isRemote (const Entity& t)       { return t.type == "track" && t.str ("kind") == "remote"; }
 
 bool isBus (const Entity& t)
@@ -33,7 +36,7 @@ bool isBus (const Entity& t)
 static const Entity* folder (const Document& d, const String& id)
 {
     auto* f = d.find (id);
-    return f != nullptr && f->type == "track" && f->str ("kind") == "folder" ? f : nullptr;
+    return f != nullptr && f->type == "track" && holds (*f) ? f : nullptr;
 }
 
 String folderOf (const Document& d, const String& trackId)
@@ -107,6 +110,9 @@ bool Graph::reaches (const String& from, const String& to) const
         for (auto* s : sends)
             if (s->parent() == at)
                 queue.push_back (s->str ("to"));
+        for (auto* i : keyed)
+            if (i->str ("keyFrom") == at)
+                queue.push_back (i->parent());
     }
     return false;
 }
@@ -129,6 +135,16 @@ Graph resolve (const Document& d)
         for (auto* s : d.childrenOfType (t->id, "send"))
             if (const auto to = s->str ("to"); isBusId (to) && to != Document::masterId && ! g.reaches (to, t->id))
                 g.sends.push_back (s);
+    const auto keysOf = [&] (const String& id)
+    {
+        for (auto* i : d.insertsOf (id))
+            if (const auto from = i->str ("keyFrom"); from.isNotEmpty() && from != Document::masterId)
+                if (auto* t = d.find (from); t != nullptr && t->type == "track" && ! isRemote (*t) && ! g.reaches (id, from))
+                    g.keyed.push_back (i);
+    };
+    for (auto* t : tracks)
+        keysOf (t->id);
+    keysOf (Document::masterId);
     return g;
 }
 
@@ -224,6 +240,26 @@ Changes setOutput (const Document& d, const String& trackId, const String& busId
     return { Change::set (trackId, { { "output", busId } }) };
 }
 
+bool isKeyed (const Document& d, const String& trackId)
+{
+    const auto inserts = d.insertsOf (trackId);
+    return std::any_of (inserts.begin(), inserts.end(), [] (auto* i) { return i->str ("keyFrom").isNotEmpty(); });
+}
+
+Changes setSidechain (const Document& d, const String& insertId, const String& trackId)
+{
+    auto* i = d.find (insertId);
+    if (i == nullptr || i->type != "insert" || i->str ("keyFrom") == trackId)
+        return {};
+    auto scratch = d;
+    const Changes c { Change::set (insertId, { { "keyFrom", trackId } }) };
+    scratch.apply ({ "scratch", {}, c });
+    const auto keyed = resolve (scratch).keyed;
+    if (trackId.isNotEmpty() && std::none_of (keyed.begin(), keyed.end(), [&] (auto* k) { return k->id == insertId; }))
+        return {};
+    return c;
+}
+
 Changes moveSend (const Document& d, const String& sendId, const String& busId)
 {
     auto* s = d.find (sendId);
@@ -304,8 +340,10 @@ Changes moveTracks (const Document& d, std::vector<String> tracks, const String&
 {
     tracks = outermost (d, tracks);
     auto* f = d.find (into);
-    if (into.isNotEmpty() && (f == nullptr || f->str ("kind") != "folder"))
+    if (into.isNotEmpty() && (f == nullptr || f->type != "track" || ! holds (*f)))
         return {};
+    if (f != nullptr && isRack (*f) && std::any_of (tracks.begin(), tracks.end(), [&] (auto& t) { auto* e = d.find (t); return e == nullptr || ! playsNotes (*e) || isRack (*e) || e->num ("pad") < 0; }))
+        return {};                          // only pads go into a rack
     for (auto& t : tracks)
         if (t == into || has (inside (d, t), into) || has (inside (d, t), before))
             return {};
@@ -366,7 +404,9 @@ Changes putInFolder (const Document& d, const std::vector<String>& chosen, const
     if (newFolderId != nullptr)
         *newFolderId = id;
 
-    const auto around = tracks.empty() ? String() : folderOf (d, tracks.front());
+    auto around = tracks.empty() ? String() : folderOf (d, tracks.front());
+    if (auto* r = d.find (around); r != nullptr && isRack (*r))
+        around = folderOf (d, around);      // there are only pads in a rack
     auto scratch = d;
     Changes out { Change::add (id, "track", { { "name", name }, { "kind", "folder" }, { "folder", around }, { "colour", (double) (d.tracks().size() % 6) },
                                               { "order", (double) d.tracks().size() } }) };
@@ -384,9 +424,16 @@ Changes putInFolder (const Document& d, const std::vector<String>& chosen, const
     return out;
 }
 
-Changes deleteTracks (const Document& d, const std::vector<String>& tracks)
+Changes deleteTracks (const Document& d, const std::vector<String>& chosen)
 {
     Changes out;
+    // the pads are nothing without their rack
+    auto tracks = chosen;
+    for (auto& id : chosen)
+        if (auto* t = d.find (id); t != nullptr && isRack (*t))
+            for (auto& pad : inside (d, id))
+                if (! has (tracks, pad))
+                    tracks.push_back (pad);
     for (auto* t : d.tracks())
         if (! has (tracks, t->id))
         {
@@ -485,7 +532,7 @@ std::set<String> filesOf (const Document& d, const String& trackId)
     return out;
 }
 
-Changes splitToMono (const Document& d, const String& trackId, const std::map<String, Sides>& made)
+Changes splitToMono (const Document& d, const String& trackId, const std::set<String>& mono)
 {
     auto* original = d.find (trackId);
     if (original == nullptr || original->type != "track" || original->str ("kind") != "audio")
@@ -524,9 +571,9 @@ Changes splitToMono (const Document& d, const String& trackId, const std::map<St
             {
                 auto cp = c->props;
                 cp["parent"] = list;
-                if (auto m = made.find (c->str ("file")); m != made.end())
+                if (mono.count (c->str ("file")) == 0 && c->num ("side") == 0)
                 {
-                    cp["file"] = left ? m->second.left : m->second.right;
+                    cp["side"] = left ? 1 : 2;
                     cp["name"] = c->str ("name") + side;
                 }
                 inside.push_back (Change::add (newId(), "audio", cp));

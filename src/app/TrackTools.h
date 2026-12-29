@@ -62,6 +62,18 @@ private:
     void showGroups();
 };
 
+/** Shows and chooses which track feeds the sidechain input of a plugin. Only visible for those that have one. */
+class SidechainButton : public look::Button
+{
+public:
+    SidechainButton (Session&, juce::String insertId);
+    void refresh();
+
+private:
+    Session& session;
+    const juce::String insertId;
+};
+
 /** Notes about a track, for everybody. */
 class CommentBox : public juce::TextEditor
 {
@@ -83,6 +95,14 @@ namespace tracks
 juce::String nameOf (const Session&, const juce::String& id);
 /** Adds a track of a kind below the selected one, in its folder. */
 juce::String add (Session&, const juce::String& kind);
+/** The tracks that can feed the sidechain input of an insert, to choose one. */
+juce::PopupMenu sidechainMenu (Session&, const juce::String& insertId);
+/** Several at once, in one step. "stereo": what audio tracks record from. Returns the first one. */
+juce::String addSeveral (Session&, const juce::String& kind, int count, bool stereo);
+/** A small window for that. */
+void askForSeveral (Session&);
+/** Asks for a file. "fromStart": it begins with the song, not with the first of the clips. */
+void exportMidi (Session&, const std::vector<juce::String>& clips, bool fromStart);
 /** Every kind there is, to choose one. */
 juce::PopupMenu newMenu (Session&);
 void addNewTo (juce::PopupMenu&, Session&);
