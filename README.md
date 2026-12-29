@@ -66,6 +66,17 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - Track freeze, MIDI mapping, Ableton Link, and following external MIDI Clock and MTC
 - Rendering of mix, tracks and buses to WAV, FLAC or MP3, with LUFS or peak targets and a true-peak report
 
+## TouchDesigner
+
+TORCH feeds TouchDesigner on the same computer directly, so visuals can follow the session without OSC setup or virtual sound cards:
+
+- the sound of every track and the master, up to 64 tracks
+- notes and controllers
+- bar and position
+- volume, pan, mute and solo
+
+Open **SETTINGS > TouchDesigner...**, press **INSTALL PLUGIN**, restart TouchDesigner, press **SEND TO TOUCHDESIGNER** in TORCH and add the **Torch** CHOP. Details are in the [manual](docs/MANUAL.md#touchdesigner). The plugin's source is in [touchdesigner/](touchdesigner/).
+
 ## Moving projects
 
 | Direction | Formats |
