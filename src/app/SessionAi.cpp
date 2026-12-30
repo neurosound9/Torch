@@ -51,7 +51,8 @@ struct Session::Desk : ai::Desk
     {
         std::vector<Plugin> out;
         for (auto& e : Effect::all())
-            out.push_back ({ e.id, e.name });
+            if (e.instrument)                       // the old effects only play on in projects that have them
+                out.push_back ({ e.id, e.name });
         for (auto& i : s.library().all())
             out.push_back ({ i.ref.toString(), i.ref.name });
         return out;
@@ -252,6 +253,13 @@ void Session::talkToAssistant()
     if (! ears->isHere())
         return helper->tell ("To understand speech, TORCH needs the Whisper model once: " + String (ai::Speech::megabytes) + " MB from Hugging Face. After that everything stays on this computer.", Help::speechModel);
 
+    withVoiceDevice ([this] { beginTalking(); });
+}
+
+void Session::beginTalking()
+{
+    if (talking)
+        return;
     const auto error = talk->open (voiceDevice().get());
     auto* device = talk->devices().getCurrentAudioDevice();
     if (device == nullptr || device->getActiveInputChannels().isZero())

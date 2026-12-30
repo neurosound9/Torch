@@ -31,6 +31,30 @@ struct ToolWindow : DocumentWindow
     std::function<void()> onClose;
 };
 
+/** A line in a menu that says more when the mouse rests on it. */
+struct ToldItem : PopupMenu::CustomComponent, SettableTooltipClient
+{
+    static void add (PopupMenu& m, const String& text, bool ticked, const String& more, std::function<void()> action)
+    {
+        PopupMenu::Item i (text);
+        i.action = std::move (action);
+        auto* c = new ToldItem (text, ticked);
+        c->setTooltip (more);
+        look::tellsMore (*c);
+        i.customComponent = c;
+        m.addItem (std::move (i));
+    }
+    ToldItem (const String& t, bool on) : text (t), ticked (on) {}
+    void getIdealSize (int& w, int& h) override     { getLookAndFeel().getIdealPopupMenuItemSize (text, false, 0, w, h); }
+    void paint (Graphics& g) override
+    {
+        getLookAndFeel().drawPopupMenuItem (g, getLocalBounds().withX (-2), false, true, isItemHighlighted(), ticked, false, text, {}, nullptr, nullptr);
+    }
+    const String text;
+    const bool ticked;
+    look::Tips tips { nullptr, 600 };           // the one of the main window says nothing over a menu
+};
+
 class AboutPage : public Component
 {
 public:
@@ -40,7 +64,7 @@ public:
         auto r = getLocalBounds().reduced (26, 22);
         g.fillAll (look::background);
         look::drawTorch (g, r.withWidth (84).withHeight (84).withX (r.getRight() - 84).toFloat());
-        look::drawLogo (g, r.removeFromTop (46), 26);
+        look::drawLogo (g, r.removeFromTop (46), 26, true);
         r.removeFromTop (6);
         const auto line = [&] (const String& text, float size, Colour colour, int height, bool bold = true)
         {
@@ -49,7 +73,7 @@ public:
             g.drawText (text, r.removeFromTop (height), Justification::centredLeft);
         };
         line ("MUDAW: Multi User Digital Audio Workstation", 13, look::text, 22);
-        line ("Make music in coop", 13, look::orange, 22);
+        line ("Make music in coop", 13, look::lit, 22);
         line ("Version " + JUCEApplication::getInstance()->getApplicationVersion() + ", " + String (__DATE__).replace ("  ", " "), 11, look::dim, 20, false);
         r.removeFromTop (14);
 
@@ -63,13 +87,13 @@ public:
                                    std::pair ("Opens", "Pro Tools, Reaper, Ableton Live, Studio One and FL Studio projects, Cubase and Bitwig through DAWproject"),
                                    std::pair ("Exports", "audio and AAF") })
         {
-            text.append (String (what) + ": ", bold, look::orange);
+            text.append (String (what) + ": ", bold, look::lit);
             text.append (String (how) + "\n", plain, look::text);
         }
         text.draw (g, r.withTrimmedBottom (44).toFloat());
         g.setColour (look::dim);
         g.setFont (look::font (11, false));
-        g.drawFittedText ("GNU GPL v3. Made with JUCE, Tracktion Engine, Opus, OpenH264, Whisper, RNNoise, LAME, iroh and Ableton Link.",
+        g.drawFittedText ("GNU GPL v3. Made with JUCE, Tracktion Engine, Opus, OpenH264, Whisper, RNNoise, LAME, iroh, Ableton Link, Space Grotesk, Geist Mono and IBM Plex Mono.",
                           r.removeFromBottom (32), Justification::bottomLeft, 2);
     }
 };
@@ -83,11 +107,53 @@ public:
     {
         addAndMakeVisible (daw);
         startTimer (500);
-        s.voice().open (s.voiceDevice().get());     // also for those who only talk to the assistant
-        if (s.voice().isOpen())
+        addChildComponent (retry);
+        retry.onClick = [this]
         {
-            voice = std::make_unique<AudioDeviceSelectorComponent> (s.voice().devices(), 1, 2, 1, 2, false, false, true, true);
-            addAndMakeVisible (*voice);
+            nd::DeviceGuard::get().retry();
+            session.engine().devices().getCurrentDeviceTypeObject()->scanForDevices();
+            tried = false;
+            showVoice();
+        };
+        showVoice();
+    }
+
+    /** The device is tried in a second copy of TORCH before it is opened here. */
+    void showVoice()
+    {
+        if (session.voice().isOpen())
+            return openVoice();
+        session.withVoiceDevice ([safe = SafePointer<AudioPage> (this)] { if (safe != nullptr) safe->openVoice(); });
+    }
+
+    void openVoice()
+    {
+        if (opened)
+            return;
+        opened = true;
+        session.voice().open (session.voiceDevice().get());     // also for those who only talk to the assistant
+        showChoice();
+    }
+
+    void showChoice()
+    {
+        if (voice != nullptr)
+            return;
+        voice = std::make_unique<AudioDeviceSelectorComponent> (session.voice().devices(), 1, 2, 1, 2, false, false, true, true);
+        addAndMakeVisible (*voice);
+        layOut();
+    }
+
+    /** What does not work can be seen in the lists, and not be chosen. */
+    static void greyOut (Component& in, const StringArray& names)
+    {
+        for (auto* c : in.getChildren())
+        {
+            if (auto* box = dynamic_cast<ComboBox*> (c))
+                for (int i = 0; i < box->getNumItems(); ++i)
+                    if (const bool bad = names.contains (box->getItemText (i)); bad == box->isItemEnabled (box->getItemId (i)))
+                        box->setItemEnabled (box->getItemId (i), ! bad);
+            greyOut (*c, names);
         }
     }
 
@@ -95,7 +161,8 @@ public:
     {
         session.saveDevices();
         voice.reset();
-        session.voice().close();
+        if (opened)
+            session.voice().close();
         session.inputsChanged();
     }
 
@@ -106,24 +173,46 @@ public:
         look::drawPanel (g, Rectangle<int> (8, 8, half - 12, getHeight() - 16).toFloat());
         look::drawPanel (g, Rectangle<int> (half + 4, 8, half - 12, getHeight() - 16).toFloat());
         g.setFont (look::font (12));
-        g.setColour (look::orange);
+        g.setColour (look::lit);
         g.fillEllipse (24, 27, 6, 6);
-        g.setColour (look::green);
+        g.setColour (look::lit);
         g.fillEllipse ((float) half + 20, 27, 6, 6);
         g.setColour (look::text);
         g.drawText ("DAW", 38, 20, 200, 20, Justification::left);
         auto& engine = session.engine();
-        g.setColour (engine.getDropouts() > 0 ? look::orange : look::dim);
+        g.setColour (engine.getDropouts() > 0 ? look::lit : look::dim);
         g.drawText ("LOAD " + String (roundToInt (engine.devices().getCpuUsage() * 100)) + "%    DROPOUTS " + String (engine.getDropouts()), half - 260, 20, 240, 20, Justification::right);
         g.setColour (look::text);
-        g.drawText ("VOICE CHAT AND AI", half + 34, 20, 200, 20, Justification::left);
+        g.drawText ("VOICE CHAT AND AI", half + 34, 20, 140, 20, Justification::left);
+        const auto bad = Session::leftOutDevices();
+        g.setColour (bad.isNotEmpty() ? look::lit : look::dim);
+        if (bad.isNotEmpty())
+            g.drawText ("DRIVER ERROR: " + bad, half + 170, 20, half - 262, 20, Justification::right, true);
+        else if (session.isCheckingVoice())
+            g.drawText ("TRYING THE DEVICE...", half + 170, 20, half - 190, 20, Justification::right);
     }
 
     void resized() override                             { layOut(); }
     void childBoundsChanged (Component*) override       { layOut(); }
 
 private:
-    void timerCallback() override       { repaint (0, 16, getWidth() / 2, 28); }
+    void timerCallback() override
+    {
+        repaint (0, 16, getWidth(), 28);
+        const auto bad = StringArray::fromTokens (Session::leftOutDevices(), ",", {});
+        StringArray names;
+        for (auto& b : bad)
+            names.add (b.trim());
+        retry.setVisible (! names.isEmpty());
+        if (voice == nullptr && ! names.isEmpty() && ! session.isCheckingVoice() && ! std::exchange (tried, true))
+        {
+            // the lists are there all the same, to choose something else
+            opened = true;
+            session.voice().open (session.voiceDevice().get());
+            showChoice();
+        }
+        greyOut (*this, names);
+    }
 
     void layOut()
     {
@@ -131,15 +220,17 @@ private:
             return;
         const ScopedValueSetter<bool> guard (busy, true);
         const auto half = getWidth() / 2;
+        retry.setBounds (getWidth() - 80, 18, 60, 22);
         daw.setBounds (16, 48, half - 32, 3000);
         if (voice != nullptr)
             voice->setBounds (half + 12, 48, half - 32, 3000);
         setSize (getWidth(), jmax (daw.getBottom(), voice != nullptr ? voice->getBottom() : 0) + 8);
     }
 
-    bool busy = false;
+    bool busy = false, opened = false, tried = false;
     Session& session;
     AudioDeviceSelectorComponent daw;
+    look::Button retry { "RETRY", look::lit, "Forget that these devices hang or crash, and try them again. Good after their driver was installed anew" };
     std::unique_ptr<AudioDeviceSelectorComponent> voice;
 };
 
@@ -189,7 +280,7 @@ private:
 Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), timeline (*session), clipEq (*session), menuBar (&commands)
 {
     for (auto* c : std::initializer_list<Component*> { &timeline, &menuBar, &invite, &voiceButton, &chat, &mic, &toStart, &stopButton, &playButton, &recButton, &lineRec, &click, &follow, &tempo,
-                                                       &grid, &viewButton, &mix, &outside, &outsideDrawer, &lineButton, &lineDrawer, &pencil, &shapes })
+                                                       &grid, &viewButton, &mix, &outside, &outsideDrawer, &lineButton, &lineDrawer, &pencil, &shapes, &chosen })
         addAndMakeVisible (c);
     videos = std::make_unique<Videos> (*session, *this);
     videos->onKey = [this] (const KeyPress& k) { return keyPressed (k); };
@@ -203,15 +294,13 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     outside.onClick = [this] { slide (outsideDrawer); };
     lineDrawer.add (loop, 36);
     lineDrawer.add (returns, 52);
-    lineDrawer.add (pages, 39);
     lineDrawer.add (centre, 50);
     lineDrawer.add (selectionOnly, 63);
     lineDrawer.add (pointer, 56);
     pointer.onClick = [this] { session->setPointer (! session->hasPointer()); };
     lineButton.onClick = [this] { slide (lineDrawer); };
-    returns.onClick = [this] { session->setReturning (! session->place.returns); };
-    pages.onClick = [this] { session->setScrolling (session->place.scroll == 1 ? 0 : 1); };
-    centre.onClick = [this] { session->setScrolling (session->place.scroll == 2 ? 0 : 2); };
+    returns.onClick = [this] { session->setReturning (! session->modes.returns); };
+    centre.onClick = [this] { session->setScrolling (session->modes.scroll == 2 ? 1 : 2); };
     selectionOnly.onClick = [this] { session->setPlaysSelection (! session->playsSelection()); };
     for (auto* d : std::initializer_list<look::Drawer*> { &shapes, &outsideDrawer, &lineDrawer })
         d->onMove = [this] { layOutBar(); };
@@ -289,6 +378,12 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
         for (auto& o : session->client().getOthers())
             if (! o.observer)
                 m.addItem ("Only at " + o.name, true, there == o.name, [this, name = o.name, was = there == o.name] { session->setRecordsAt (was ? String() : name); });
+        const auto room = session->listensAt();
+        m.addSeparator();
+        ToldItem::add (m, "LATENCY SHIFT LOCAL" + (room.isNotEmpty() ? ", heard from " + room : String()), room.isNotEmpty(),
+                         "For people in one room who listen to one computer and record on several: every take is placed by what sounded from that computer. "
+                         "The one who ticks it is the one who is heard. Leave it off when everybody listens to their own TORCH.",
+                         [this, on = room.isEmpty()] { session->setLatencyShift (on); });
         m.addSectionHeader ("HOW ALL TRACKS RECORD");
         addRecordModes (m, *session, {});
         const auto tracks = session->doc().tracks();
@@ -312,8 +407,10 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
         else                    toggleClickPanel();
     };
     follow.onChange = [this] (int i) { session->setTogether (i == 0); refresh(); };
-    follow.onRightClick = [this] (int i) { if (i == 1) aloneMenu().showMenuAsync (PopupMenu::Options().withTargetComponent (follow)); };
-    external.onClick = [this] { session->setExternal (! session->isExternal()); };
+    follow.onRightClick = [this] (int i) { (i == 1 ? aloneMenu() : offerMenu()).showMenuAsync (PopupMenu::Options().withTargetComponent (follow)); };
+    addChildComponent (offerCard);
+    chosen.onUnit = [this] (int unit) { session->setPreference ("chosenUnit", String (unit)); timerCallback(); };
+    external.onClick = [this] { session->setMidiSync (! session->isMidiSync()); };
     link.onClick = [this] { session->setLink (! session->engine().isLinkOn()); };
     voiceButton.onClick = [this]
     {
@@ -338,11 +435,11 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     for (auto& [button, key] : std::initializer_list<std::pair<Component*, const char*>> { { &playButton, "play" }, { &recButton, "record" }, { &click, "click" }, { &toStart, "start" }, { &loop, "loop" } })
         setMidiTarget (*button, { {}, key });
 
-    tempo.setFont (look::font (14));
+    tempo.setFont (look::mono (13));
     tempo.setEditable (true);
     tempo.setJustificationType (Justification::centred);
     tempo.setColour (Label::backgroundColourId, look::control);
-    tempo.setTooltip ("Tempo, for everybody. Pull it up or down, with Ctrl in tenths, or click to type. Green: it follows the curve, which CLICK shows on the timeline");
+    tempo.setTooltip ("Tempo, for everybody. Pull it up or down, with Ctrl in tenths, or click to type. If the tempo changes on the way, this is the one at the line; CLICK shows the curve on the timeline");
     tempo.onTextChange = [this]
     {
         if (const auto bpm = tempo.getText().replaceCharacter (',', '.').getDoubleValue(); bpm >= 20 && bpm <= 400)
@@ -426,7 +523,6 @@ Workspace::~Workspace()
     mixer.reset();
     audioWindow.reset();
     midiDevicesWindow.reset();
-    oscWindow.reset();
     touchDesignerWindow.reset();
     checkWindow.reset();
     padsWindow.reset();
@@ -498,7 +594,7 @@ void Workspace::tellMixer()
 
 void Workspace::followMixer()
 {
-    if (! session->isTogether() || std::exchange (seenPlace, session->placesCome) == session->placesCome
+    if (std::exchange (seenPlace, session->placesCome) == session->placesCome
         || (session->place.mixer == (mixer != nullptr) && session->place.keys.open == (midiEditor != nullptr)))
         return;
     MessageManager::callAsync ([safe = SafePointer<Workspace> (this)]
@@ -711,7 +807,7 @@ int Workspace::topHeight() const        { return folded ? menuHeight : headerHei
 std::vector<Component*> Workspace::headerControls()
 {
     return { &invite, &voiceButton, &chat, &toStart, &stopButton, &playButton, &recButton, &lineRec, &click, &follow, &tempo,
-             &grid, &viewButton, &mix, &pencil, &shapes, &outside, &outsideDrawer, &lineButton, &lineDrawer };
+             &grid, &viewButton, &mix, &pencil, &shapes, &outside, &outsideDrawer, &lineButton, &lineDrawer, &chosen };
 }
 
 void Workspace::setFolded (bool on)
@@ -834,6 +930,77 @@ std::optional<Point<float>> Workspace::pointFor (const var& v)
     return moved (timeline.pointFor (v), timeline);
 }
 
+PopupMenu Workspace::offerMenu()
+{
+    PopupMenu m;
+    if (session->isOffering())
+        m.addItem ("Waiting for the answers to your view...", false, false, nullptr);
+    else
+        m.addItem ("OFFER MY VIEW", ! session->isTogether() && ! session->isObserver(), false, [this] { session->offerMyView(); });
+    m.addSeparator();
+    m.addItem (session->isTogether() ? "From SOLO VIEW: those in FULL COOP are asked to take the view that you have there"
+                                     : "Those in FULL COOP are asked to take your view. Who does not want it goes to SOLO VIEW", false, false, nullptr);
+    return m;
+}
+
+Workspace::OfferCard::OfferCard (Workspace& w) : owner (w)
+{
+    addAndMakeVisible (take);
+    addAndMakeVisible (leave);
+    take.onClick = [this] { owner.session->answerOffer (true); };
+    leave.onClick = [this] { owner.session->answerOffer (false); };
+}
+
+void Workspace::OfferCard::follow()
+{
+    const auto& o = owner.session->offer();
+    if (isVisible() != o.has_value())
+    {
+        setVisible (o.has_value());
+        if (o)
+        {
+            toFront (false);
+            startTimerHz (4);
+        }
+        else
+            stopTimer();
+    }
+    if (! o)
+        return;
+    take.setVisible (! o->taken);
+    leave.setVisible (! o->taken);
+    repaint();
+}
+
+void Workspace::OfferCard::resized()
+{
+    auto r = getLocalBounds().reduced (10);
+    auto row = r.removeFromBottom (24);
+    take.setBounds (row.removeFromLeft ((row.getWidth() - 6) / 2));
+    row.removeFromLeft (6);
+    leave.setBounds (row);
+}
+
+void Workspace::OfferCard::paint (Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (look::panel);
+    g.fillRoundedRectangle (r, look::corner);
+    g.setColour (look::lit);
+    g.drawRoundedRectangle (r, look::corner, 1.2f);
+    const auto& o = owner.session->offer();
+    if (! o)
+        return;
+    auto text = getLocalBounds().reduced (10, 8);
+    g.setFont (look::font (12));
+    g.setColour (look::text);
+    g.drawFittedText (o->name.toUpperCase() + " OFFERS THEIR VIEW", text.removeFromTop (18), Justification::centredLeft, 1);
+    g.setFont (look::font (11));
+    g.setColour (look::dim);
+    const int left = jmax (0, (int) std::ceil ((o->until - monotonicMs()) / 1000));
+    g.drawText (o->taken ? String ("Accepted. Waiting for the others") : "No answer in " + String (left) + " s: SOLO VIEW", text.removeFromTop (16), Justification::centredLeft);
+}
+
 PopupMenu Workspace::aloneMenu()
 {
     PopupMenu m;
@@ -903,11 +1070,11 @@ void Workspace::showMidiSettings()
     midiDevicesWindow->setVisible (true);
 }
 
-void Workspace::showOthers (bool td)
+void Workspace::showTouchDesigner()
 {
-    auto& window = td ? touchDesignerWindow : oscWindow;
-    window = std::make_unique<ToolWindow> (td ? "TORCH: TouchDesigner" : "TORCH: OSC", new ShowPage (*session, td ? ShowPage::For::touchDesigner : ShowPage::For::osc), false,
-                                           [safe = SafePointer<Workspace> (this), td] { if (safe != nullptr) (td ? safe->touchDesignerWindow : safe->oscWindow).reset(); });
+    auto& window = touchDesignerWindow;
+    window = std::make_unique<ToolWindow> ("TORCH: TouchDesigner", new ShowPage (*session), false,
+                                           [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->touchDesignerWindow.reset(); });
     window->centreAroundComponent (this, window->getWidth(), window->getHeight());
     look::keepOnScreen (*window);
     window->setVisible (true);
@@ -919,7 +1086,7 @@ void Workspace::showPads (const String& rack)
         if (auto* shown = dynamic_cast<PadRack*> (padsWindow->getContentComponent()); shown != nullptr && shown->getRack() == rack)
             return padsWindow->toFront (true);
     const auto place = padsWindow != nullptr ? std::optional (padsWindow->getPosition()) : std::nullopt;
-    padsWindow = std::make_unique<ToolWindow> ("TORCH: Pad Rack", new PadRack (*session, rack), false,
+    padsWindow = std::make_unique<ToolWindow> ("TORCH: NeuroRack", new PadRack (*session, rack), false,
                                                [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->padsWindow.reset(); });
     if (place)
         padsWindow->setTopLeftPosition (*place);
@@ -940,7 +1107,7 @@ void Workspace::showConnectionCheck()
 
 void Workspace::chooseFiles()
 {
-    chooser = std::make_unique<FileChooser> ("Import audio, MIDI or a project of Pro Tools, Studio One, Ableton Live, FL Studio or Reaper, or a DAWproject of Cubase", File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.mid;*.midi;*.rpp;*.als;*.song;*.ptx;*.flp;*.zip;*.dawproject");
+    chooser = std::make_unique<FileChooser> ("Import audio, MIDI or a project of Pro Tools, Studio One, Ableton Live, FL Studio or Reaper, or a DAWproject of Cubase", File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.mp3;*.mid;*.midi;*.rpp;*.als;*.song;*.ptx;*.flp;*.zip;*.dawproject;*.adg;*.neurorack");
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems, [this] (const FileChooser& c)
     {
         const auto files = c.getResults();
@@ -1465,7 +1632,7 @@ void Workspace::makeCommands()
     commands.menus.push_back ({ "TRACK", {
         item ("New audio track", [&s] { tracks::add (s, "audio"); }, "Ctrl+Shift+N"),
         item ("New MIDI track", [&s] { tracks::add (s, "midi"); }, "Ctrl+Shift+T"),
-        item ("New Pad Rack", [&s] { tracks::add (s, "pads"); }),
+        item ("New NeuroRack", [&s] { tracks::add (s, "pads"); }),
         item ("New aux track", [&s] { tracks::add (s, "aux"); }),
         item ("Several new tracks...", [&s] { tracks::askForSeveral (s); }),
         item ("New remote track", [&s] { s.addRemote(); }),
@@ -1524,11 +1691,12 @@ void Workspace::makeCommands()
         item ("Media data", [this] { if (mediaWindow != nullptr) mediaWindow.reset(); else showMedia(); }, "Alt+;", [this] { return mediaWindow != nullptr; }),
         item ("Chat", [this] { toggleChat(); }, "Ctrl+Shift+= | Ctrl+J", [this] { return chatPanel != nullptr && chatPanel->isEnabled(); }),
         item ("MIDI editor", [this] { toggleMidiEditor(); }, "Shift+E", [this] { return midiEditor != nullptr; }),
+        item ("Routing", [this] { if (matrixWindow != nullptr) matrixWindow.reset(); else showMatrix(); }, "Alt+Shift+R", [this] { return matrixWindow != nullptr; }),
         line,
         sub ("Beside the tracks", [parts] { return parts ({ { "Inserts", &ViewState::showInserts }, { "Sends", &ViewState::showSends }, { "Output", &ViewState::showOutput }, { "VCA Group", &ViewState::showGroup },
                                                              { "Volume and pan", &ViewState::showLevels }, { "Comments", &ViewState::showComments }, { "Phase button", &ViewState::showPhase }, { "Master track", &ViewState::showMaster } }); }),
         sub ("In the mixer", [parts] { return parts ({ { "Inserts", &ViewState::mixInserts }, { "Sends", &ViewState::mixSends }, { "Output", &ViewState::mixOutput }, { "VCA Group", &ViewState::mixGroup },
-                                                        { "Phase button", &ViewState::mixPhase }, { "Delay in samples", &ViewState::mixDelay }, { "Comments", &ViewState::mixComments } }); }),
+                                                        { "Phase button", &ViewState::mixPhase }, { "Delay in samples", &ViewState::mixDelay }, { "Peak level", &ViewState::mixPeak }, { "RMS level", &ViewState::mixRms }, { "Comments", &ViewState::mixComments } }); }),
         sub ("Track height", [&s]
         {
             PopupMenu m;
@@ -1549,7 +1717,9 @@ void Workspace::makeCommands()
         hidden ("Comments", toggle (&ViewState::showComments), "Ctrl+5"),
         hidden ("Phase button", toggle (&ViewState::showPhase), "Ctrl+7"),
         hidden ("Master track in Edit", toggle (&ViewState::showMaster), "Ctrl+8"),
-        hidden ("Timeline in minutes and seconds", [&s] { s.view.seconds = ! s.view.seconds; s.viewChanged(); }, ""),
+        hidden ("Ruler: bars", [&s] { s.view.toggle (ViewState::Unit::bars); s.viewChanged(); }, ""),
+        hidden ("Timeline in minutes and seconds", [&s] { s.view.toggle (ViewState::Unit::time); s.viewChanged(); }, ""),
+        hidden ("Ruler: samples", [&s] { s.view.toggle (ViewState::Unit::samples); s.viewChanged(); }, ""),
         hidden ("Zoom in", [this] { timeline.zoomBy (1.4); }, "T | Ctrl+] | Ctrl+Up"),
         hidden ("Zoom out", [this] { timeline.zoomBy (1 / 1.4); }, "R | Ctrl+[ | Ctrl+Down"),
         hidden ("Taller waves", taller (1.5), "Ctrl+Alt+] | Alt+Up"),
@@ -1568,11 +1738,10 @@ void Workspace::makeCommands()
     commands.menus.push_back ({ "SETTINGS", {
         item ("Audio devices...", [this] { showAudioSettings(); }),
         item ("MIDI devices...", [this] { showMidiSettings(); }),
-        item ("OSC...", [this] { showOthers (false); }),
-        item ("TouchDesigner...", [this] { showOthers (true); }),
+        item ("OSC", [&s] { s.setOscOn (! s.isOscOn()); }, "", [&s] { return s.isOscOn(); }),
+        item ("TouchDesigner...", [this] { showTouchDesigner(); }),
         item ("Connection check...", [this] { showConnectionCheck(); }),
         item ("Keys and mouse...", [this] { showShortcuts(); }, "F1 | Ctrl+Alt+K"),
-        item ("Routing", [this] { if (matrixWindow != nullptr) matrixWindow.reset(); else showMatrix(); }, "Alt+Shift+R", [this] { return matrixWindow != nullptr; }),
         sub ("Who may use my sound card", [&s]
         {
             PopupMenu m;
@@ -1620,16 +1789,16 @@ void Workspace::makeCommands()
         hidden ("Finer grid", [&s] { s.stepGrid (1); }, "Ctrl+Alt+-"),
         hidden ("Coarser grid", [&s] { s.stepGrid (-1); }, "Ctrl+Alt+="),
         hidden ("Pencil", [&s] { s.togglePencil(); }, "F10 | Ctrl+6"),
-        hidden ("Line goes back when it stops", [&s] { s.setReturning (! s.place.returns); }, "N"),
-        hidden ("Turn the page while playing", [this] { pages.triggerClick(); }, ""),
+        hidden ("Line goes back when it stops", [&s] { s.setReturning (! s.modes.returns); }, "N"),
+        hidden ("Turn the page while playing", [&s] { s.setScrolling (s.modes.scroll == 1 ? 0 : 1); }, ""),
         hidden ("Follow the line while playing", [this] { centre.triggerClick(); }, ""),
         hidden ("Play only the selection", [&s] { s.setPlaysSelection (! s.playsSelection()); }, ""),
         hidden ("Pointer: a click while playing does not jump", [&s] { s.setPointer (! s.hasPointer()); }, "Alt+N"),
         hidden ("Click", [&s] { s.toggleClick(); }, "Num 7 | K"),
         hidden ("Click settings and tempo curve", [this] { toggleClickPanel(); }, "Shift+K"),
         hidden ("Play together with the others", [&s] { s.setTogether (! s.isTogether()); }, ""),
-        hidden ("Ableton Link", [&s] { s.setLink (! s.engine().isLinkOn()); }, ""),
-        hidden ("External sync over MIDI", [&s] { s.setExternal (! s.isExternal()); }, "") } });
+        hidden ("External sync over MIDI", [&s] { s.setMidiSync (! s.isMidiSync()); }, ""),
+        hidden ("Ableton Link", [&s] { s.setLink (! s.engine().isLinkOn()); }, "") } });
 
     const auto note = [this] (const char* name, MidiEditor::Do what, const char* keys) { commands.notes.push_back ({ name, [this, what] { return forNotes (what); }, keys }); };
     note ("Cut", MidiEditor::Do::cut, "Ctrl+X | X");
@@ -1780,7 +1949,7 @@ void Workspace::refresh()
     }
     const bool playing = session->isPlaying() || session->isCounting(), talking = session->voice().isRunning();
     playButton.setToggleState (playing, dontSendNotification);
-    playButton.setColour (TextButton::buttonOnColourId, session->isHalfSpeed() ? look::orange : look::green);
+    playButton.setColour (TextButton::buttonOnColourId, look::lit);
     recButton.setToggleState (session->isRecIn(), dontSendNotification);
     lineRec.setToggleState (session->isAutomating(), dontSendNotification);
     {
@@ -1795,18 +1964,18 @@ void Workspace::refresh()
     pencil.setToggleState (session->pencil != Session::Pencil::off, dontSendNotification);
     shapes.show (session->lastPencil);
     shapes.open (session->pencil != Session::Pencil::off);
-    returns.setToggleState (session->place.returns, dontSendNotification);
-    pages.setToggleState (session->place.scroll == 1, dontSendNotification);
-    centre.setToggleState (session->place.scroll == 2, dontSendNotification);
+    returns.setToggleState (session->modes.returns, dontSendNotification);
+    centre.setToggleState (session->modes.scroll == 2, dontSendNotification);
     selectionOnly.setToggleState (session->playsSelection(), dontSendNotification);
     pointer.setToggleState (session->hasPointer(), dontSendNotification);
-    lineButton.setColour (TextButton::buttonOnColourId, session->loop().on ? look::green : look::orange);
-    lineButton.setToggleState (session->loop().on || session->place.returns || session->place.scroll == 2 || session->playsSelection(), dontSendNotification);
+    lineButton.setColour (TextButton::buttonOnColourId, look::lit);
+    lineButton.setToggleState (session->loop().on || session->modes.returns || session->modes.scroll == 2 || session->playsSelection(), dontSendNotification);
     grid.setButtonText ("GRID  " + session->gridName());
     if (clickPanel != nullptr && clickPanel->isEnabled() && clickPanel->getWidth() != timeline.panelWidth())
         clickPanel->setSize (timeline.panelWidth(), clickPanel->heightFor (timeline.panelWidth()));
     click.setToggleState (session->engine().isClickOn(), dontSendNotification);
     follow.set (session->isTogether() ? 0 : 1);
+    offerCard.follow();
     followMixer();
     if (const bool only = session->isObserver(); only != veil.isVisible() || (mixerVeil != nullptr && mixerVeil->isVisible() != only))
     {
@@ -1815,27 +1984,31 @@ void Workspace::refresh()
             mixerVeil->setVisible (only);
     }
     link.setToggleState (session->engine().isLinkOn(), dontSendNotification);
-    external.setToggleState (session->isExternalLocked(), dontSendNotification);
-    external.setButtonText (session->externalText());
-    external.setColour (TextButton::textColourOffId, session->isExternal() ? look::orange : look::dim);
+    {
+        const bool on = session->isMidiSync();
+        external.setToggleState (on && session->isExternalHeard(), dontSendNotification);
+        external.setButtonText (! on ? String ("MIDI") : session->externalText().startsWith ("...") ? String ("MIDI ...") : "MIDI " + session->externalText().upToFirstOccurrenceOf (" ", false, false));
+        external.setColour (TextButton::textColourOffId, on ? look::lit : look::dim);
+    }
+    nameOutside();
     viewButton.setToggleState ((viewPanel != nullptr && viewPanel->isEnabled()) || ! session->view.hiddenTracks.empty(), dontSendNotification);
     map.setToggleState (session->isMapping(), dontSendNotification);
     outside.setToggleState (session->isExternal() || session->engine().isLinkOn() || session->isMapping(), dontSendNotification);
-    outside.setColour (TextButton::buttonOnColourId, session->isExternal() && ! session->isExternalLocked() ? look::orange : look::green);
+    outside.setColour (TextButton::buttonOnColourId, look::lit);
     mix.setToggleState (mixer != nullptr, dontSendNotification);
     chat.setToggleState (chatPanel != nullptr && chatPanel->isEnabled(), dontSendNotification);
     const auto unread = session->unreadMessages();
     const bool written = ! session->whoTypes().isEmpty() && ! chat.getToggleState() && unread == 0;
     chat.setButtonText (written ? "CHAT ..." : unread > 0 ? "CHAT " + String (jmin (99, unread)) : String ("CHAT"));
-    chat.setColour (TextButton::textColourOffId, unread > 0 || written ? look::orange : look::dim);
+    chat.setColour (TextButton::textColourOffId, unread > 0 || written ? look::lit : look::dim);
     voiceButton.setToggleState (talking, dontSendNotification);
     const bool waits = talking && session->missingVoiceDevices().isNotEmpty();
-    voiceButton.setColour (TextButton::buttonOnColourId, waits ? look::red : look::green);
+    voiceButton.setColour (TextButton::buttonOnColourId, waits ? look::red : look::lit);
     look::tellsMore (voiceButton, waits);
     voiceButton.setTooltip (waits ? "Waiting for " + session->missingVoiceDevices() + ". Another device can be chosen under DEVICES in the chat" : String ("Voice chat"));
     mic.setVisible (talking && ! folded);
     mic.setToggleState (talking && ! session->voice().getLink()->isMuted(), dontSendNotification);
-    invite.fire.set (! session->client().getOthers().empty());
+    invite.set (! session->client().getOthers().empty());
     door.set (session->getVisitors());
     showTempo();
 
@@ -1890,7 +2063,87 @@ void Workspace::showTempo()
         return;
     const auto& map = session->doc().tempo();
     tempo.setText (String (map.bpmAt (session->getBeat()), 1), dontSendNotification);
-    tempo.setColour (Label::textColourId, map.isConstant() ? look::text : look::green);
+    tempo.setColour (Label::textColourId, map.isConstant() ? look::text : look::lit);
+}
+
+void Workspace::Chosen::set (const String& now, bool some, int newUnit)
+{
+    if (now == text && some == any && newUnit == unit)
+        return;
+    text = now;
+    any = some;
+    unit = newUnit;
+    repaint();
+}
+
+Rectangle<int> Workspace::Chosen::partFor (int i) const
+{
+    const auto r = getLocalBounds().reduced (3).removeFromBottom (13);
+    return { r.getX() + r.getWidth() * i / many, r.getY(), r.getWidth() / many, r.getHeight() };
+}
+
+int Workspace::Chosen::partAt (Point<int> p) const
+{
+    for (int i = 0; i < many; ++i)
+        if (partFor (i).expanded (0, 4).contains (p))
+            return i;
+    return -1;
+}
+
+void Workspace::Chosen::mouseMove (const MouseEvent& e)
+{
+    const auto part = partAt (e.getPosition());
+    setTooltip (part == 0 ? "How long the selection is in bars . beats . hundredths" : part == 1 ? "How long the selection is in minutes and seconds" : part == 2 ? "How long the selection is in samples"
+                          : "How long the selection is: what is marked on the tracks or the ruler, or else the selected clips");
+    if (std::exchange (over, part) != part)
+        repaint();
+}
+
+void Workspace::Chosen::mouseDown (const MouseEvent& e)
+{
+    if (const auto part = partAt (e.getPosition()); part >= 0 && onUnit)
+        onUnit (part);
+}
+
+void Workspace::Chosen::paint (Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (look::background);
+    g.fillRoundedRectangle (r, look::corner);
+    g.setColour (look::outline);
+    g.drawRoundedRectangle (r, look::corner, 1);
+    g.setFont (look::mono (14));
+    g.setColour (any ? look::text : look::dim);
+    g.drawFittedText (text, getLocalBounds().reduced (4, 0).withTrimmedTop (2).withTrimmedBottom (15), Justification::centred, 1);
+    g.setFont (look::tech (7.5f));
+    for (int i = 0; i < many; ++i)
+    {
+        const auto part = partFor (i);
+        if (i == unit)
+        {
+            g.setColour (look::control);
+            g.fillRoundedRectangle (part.toFloat().reduced (1, 0), look::corner);
+        }
+        g.setColour (i == unit ? look::lit : i == over ? look::text : look::dim);
+        g.drawText (i == 0 ? "BARS" : i == 1 ? "TIME" : "SMP", part, Justification::centred);
+    }
+}
+
+void Workspace::showChosen (double unit, int beatsInBar)
+{
+    const int shown = jlimit (0, Chosen::many - 1, session->preference ("chosenUnit").getIntValue());
+    const auto range = session->selectedBeats();
+    const auto& tempo = session->doc().tempo();
+    const auto seconds = range.isEmpty() ? 0.0 : tempo.secondsAt (range.getEnd()) - tempo.secondsAt (range.getStart());
+    String text;
+    if (shown == 0)
+    {
+        const auto hundredths = (int64) std::llround (range.getLength() * unit * 100), beats = hundredths / 100;
+        text = String (beats / beatsInBar).paddedLeft ('0', 3) + " . " + String (beats % beatsInBar) + " . " + String (hundredths % 100).paddedLeft ('0', 2);
+    }
+    else
+        text = shown == 1 ? timeText (seconds, 3) : samplesText ((int64) std::llround (seconds * session->engine().sampleRate()));
+    chosen.set (text, ! range.isEmpty(), shown);
 }
 
 void Workspace::timerCallback()
@@ -1913,8 +2166,10 @@ void Workspace::timerCallback()
     const auto unit = jmax (1.0, session->doc().project().num ("sigDen")) / 4;
     const auto whole = (int) std::floor (beat * unit + 1.0e-6);
     const auto text = session->isCounting() ? "- " + String (jlimit (1, 99, (int) std::ceil (session->beatsToCount() * unit - 1.0e-6)))
-                    : session->view.seconds ? timeText (session->doc().tempo().secondsAt (beat), 2)
+                    : session->view.unit() == ViewState::Unit::time ? timeText (session->doc().tempo().secondsAt (beat), 2)
+                    : session->view.unit() == ViewState::Unit::samples ? samplesText ((int64) std::llround (session->doc().tempo().secondsAt (beat) * session->engine().sampleRate()))
                                             : String (whole / bar + 1).paddedLeft ('0', 3) + " . " + String (whole % bar + 1);
+    showChosen (unit, bar);
     if (session->isCounting() || recButton.mode.beat > 0)
         showRecordSign();
     if (session->unreadMessages() > 0)          // blinks until somebody looks
@@ -1942,12 +2197,15 @@ void Workspace::paint (Graphics& g)
     auto header = getLocalBounds().removeFromTop (headerHeight);
     g.setColour (look::panelDark);
     g.fillRect (header.removeFromTop (menuHeight));
-    g.setGradientFill ({ Colour (0xff29292c), 0, 0, look::raised.darker (0.15f), 0, (float) headerHeight, false });
+    g.fillRect (getLocalBounds().withTop (headerHeight).withHeight (toolbarHeight));
+    g.setColour (look::panel);
     const auto top = (float) menuHeight;
     g.fillRect (header);
     g.setColour (look::outline);
     g.drawHorizontalLine (headerHeight - 1, 0, (float) getWidth());
-    look::drawLogo (g, header.withTrimmedLeft (18).withWidth (100), 17);
+    g.drawHorizontalLine (menuHeight - 1, 0, (float) getWidth());
+    g.drawHorizontalLine (headerHeight + toolbarHeight - 1, 0, (float) getWidth());
+    look::drawLogo (g, header.withTrimmedLeft (18).withWidth (100), 18);
 
     // people, each in the colour of their cursor
     auto x = 118;
@@ -1957,13 +2215,13 @@ void Workspace::paint (Graphics& g)
         const auto health = session->healthOf (id);
         const auto files = health.toSend + health.toGet;
         const auto ping = health.weak ? String ("WEAK CONNECTION") : ! health.known ? String() : (health.host ? String() : String (health.ms) + " ms") + (files > 0 ? (health.host ? "" : "  ") + String (files) + (files == 1 ? " FILE" : " FILES") : String());
-        const auto more = ping.isEmpty() ? 0 : 17 + (int) GlyphArrangement::getStringWidth (look::font (10), ping);
+        const auto more = ping.isEmpty() ? 0 : 17 + (int) GlyphArrangement::getStringWidth (look::mono (9), ping);
         const auto label = name + (observer ? "  OBSERVER" : alone ? "  SOLO VIEW" : "") + (health.filesFirst ? "  FILES FIRST" : "") + (health.consolidates ? "  CONSOLIDATES" : "");
         const auto width = 28 + (int) GlyphArrangement::getStringWidth (look::font (11), label) + more;
-        g.setColour (look::control);
-        g.fillRoundedRectangle ((float) x, top + 12, (float) width, 24, 12);
+        g.setColour (look::outline);
+        g.drawRect ((float) x, top + 12, (float) width, 24.0f, 1.0f);
         g.setColour (look::person (name));
-        g.fillEllipse ((float) x + 9, top + 21, 6, 6);
+        g.fillEllipse ((float) x + 7.5f, top + 19.5f, 9, 9);
         g.setColour (look::text);
         g.setFont (look::font (11));
         g.drawText (label, x + 20, menuHeight + 12, width, 24, Justification::centredLeft);
@@ -1971,10 +2229,11 @@ void Workspace::paint (Graphics& g)
         {
             // the connection, and what has not gone through yet
             const auto from = x + width - more - 2;
-            g.setColour (! health.weak && files > 0 && health.colour() == look::green ? look::yellow : health.colour());
-            g.fillEllipse ((float) from, top + 21.5f, 5, 5);
+            // square, so that it is not taken for somebody's colour
+            g.setColour (! health.weak && files > 0 && health.colour() == look::good ? look::lit : health.colour());
+            g.fillRect ((float) from, top + 21.5f, 5.0f, 5.0f);
             g.setColour (look::dim);
-            g.setFont (look::font (10));
+            g.setFont (look::mono (9));
             g.drawText (ping, from + 9, menuHeight + 12, more, 24, Justification::centredLeft);
         }
         chips.push_back ({ { x, menuHeight + 12, width, 24 }, id });
@@ -1987,8 +2246,8 @@ void Workspace::paint (Graphics& g)
 
     const auto notice = session->getMessage();
     const bool wrong = client.getState() == Client::State::offline || client.getState() == Client::State::refused;
-    g.setColour (notice.isNotEmpty() ? look::orange : wrong ? look::red : look::dim);
-    g.setFont (look::font (10));
+    g.setColour (notice.isNotEmpty() ? look::lit : wrong ? look::red : look::dim);
+    g.setFont (look::tech (9.5f));
     const auto right = (mic.isVisible() ? mic.getX() : voiceButton.getX()) - 14;
     g.drawFittedText (notice.isNotEmpty() ? notice : statusText(), x + 8, menuHeight, jmax (0, right - x - 8), headerHeight - menuHeight, Justification::centredRight, 2);
 
@@ -1996,11 +2255,11 @@ void Workspace::paint (Graphics& g)
     {
         // the microphone's level as a line under its button
         const auto level = jlimit (0.0f, 1.0f, std::sqrt (l->getInputLevel()));
-        g.setColour (l->isConnected() ? look::green : look::red);
+        g.setColour (l->isConnected() ? look::good : look::red);
         g.fillRect ((float) mic.getX(), (float) mic.getBottom() + 2, (float) mic.getWidth() * (l->isConnected() ? level : 1.0f), 2.0f);
     }
 
-    g.setFont (look::font (17));
+    g.setFont (look::mono (session->view.unit() == ViewState::Unit::samples ? 13.0f : 17.0f));
     g.setColour (session->isPlaying() ? look::text : look::dim);
     g.drawText (positionText, positionArea, Justification::centred);
 }
@@ -2018,12 +2277,12 @@ void Workspace::paintFolded (Graphics& g)
         g.setColour (look::red);
         g.fillEllipse (Rectangle<float> (10, 10).withCentre ({ (float) positionArea.getX() - 12, (float) positionArea.getCentreY() }));
     }
-    g.setFont (look::font (14));
+    g.setFont (look::mono (14));
     g.setColour (session->isPlaying() ? look::text : look::dim);
     g.drawText (positionText, positionArea, Justification::centred);
     if (const auto notice = session->getMessage(); notice.isNotEmpty())
     {
-        g.setColour (look::orange);
+        g.setColour (look::lit);
         g.setFont (look::font (10));
         const auto left = menuBar.getX() + menusWidth;
         g.drawText (notice, left, 0, jmax (0, positionArea.getX() - 30 - left), menuHeight, Justification::centredRight);
@@ -2091,9 +2350,10 @@ void Workspace::layOutBar()
     mix.setBounds (bar.removeFromRight (48));
     bar.removeFromRight (4);
     outsideDrawer.setBounds (bar.removeFromRight (outsideDrawer.getNowWidth()));
-    outside.setBounds (bar.removeFromRight (48));
+    outside.setBounds (bar.removeFromRight (outside.getButtonText().length() > 3 ? 104 : 48));
     bar.removeFromRight (6);
     follow.setBounds (bar.removeFromRight (156));
+    offerCard.setBounds (jmax (0, follow.getRight() - 236), follow.getBottom() + 6, 236, 80);
     bar.removeFromRight (6);
 
     const std::pair<Component*, int> transport[] { { &toStart, 36 }, { &stopButton, 36 }, { &playButton, 48 }, { &recButton, 36 }, { &lineRec, 18 }, { nullptr, 88 }, { &tempo, 56 } };
@@ -2101,6 +2361,11 @@ void Workspace::layOutBar()
     int width = lineWidth;
     for (auto& [c, w] : transport)
         width += w + 4;
+    // the least important here: it goes where there is not enough room
+    const bool roomForChosen = bar.getWidth() >= width + Chosen::width + 4 + lineDrawer.getNowWidth();
+    chosen.setVisible (roomForChosen);
+    if (roomForChosen)
+        width += Chosen::width + 4;
     // in the middle of the window, unless something has slid out there
     bar = bar.withX (jlimit (bar.getX(), jmax (bar.getX(), bar.getRight() - width - lineDrawer.getNowWidth()), (getWidth() - width) / 2)).withRight (bar.getRight());
     for (auto& [c, w] : transport)
@@ -2109,10 +2374,29 @@ void Workspace::layOutBar()
         bar.removeFromLeft (4);
         if (c == &lineRec)      c->setBounds (place.withTop (place.getBottom() - 18));       // on one line with the others, at the bottom
         else if (c != nullptr)  c->setBounds (place);
-        else                positionArea = place;
+        else
+        {
+            positionArea = place;
+            if (roomForChosen)
+            {
+                chosen.setBounds (bar.removeFromLeft (Chosen::width).expanded (0, 5));
+                bar.removeFromLeft (4);
+            }
+        }
     }
     slides (lineButton, lineWidth, lineDrawer);
     repaint (0, headerHeight, getWidth(), toolbarHeight);
+}
+
+/** With the tempo from outside, unless the button MIDI beside it says that already. */
+void Workspace::nameOutside()
+{
+    const bool twice = outsideDrawer.isOpen() && session->isMidiSync();
+    const auto text = session->isExternal() && ! twice ? "EXT " + session->externalText() : String ("EXT");
+    if (text == outside.getButtonText())
+        return;
+    outside.setButtonText (text);
+    layOutBar();
 }
 
 /** Out or back in. Where there is not enough room for two of them, one makes place for the other. */
@@ -2122,6 +2406,7 @@ void Workspace::slide (look::Drawer& d)
     if (auto& other = &d == &lineDrawer ? outsideDrawer : lineDrawer; on && getWidth() < 1500)
         other.open (false);
     d.open (on);
+    nameOutside();
 }
 
 /** The tracks and what is docked around them. */
@@ -2146,10 +2431,10 @@ void Workspace::paintOverChildren (Graphics& g)
     if (dropAt == Edge::none)
         return;
     const auto r = dropArea (dropAt).toFloat().reduced (3);
-    g.setColour (look::orange.withAlpha (0.18f));
-    g.fillRoundedRectangle (r, 8);
-    g.setColour (look::orange);
-    g.drawRoundedRectangle (r, 8, 2);
+    g.setColour (look::lit.withAlpha (0.18f));
+    g.fillRoundedRectangle (r, look::corner);
+    g.setColour (look::lit);
+    g.drawRoundedRectangle (r, look::corner, 2);
 }
 
 bool Workspace::keyPressed (const KeyPress& k)

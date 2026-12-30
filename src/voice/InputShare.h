@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/Loudness.h"
 #include "../engine/EngineBridge.h"
 #include "Rate.h"
 #include "VoiceLink.h"
@@ -40,6 +41,8 @@ public:
     bool isConnected (const juce::String& track) const;
     /** 0 to 1, the loudest since the last call: what comes in there, or goes out. */
     float takeLevel (const juce::String& track);
+    /** RMS of what goes out, in dB. */
+    float getRms (const juce::String& track) const;
     /** How old the sound is that is heard there, in ms, without the sound card here. 0: nothing comes. */
     double getDelay (const juce::String& track) const;
     /** Whether it goes in datagrams. */
@@ -63,6 +66,7 @@ private:
         RateChanger changers[2];
         std::vector<float> one, interleaved;
         std::atomic<float> level { 0.0f };
+        nd::Loudness loudness;
         void prepare (double from, double to, double newRate);
         void write (const float* left, const float* right, int numSamples, double rate);
     };

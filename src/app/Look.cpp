@@ -1,5 +1,6 @@
 #include "Look.h"
 #include "../core/Document.h"
+#include <TorchFonts.h>
 
 namespace look
 {
@@ -9,22 +10,22 @@ Colour track (int i)
 {
     if (i >= nd::anyColour)
         return Colour ((uint32) (i - nd::anyColour)).withAlpha (1.0f);
-    const Colour colours[] { red, yellow, cyan, green, blue, orange };
-    return colours[(size_t) (juce::jmax (0, i) % 6)];
+    // the six of older projects, by the nearest one of the palette: red, yellow, cyan, green, blue, orange
+    constexpr int nearest[] { 7, 11, 3, 1, 4, 9 };
+    return Colour ((uint32) nd::trackPalette[nearest[jmax (0, i) % 6]]).withAlpha (1.0f);
 }
 
-Colour shade (int base, int n)
+Path cutPath (Rectangle<float> r, float size)
 {
-    const auto c = track (base);
-    switch (jlimit (0, numShades - 1, n))
-    {
-        case 0:     return c.interpolatedWith (Colours::white, 0.62f);
-        case 1:     return c.interpolatedWith (Colours::white, 0.34f);
-        case 2:     return c.withMultipliedSaturation (1.35f).withMultipliedBrightness (0.86f);
-        case 3:     return c.withMultipliedSaturation (1.4f).withMultipliedBrightness (0.70f);
-        case 4:     return c.withMultipliedSaturation (1.4f).withMultipliedBrightness (0.55f);
-        default:    return c.withMultipliedSaturation (1.3f).withMultipliedBrightness (0.40f);
-    }
+    size = jmin (size, r.getWidth() / 2, r.getHeight() / 2);
+    Path p;
+    p.startNewSubPath (r.getTopLeft());
+    p.lineTo (r.getRight() - size, r.getY());
+    p.lineTo (r.getRight(), r.getY() + size);
+    p.lineTo (r.getBottomRight());
+    p.lineTo (r.getBottomLeft());
+    p.closeSubPath();
+    return p;
 }
 
 Colour onDark (Colour c)
@@ -36,19 +37,22 @@ Colour onDark (Colour c)
 
 static std::map<String, int>& peopleHere()     { static std::map<String, int> m; return m; }
 
+/** Cursors: colours of the palette that are far from each other. */
+constexpr int peopleColours[] { 3, 9, 1, 7, 5, 11, 6, 4, 0, 8, 2, 10 };
+constexpr int numPeople = (int) std::size (peopleColours);
+
 static int usualColour (const String& name)
 {
     int sum = 0;
     for (auto c : name.toStdString())
         sum += (unsigned char) c;
-    return sum % 6;
+    return sum % numPeople;
 }
 
 Colour person (const String& name)
 {
-    const Colour colours[] { cyan, orange, green, red, blue, yellow };
     const auto here = peopleHere().find (name);
-    return colours[(size_t) (here != peopleHere().end() ? here->second : usualColour (name))];
+    return Colour ((uint32) nd::trackPalette[peopleColours[here != peopleHere().end() ? here->second : usualColour (name)]]).withAlpha (1.0f);
 }
 
 void setPeople (const StringArray& names)
@@ -61,179 +65,169 @@ void setPeople (const StringArray& names)
         if (all.count (name) != 0)
             continue;
         auto c = usualColour (name);
-        for (int i = 0; i < 6 && taken.count (c) != 0; ++i)
-            c = (c + 1) % 6;
+        for (int i = 0; i < numPeople && taken.count (c) != 0; ++i)
+            c = (c + 1) % numPeople;
         taken.insert (c);
         all[name] = c;
     }
 }
 
-juce::Font font (float size, bool bold)
+namespace
 {
-   #if JUCE_LINUX
-    const auto* face = "DejaVu Sans";
-   #else
-    const auto* face = "Verdana";
-   #endif
-    return juce::Font (FontOptions (face, size, bold ? Font::bold : Font::plain));
+#if JUCE_LINUX
+constexpr auto otherLetters = "DejaVu Sans";
+#else
+constexpr auto otherLetters = "Verdana";
+#endif
+
+juce::Font made (const Typeface::Ptr& face, float size)
+{
+    return juce::Font (FontOptions (face).withHeight (size).withFallbacks ({ otherLetters }));
+}
 }
 
-void drawLogo (Graphics& g, Rectangle<int> r, float size)
+juce::Font font (float size, bool)
 {
-    const auto small = jmax (8.0f, size * 0.42f);
-    auto area = r.toFloat().withSizeKeepingCentre ((float) r.getWidth(), size + small + 5);
-    AttributedString s;
-    s.setJustification (Justification::centredLeft);
-    s.append ("TOR", font (size), text);
-    s.append ("CH", font (size), orange);
-    s.draw (g, area.removeFromTop (size + 3));
-    g.setFont (font (small, false));
+    static const auto face = Typeface::createSystemTypefaceFor (TorchFonts::SpaceGroteskMedium_ttf, TorchFonts::SpaceGroteskMedium_ttfSize);
+    return made (face, size * 1.12f);           // its letters are smaller than those of other fonts
+}
+
+juce::Font mono (float size)
+{
+    static const auto face = Typeface::createSystemTypefaceFor (TorchFonts::GeistMonoRegular_ttf, TorchFonts::GeistMonoRegular_ttfSize);
+    return made (face, size * 1.1f);
+}
+
+juce::Font thin (float size)
+{
+    static const auto face = Typeface::createSystemTypefaceFor (TorchFonts::GeistMonoLight_ttf, TorchFonts::GeistMonoLight_ttfSize);
+    return made (face, size * 1.1f);
+}
+
+juce::Font tech (float size)
+{
+    static const auto face = Typeface::createSystemTypefaceFor (TorchFonts::IBMPlexMonoRegular_ttf, TorchFonts::IBMPlexMonoRegular_ttfSize);
+    return made (face, size * 1.1f);
+}
+
+namespace
+{
+/** Points "x,y x,y ..." as a closed shape. */
+void addPolygon (Path& p, const String& points)
+{
+    bool first = true;
+    for (auto& pair : StringArray::fromTokens (points, " ", ""))
+    {
+        const Point<float> at (pair.upToFirstOccurrenceOf (",", false, false).getFloatValue(), pair.fromFirstOccurrenceOf (",", false, false).getFloatValue());
+        if (std::exchange (first, false))   p.startNewSubPath (at);
+        else                                p.lineTo (at);
+    }
+    p.closeSubPath();
+}
+
+/** The letters of the logo, cut out of modules 8 wide and 10 high. They are nowhere else. */
+Path lettering (const char* word, float gap)
+{
+    static const std::map<char, std::vector<const char*>> letters
+    {
+        { 'T', { "0,0 6.6,0 8,1.4 8,2 0,2", "3,2.7 5,2.7 5,10 3,10" } },
+        { 'O', { "0,4.65 0,0 6,0 8,2 8,4.65 6,4.65 6,2.8 5.2,2 2,2 2,4.65", "0,5.35 2,5.35 2,7.2 2.8,8 6,8 6,5.35 8,5.35 8,10 2,10 0,8" } },
+        { 'R', { "0,2.7 2,2.7 2,10 0,10", "0,0 6,0 8,2 8,4.6 6.4,6.2 2.7,6.2 2.7,4.2 5.3,4.2 6,3.5 6,2.8 5.2,2 0,2", "4.6,6.9 7,6.9 8,7.9 8,10 6,10 6,8.3" } },
+        { 'C', { "0,0 6,0 8,2 8,3.2 6,3.2 6,2.8 5.2,2 2,2 2,7.2 2.8,8 8,8 8,10 2,10 0,8" } },
+        { 'H', { "0,0 2,0 2,10 0,10", "6,0 6.6,0 8,1.4 8,10 6,10 6,6 2.7,6 2.7,4 6,4" } },
+        { 'N', { "0,0 2,0 2,10 0,10", "2.7,0 6,0 8,2 8,10 6,10 6,2.8 5.2,2 2.7,2" } },
+        { 'E', { "0,0 6.6,0 8,1.4 8,2 2,2 2,7.2 2.8,8 8,8 8,10 2,10 0,8", "2.7,4 6.6,4 6.6,6 2.7,6" } },
+        { 'U', { "0,0 2,0 2,7.2 2.8,8 5.3,8 5.3,10 2,10 0,8", "6,0 6.6,0 8,1.4 8,10 6,10" } },
+        { 'S', { "0,0 6.6,0 8,1.4 8,2 2,2 2,4 6,4 8,6 8,10 0,10 0,8 6,8 6,6.8 5.2,6 2,6 0,4" } },
+        { 'D', { "0,0 2,0 2,10 0,10", "2.7,0 6,0 8,2 8,8 6,10 2.7,10 2.7,8 5.2,8 6,7.2 6,2.8 5.2,2 2.7,2" } },
+    };
+    Path all;
+    for (int i = 0; word[i] != 0; ++i)
+        for (auto* part : letters.at (word[i]))
+        {
+            Path p;
+            addPolygon (p, part);
+            all.addPath (p, AffineTransform::translation ((float) i * (8 + gap), 0));
+        }
+    return all;
+}
+}
+
+void drawLogo (Graphics& g, Rectangle<int> r, float size, bool withMaker)
+{
+    static const auto name = lettering ("TORCH", 1.9f), maker = lettering ("NEUROSOUND", 2.1f);
+    const auto small = jmax (5.4f, size * 0.32f), between = jmax (6.0f, size * 0.38f);
+    const auto x = (float) r.getX(), y = r.toFloat().getCentreY() - (withMaker ? size + between + small : size) / 2;
+    g.setColour (lit);
+    g.fillPath (name, AffineTransform::scale (size / 10).translated (x, y));
+    if (! withMaker)
+        return;
+    const auto line = y + size + between;
+    const auto by = tech (small * 1.45f);
+    const auto width = GlyphArrangement::getStringWidth (by, "by") + small * 0.8f;
     g.setColour (dim);
-    g.drawText ("by neurosound", area.withTrimmedLeft (1), Justification::centredLeft, false);
+    g.setFont (by);
+    g.drawText ("by", Rectangle<float> (x, line - small, width, small * 3), Justification::centredLeft, false);
+    g.fillPath (maker, AffineTransform::scale (small / 10).translated (x + width, line));
 }
 
 Colour textOn (Colour c)        { return c.getPerceivedBrightness() > 0.42f ? background : text; }
 
-namespace
+void drawTorch (Graphics& g, Rectangle<float> r, float glow, double seconds, float strength, bool burning)
 {
-/** The fire of the torch at a moment: the flames lean, stretch and lick around the hole, which stays round. */
-Path burning (const Path& still, double seconds, float strength)
-{
-    const auto t = (float) std::fmod (seconds, 3600.0);
-    const auto moved = [&] (float x, float y) -> Point<float>
+    // on a field 24 wide and 40 high; every edge stays at 45 or 90 degrees while the tips rise and fall
+    const auto turn = [&] (double times, double shift) { return (float) std::sin (MathConstants<double>::twoPi * (times * seconds / 2.4 + shift)); };
+    const auto tip = [&] (int times, double shift, float height) { return strength * height * (0.62f * turn (times, shift) + 0.38f * turn (times + 1, shift * 2.7)); };
+    const auto a = tip (2, 0, 1.7f), b = tip (3, 0.33, 1.3f), c = tip (2, 0.61, 1.5f), seam = 6 + tip (1, 0.1, 1.4f);
+    const auto shape = [] (std::initializer_list<Point<float>> points)
     {
-        const auto dx = x - 257, dy = y - 238, away = std::sqrt (dx * dx + dy * dy);
-        const auto free = strength * jlimit (0.0f, 1.0f, (away - 72) / 90);         // nothing at the hole, all of it at the tips
-        const auto up = jlimit (0.0f, 1.0f, (330 - y) / 320);                       // the fire stands on the torch
-        const auto angle = std::atan2 (dy, dx);
-        const auto lick = std::sin (angle * 3 - t * 5.1f) * 0.6f + std::sin (angle * 5 + t * 7.7f) * 0.4f;
-        const auto rise = std::sin (x * 0.021f + t * 6.3f) * 0.6f + std::sin (x * 0.043f - t * 9.1f) * 0.4f;
-        const auto lean = std::sin (y * 0.017f + t * 4.3f) * 0.7f + std::sin (y * 0.031f + t * 7.1f) * 0.3f;
-        return { x + free * (lean * 26 * up + lick * 11 * dx / jmax (1.0f, away)),
-                 y + free * (rise * 30 * up * up + lick * 9 * dy / jmax (1.0f, away)) };
+        Path p;
+        p.startNewSubPath (*points.begin());
+        for (auto i = points.begin() + 1; i != points.end(); ++i)
+            p.lineTo (*i);
+        p.closeSubPath();
+        return p;
     };
-    Path p;
-    for (Path::Iterator i (still); i.next();)
-        switch (i.elementType)
-        {
-            case Path::Iterator::startNewSubPath:   p.startNewSubPath (moved (i.x1, i.y1)); break;
-            case Path::Iterator::lineTo:            p.lineTo (moved (i.x1, i.y1)); break;
-            case Path::Iterator::quadraticTo:       p.quadraticTo (moved (i.x1, i.y1), moved (i.x2, i.y2)); break;
-            case Path::Iterator::cubicTo:           p.cubicTo (moved (i.x1, i.y1), moved (i.x2, i.y2), moved (i.x3, i.y3)); break;
-            case Path::Iterator::closePath:         p.closeSubPath(); break;
-        }
-    return p;
-}
-}
-
-void drawTorch (Graphics& g, Rectangle<float> r, float glow, double seconds, float strength)
-{
-    const bool burns = strength > 0;
-    if (burns)
-        glow += strength * (0.3f + 0.12f * (float) (std::sin (seconds * 8.3) + std::sin (seconds * 13.7)));
-    struct Part { Colour colour; Path path; };
-    static const auto parts = []
-    {
-        const std::pair<uint32, const char*> all[] {
-            { 0xffff6b4a,
-              "M262 372C150 372 92 300 96 226C99 166 140 128 176 92C200 68 214 44 210 10C262 34 300 78 298 128C297 150 284 162 257 166 A72 72 0 0 0 257 310 Z" },
-            { 0xffffa64d,
-              "M160 334C206 370 236 373 262 372C366 370 420 306 416 232C413 184 388 150 362 116C360 140 350 156 332 164C330 130 318 108 300 92C304 132 292 158 257 16"
-              "6 A72 72 0 0 1 257 310 C222 312 192 320 160 334Z" },
-            { 0xffffe066,
-              "M336.6 175.8L340.6 179.2L344.2 183.1L347.5 187.2L350.5 191.5L353.3 196.0L355.8 200.7L358.1 205.6L360.1 210.6L361.9 215.7L363.3 220.9L364.5 226.3L365.5"
-              " 231.7L366.1 237.2L366.4 242.7L366.4 248.2L366.2 253.8L365.6 259.3L364.8 264.9L363.6 270.4L362.2 275.8L360.4 281.2L358.4 286.5L356.1 291.7L353.5 296.8"
-              "L350.7 301.7L347.5 306.5L344.2 311.1L340.5 315.6L336.7 319.9L332.6 324.0L328.3 327.8L323.8 331.4L319.1 334.8L314.2 338.0L309.2 340.8L304.0 343.5L298.6"
-              " 345.8L293.2 347.9L287.6 349.6L282.0 351.1L276.2 352.3L270.5 353.2L264.6 353.7L258.8 354.0L253.0 353.9L247.1 353.6L241.3 352.9L235.5 351.9L229.8 350.7"
-              "L224.2 349.1L218.7 347.2L213.3 345.1L208.0 342.6L202.8 339.9L197.8 337.0L193.0 333.7L188.3 330.3L183.9 326.5L179.6 322.6L175.6 318.5L171.8 314.1L168.2"
-              " 309.6L164.9 304.9L161.9 300.0L159.1 295.0L156.6 289.9L154.4 284.6L152.4 279.3L150.8 273.9L149.4 268.4L148.4 262.9L147.6 257.3L147.2 251.7L147.0 246.1"
-              "L147.1 240.6L147.5 235.0L148.2 229.5L149.2 224.1L150.5 218.8L152.1 213.6L153.9 208.4L156.0 203.5L158.4 198.6L161.0 193.9L163.9 189.4L167.0 185.1L170.3"
-              " 181.0L173.9 177.1L177.7 173.5L181.9 170.4L181.9 170.4L179.6 175.1L177.2 179.5L174.9 184.0L172.9 188.6L171.0 193.1L169.4 197.8L168.0 202.4L166.8 207.2"
-              "L165.9 211.9L165.2 216.6L164.7 221.4L164.4 226.1L164.4 230.8L164.5 235.5L164.9 240.1L165.6 244.8L166.4 249.3L167.5 253.8L168.7 258.2L170.2 262.5L171.8"
-              " 266.8L173.7 270.9L175.7 274.9L177.9 278.9L180.3 282.7L182.9 286.3L185.6 289.8L188.5 293.2L191.6 296.5L194.7 299.5L198.1 302.4L201.5 305.2L205.1 307.8"
-              "L208.7 310.2L212.5 312.4L216.4 314.4L220.3 316.3L224.3 317.9L228.4 319.4L232.6 320.6L236.8 321.7L241.1 322.6L245.4 323.2L249.7 323.7L254.0 323.9L258.3"
-              " 324.0L262.7 323.8L267.0 323.5L271.3 322.9L275.6 322.1L279.8 321.2L284.0 320.0L288.1 318.6L292.2 317.1L296.2 315.3L300.1 313.4L303.9 311.2L307.7 308.9"
-              "L311.3 306.4L314.8 303.7L318.2 300.9L321.5 297.9L324.6 294.7L327.5 291.4L330.4 287.9L333.0 284.3L335.5 280.5L337.8 276.6L340.0 272.6L341.9 268.5L343.7"
-              " 264.3L345.2 260.0L346.6 255.6L347.7 251.1L348.7 246.6L349.4 241.9L349.9 237.3L350.2 232.6L350.3 227.8L350.1 223.1L349.7 218.3L349.1 213.5L348.2 208.7"
-              "L347.2 204.0L345.9 199.2L344.4 194.5L342.6 189.9L340.7 185.2L338.6 180.6L336.6 175.8Z" },
-            { 0xffd9dadd,
-              "M170 380Q256 408 342 380L324 420Q256 438 188 420Z" },
-            { 0xffd9dadd,
-              "M208 436Q256 446 304 436L282 504Q256 512 230 504Z" },
-        };
-        std::vector<Part> out;
-        for (auto& [colour, path] : all)
-            out.push_back ({ Colour (colour), Drawable::parseSVGPath (path) });
-        return out;
-    }();
-    const auto fit = RectanglePlacement (RectanglePlacement::centred).getTransformToFit ({ 0, 0, 512, 520 }, r);
-    if (glow > 0)
-    {
-        const auto centre = Point<float> (257, 238).transformedBy (fit);
-        const auto size = r.getHeight() * 0.62f;
-        ColourGradient light (orange.withAlpha (0.42f * glow), centre, orange.withAlpha (0.0f), centre.translated (size, 0), true);
-        g.setGradientFill (light);
-        g.fillEllipse (Rectangle<float> (size * 2, size * 2).withCentre (centre));
-    }
-    for (size_t i = 0; i < parts.size(); ++i)
-    {
-        g.setColour (i < 3 ? parts[i].colour.brighter (0.22f * glow) : parts[i].colour);
-        if (! burns || i > 2)
-            g.fillPath (parts[i].path, fit);
-        else if (i < 2)
-            g.fillPath (burning (parts[i].path, seconds, strength), fit);
-        else            // the inner ring runs around the hole
-            g.fillPath (parts[i].path, AffineTransform::rotation ((float) std::fmod (seconds * 2.4, MathConstants<double>::twoPi) * strength, 257, 238).followedBy (fit));
-    }
-    if (! burns)
+    const auto fit = RectanglePlacement (RectanglePlacement::centred).getTransformToFit ({ 0, 0, 24, 40 }, r);
+    // grey while it is out, and the holder always
+    const auto holder = lit.brighter (0.35f * glow);
+    const auto bright = burning ? Colour (0xffffb03b).brighter (0.2f * glow) : holder, shaded = burning ? Colour (0xfff0603a).brighter (0.2f * glow) : dim.brighter (0.35f * glow);
+    g.setColour (shaded);
+    g.fillPath (shape ({ { 9, -a }, { 16, 7 - a }, { 16, 11 }, { 13.5f, 13.5f }, { 10, 13.5f }, { 7.5f, 16 }, { 7.5f, 20 }, { 10, 22.5f }, { 13, 22.5f }, { jmax (6.0f, seam), 27 }, { 6, 27 }, { 2, 23 }, { 2, 14 }, { 9, 7 } }), fit);
+    g.setColour (bright);
+    g.fillPath (shape ({ { 15.5f, 6.5f - b }, { 18.5f, 9.5f - b }, { 18.5f, 11.5f }, { 20, 10 }, { 20, 8 - c }, { 23, 11 - c }, { 23, 23 }, { 17, 29 }, { 8, 29 }, { 6, 27 }, { jmax (6.0f, seam), 27 },
+                         { 13, 22.5f }, { 14, 22.5f }, { 16.5f, 20 }, { 16.5f, 16 }, { 14, 13.5f }, { 13.5f, 13.5f }, { 15.5f, 11.5f } }), fit);
+    g.setColour (holder);
+    g.fillPath (shape ({ { 4, 31 }, { 20, 31 }, { 18.5f, 34 }, { 5.5f, 34 } }), fit);
+    g.fillPath (shape ({ { 7.5f, 35.5f }, { 16.5f, 35.5f }, { 15, 40 }, { 9, 40 } }), fit);
+    if (strength <= 0)
         return;
-    for (int i = 0; i < 4; ++i)
+    for (auto& [x, shift, light] : { std::tuple (5.0f, 0.0, false), std::tuple (19.5f, 0.45, true), std::tuple (12.5f, 0.7, false) })
     {
-        // sparks fly up and go out
-        const auto life = std::fmod (seconds * 0.55 + i * 0.27, 1.0);
-        const auto turn = std::floor (seconds * 0.55 + i * 0.27) * 2.4 + i;
-        const auto x = 257 + 95 * std::sin (turn) + 24 * std::sin (life * 9 + i), y = 130 - 140 * life;
-        const auto size = (float) (15 * (1 - life)) * fit.getScaleFactor();
-        g.setColour (Colour (0xffffe066).withAlpha ((float) (1 - life) * strength));
-        g.fillEllipse (Rectangle<float> (size, size).withCentre (Point<float> ((float) x, (float) y).transformedBy (fit)));
+        // sparks rise and go out
+        const auto life = (float) std::fmod (seconds / 2.4 + shift, 1.0);
+        const auto y = 7 - life * 13, size = 0.9f * (1 - life) * jmin (1.0f, life * 6) * strength;
+        g.setColour (light ? bright : shaded);
+        g.fillPath (shape ({ { x, y - size }, { x + size, y }, { x, y + size }, { x - size, y } }), fit);
     }
 }
 
-Fire::Fire (Component& c, std::function<Rectangle<int>()> where) : on (c), area (std::move (where)) {}
-
-void Fire::set (bool b)
-{
-    burns = b;
-    if (burns && ! isTimerRunning())
-    {
-        last = Time::getMillisecondCounterHiRes();
-        startTimerHz (30);
-    }
-}
+Fire::Fire (Component& c, std::function<Rectangle<int>()> where) : on (c), area (std::move (where))     { startTimerHz (30); }
 
 void Fire::timerCallback()
 {
-    const auto now = Time::getMillisecondCounterHiRes();
-    const auto step = jmin (100.0, now - std::exchange (last, now)) / 1000;
-    seconds += step;
-    strength = jlimit (0.0f, 1.0f, strength + (float) step * (burns ? 1.0f : -1.0f));
-    if (! burns && strength <= 0)
-    {
-        stopTimer();
-        seconds = 0;
-    }
     if (on.isShowing())
         on.repaint (area());
 }
 
-void Fire::draw (Graphics& g, Rectangle<float> r, float glow) const
+void Fire::draw (Graphics& g, Rectangle<float> r) const
 {
-    drawTorch (g, r, glow, seconds, strength);
+    drawTorch (g, r, 0, Time::getMillisecondCounterHiRes() / 1000, 1, true);
 }
 
 void TorchButton::paintButton (Graphics& g, bool over, bool down)
 {
-    fire.draw (g, getLocalBounds().toFloat().reduced (down ? 1.5f : 0.5f), over ? 0.6f : 0.0f);
+    drawTorch (g, getLocalBounds().toFloat().reduced (down ? 1.5f : 0.5f), over ? 1.0f : 0.0f, 0, 0, bright);
 }
 
 void FoldArrow::paintButton (Graphics& g, bool over, bool)
@@ -243,8 +237,8 @@ void FoldArrow::paintButton (Graphics& g, bool over, bool)
     p.startNewSubPath (r.getX(), folded ? r.getY() : r.getBottom());
     p.lineTo (r.getCentreX(), folded ? r.getBottom() : r.getY());
     p.lineTo (r.getRight(), folded ? r.getY() : r.getBottom());
-    g.setColour (over ? orange : dim);
-    g.strokePath (p, PathStrokeType (1.8f, PathStrokeType::curved, PathStrokeType::rounded));
+    g.setColour (over ? lit : dim);
+    g.strokePath (p, PathStrokeType (1.5f));
 }
 
 Rectangle<int> roomFor (const Component& c)
@@ -272,20 +266,21 @@ void drawPanel (Graphics& g, Rectangle<float> r, Colour fill, float corner)
 
 Style::Style()
 {
+    setDefaultSansSerifTypeface (font (12).getTypefacePtr());        // for whatever JUCE itself writes
     setColour (ResizableWindow::backgroundColourId, background);
     setColour (DocumentWindow::textColourId, text);
     setColour (Label::textColourId, text);
     setColour (TextEditor::backgroundColourId, control);
     setColour (TextEditor::textColourId, text);
     setColour (TextEditor::outlineColourId, outline);
-    setColour (TextEditor::focusedOutlineColourId, orange);
-    setColour (TextEditor::highlightColourId, orange.withAlpha (0.35f));
+    setColour (TextEditor::focusedOutlineColourId, dim);
+    setColour (TextEditor::highlightColourId, lit.withAlpha (0.25f));
     setColour (TextEditor::highlightedTextColourId, text);
-    setColour (CaretComponent::caretColourId, orange);
+    setColour (CaretComponent::caretColourId, lit);
     setColour (PopupMenu::backgroundColourId, raised);
     setColour (PopupMenu::textColourId, text);
     setColour (PopupMenu::headerTextColourId, dim);
-    setColour (PopupMenu::highlightedBackgroundColourId, text);
+    setColour (PopupMenu::highlightedBackgroundColourId, lit);
     setColour (PopupMenu::highlightedTextColourId, background);
     setColour (ComboBox::backgroundColourId, control);
     setColour (ComboBox::textColourId, text);
@@ -293,13 +288,13 @@ Style::Style()
     setColour (ComboBox::arrowColourId, dim);
     setColour (ListBox::backgroundColourId, control);
     setColour (ListBox::outlineColourId, outline);
-    setColour (TextButton::buttonColourId, control);
-    setColour (TextButton::buttonOnColourId, text);
+    setColour (TextButton::buttonColourId, panel);
+    setColour (TextButton::buttonOnColourId, lit);
     setColour (TextButton::textColourOffId, dim);
     setColour (TextButton::textColourOnId, background);
     setColour (ToggleButton::textColourId, text);
-    setColour (ToggleButton::tickColourId, orange);
-    setColour (ScrollBar::thumbColourId, outline);
+    setColour (ToggleButton::tickColourId, lit);
+    setColour (ScrollBar::thumbColourId, Colour (0xff3a3a3a));
     setColour (Slider::textBoxTextColourId, text);
     setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
     setColour (TooltipWindow::backgroundColourId, raised);
@@ -310,54 +305,132 @@ Style::Style()
     setColour (AlertWindow::outlineColourId, outline);
 }
 
+static TextLayout tipLayout (const String& tip)
+{
+    AttributedString s;
+    s.setJustification (Justification::centredLeft);
+    s.append (tip, font (12), text);
+    TextLayout out;
+    out.createLayoutWithBalancedLineLengths (s, 400);
+    return out;
+}
+
+Rectangle<int> Style::getTooltipBounds (const String& tip, Point<int> at, Rectangle<int> parent)
+{
+    const auto t = tipLayout (tip);
+    const auto w = (int) std::ceil (t.getWidth()) + 16, h = (int) std::ceil (t.getHeight()) + 10;
+    return Rectangle<int> (at.x > parent.getCentreX() ? at.x - (w + 12) : at.x + 24, at.y > parent.getCentreY() ? at.y - (h + 6) : at.y + 6, w, h).constrainedWithin (parent);
+}
+
+void Style::drawTooltip (Graphics& g, const String& tip, int w, int h)
+{
+    drawPopupMenuBackground (g, w, h);
+    tipLayout (tip).draw (g, Rectangle<int> (w, h).toFloat().reduced (8, 5));
+}
+
+void Style::drawLevelMeter (Graphics& g, int w, int h, float level)
+{
+    g.fillAll (background);
+    g.setColour (level > 0.95f ? red : level > 0.7f ? warn : good);
+    g.fillRect (Rectangle<int> (w, h).reduced (1).withWidth (roundToInt ((float) (w - 2) * jlimit (0.0f, 1.0f, level))));
+}
+
+void Style::drawComboBox (Graphics& g, int w, int h, bool, int, int, int, int, ComboBox& box)
+{
+    g.fillAll (box.findColour (ComboBox::backgroundColourId));
+    g.setColour (outline);
+    g.drawRect (0, 0, w, h);
+    Path p;
+    const Rectangle<float> arrow ((float) w - 18, (float) h / 2 - 2, 8, 4);
+    p.startNewSubPath (arrow.getTopLeft());
+    p.lineTo (arrow.getCentreX(), arrow.getBottom());
+    p.lineTo (arrow.getTopRight());
+    g.setColour (box.isEnabled() ? dim : faint);
+    g.strokePath (p, PathStrokeType (1.4f));
+}
+
+void Style::drawTickBox (Graphics& g, Component&, float x, float y, float w, float h, bool ticked, bool enabled, bool over, bool)
+{
+    const auto r = Rectangle<float> (x, y, w, h).withSizeKeepingCentre (12, 12);
+    g.setColour (ticked && enabled ? lit : over ? dim : faint);
+    g.drawRect (r, 1.0f);
+    if (ticked)
+        g.fillRect (r.reduced (3));
+}
+
+void Style::drawPopupMenuBackground (Graphics& g, int w, int h)
+{
+    g.fillAll (Colour (0xff161616));
+    g.setColour (outline);
+    g.drawRect (0, 0, w, h);
+}
+
+void Style::fillTextEditorBackground (Graphics& g, int, int, TextEditor& e)       { g.fillAll (e.findColour (TextEditor::backgroundColourId)); }
+
+void Style::drawTextEditorOutline (Graphics& g, int w, int h, TextEditor& e)
+{
+    if (dynamic_cast<AlertWindow*> (e.getParentComponent()) != nullptr || ! e.isEnabled())
+        return;
+    g.setColour (e.findColour (e.hasKeyboardFocus (true) && ! e.isReadOnly() ? TextEditor::focusedOutlineColourId : TextEditor::outlineColourId));
+    g.drawRect (0, 0, w, h);
+}
+
+void Style::drawScrollbar (Graphics& g, ScrollBar& bar, int x, int y, int w, int h, bool vertical, int start, int size, bool over, bool down)
+{
+    const auto r = vertical ? Rectangle<int> (x, start, w, size) : Rectangle<int> (start, y, size, h);
+    g.setColour (bar.findColour (ScrollBar::thumbColourId).brighter (over || down ? 0.25f : 0.0f));
+    g.fillRect (r.reduced (vertical ? 2 : 1, vertical ? 1 : 2));
+}
+
 void Style::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, Slider& s)
 {
     const auto area = Rectangle<int> (x, y, w, h).toFloat();
     const auto size = jmin (area.getWidth(), area.getHeight());
     const auto r = area.withSizeKeepingCentre (size, size).reduced (size * 0.06f);
     const auto c = r.getCentre();
-    const auto radius = r.getWidth() / 2, thick = jmax (2.5f, size * 0.075f);
-    const auto colour = s.isEnabled() ? s.findColour (Slider::rotarySliderFillColourId) : faint;
+    const auto radius = r.getWidth() / 2;
     const auto angle = a0 + pos * (a1 - a0);
+    const auto ink = s.isEnabled() ? lit : faint;
 
     Path ring, value;
-    ring.addCentredArc (c.x, c.y, radius - thick / 2, radius - thick / 2, 0, a0, a1, true);
-    g.setColour (control);
-    g.strokePath (ring, PathStrokeType (thick, PathStrokeType::curved, PathStrokeType::rounded));
+    ring.addCentredArc (c.x, c.y, radius, radius, 0, a0, a1, true);
+    g.setColour (outline);
+    g.strokePath (ring, PathStrokeType (1.0f));
 
     // knobs whose range crosses zero fill from the middle
     const auto from = s.getProperties()["centred"] ? (a0 + a1) / 2 : a0;
-    value.addCentredArc (c.x, c.y, radius - thick / 2, radius - thick / 2, 0, jmin (from, angle), jmax (from, angle) + 0.001f, true);
-    g.setColour (colour);
-    g.strokePath (value, PathStrokeType (thick, PathStrokeType::curved, PathStrokeType::rounded));
+    value.addCentredArc (c.x, c.y, radius, radius, 0, jmin (from, angle), jmax (from, angle) + 0.001f, true);
+    g.setColour (ink);
+    g.strokePath (value, PathStrokeType (1.4f));
 
-    const auto inner = radius - thick * 2;
-    g.setColour (raised);
+    const auto inner = radius - jmax (3.0f, size * 0.08f);
+    g.setColour (panel);
     g.fillEllipse (Rectangle<float> (inner * 2, inner * 2).withCentre (c));
-    g.setColour (outline);
+    g.setColour (faint);
     g.drawEllipse (Rectangle<float> (inner * 2, inner * 2).withCentre (c), 1.0f);
-    g.setColour (Colours::white);
-    g.drawLine ({ c.getPointOnCircumference (inner * 0.35f, angle), c.getPointOnCircumference (inner * 0.8f, angle) }, jmax (1.8f, size * 0.035f));
+    g.setColour (ink);
+    g.drawLine ({ c.getPointOnCircumference (inner * 0.35f, angle), c.getPointOnCircumference (inner * 0.85f, angle) }, 1.5f);
 }
 
 void Style::drawMenuBarItem (Graphics& g, int w, int h, int, const String& name, bool over, bool open, bool, MenuBarComponent&)
 {
     if (over || open)
     {
-        g.setColour (open ? text : control);
-        g.fillRoundedRectangle (Rectangle<int> (w, h).reduced (1, 3).toFloat(), 4);
+        g.setColour (open ? lit : raised);
+        g.fillPath (cutPath (Rectangle<int> (w, h).reduced (1, 3).toFloat(), 5));
     }
     g.setColour (open ? background : over ? text : dim);
     g.setFont (font (10.5f));
     g.drawText (name, 0, 0, w, h, Justification::centred);
 }
 
-void Style::drawCallOutBoxBackground (CallOutBox&, Graphics& g, const Path& shape, Image&)
+void Style::drawCallOutBoxBackground (CallOutBox& box, Graphics& g, const Path&, Image&)
 {
+    const auto shape = cutPath (box.getLocalBounds().reduced (box.getBorderSize() - 8).toFloat(), 10);
     g.setColour (raised);
     g.fillPath (shape);
-    g.setColour (outline);
-    g.strokePath (shape, PathStrokeType (1.5f));
+    g.setColour (faint);
+    g.strokePath (shape, PathStrokeType (1.0f));
 }
 
 Slider::SliderLayout Style::getSliderLayout (Slider& s)
@@ -378,31 +451,28 @@ void Style::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float pos
     const auto area = Rectangle<int> (x, y, w, h).toFloat();
     const auto colour = s.findColour (Slider::rotarySliderFillColourId);
 
+    ignoreUnused (colour);
     if (style == Slider::LinearVertical)
     {
-        const auto cx = area.getCentreX();
-        g.setColour (background);
-        g.fillRoundedRectangle (cx - 2, area.getY(), 4, area.getHeight(), 2);
-        g.setColour (colour.withAlpha (0.8f));
-        g.fillRoundedRectangle (cx - 2, pos, 4, area.getBottom() - pos, 2);
-
-        const auto cap = Rectangle<float> (jmin (30.0f, area.getWidth()), 17).withCentre ({ cx, pos });
-        g.setGradientFill ({ Colour (0xff4a4a50), cap.getTopLeft(), control, cap.getBottomLeft(), false });
-        g.fillRoundedRectangle (cap, 3);
+        const auto cx = std::floor (area.getCentreX()) + 0.5f;
         g.setColour (faint);
-        g.drawRoundedRectangle (cap.reduced (0.5f), 3, 1);
-        g.setColour (Colours::white);
-        g.fillRect (cap.withSizeKeepingCentre (cap.getWidth() - 8, 1.5f));
+        g.fillRect (cx - 0.5f, area.getY(), 1.0f, area.getHeight());
+        g.setColour (lit);
+        g.fillRect (cx - 0.5f, pos, 1.0f, area.getBottom() - pos);
+
+        const auto cap = Rectangle<float> (jmin (26.0f, area.getWidth()), 21).withCentre ({ cx, pos });
+        g.fillPath (cutPath (cap));
+        g.setColour (background);
+        g.fillRect (cap.withSizeKeepingCentre (cap.getWidth(), 1.0f));
         return;
     }
 
-    const auto cy = area.getCentreY();
-    g.setColour (background);
-    g.fillRoundedRectangle (area.getX(), cy - 2, area.getWidth(), 4, 2);
-    g.setColour (colour);
-    g.fillRoundedRectangle (area.getX(), cy - 2, pos - area.getX(), 4, 2);
-    g.setColour (Colours::white);
-    g.fillEllipse (Rectangle<float> (10, 10).withCentre ({ pos, cy }));
+    const auto cy = std::floor (area.getCentreY());
+    g.setColour (faint);
+    g.fillRect (area.getX(), cy, area.getWidth(), 1.0f);
+    g.setColour (lit);
+    g.fillRect (area.getX(), cy, pos - area.getX(), 1.0f);
+    g.fillRect (Rectangle<float> (4, 12).withCentre ({ pos, cy + 0.5f }));
 }
 
 void Style::drawButtonBackground (Graphics& g, juce::Button& b, const Colour&, bool over, bool down)
@@ -418,11 +488,13 @@ void Style::drawButtonBackground (Graphics& g, juce::Button& b, const Colour&, b
     else
         g.setColour (b.findColour (TextButton::buttonColourId).brighter (down ? 0.15f : over ? 0.08f : 0.0f));
 
-    g.fillRoundedRectangle (r, 5);
-    if (! flat && ! on)
+    if (on)
+        return g.fillPath (cutPath (b.getLocalBounds().toFloat(), jmin (cut, (float) b.getHeight() * 0.28f)));
+    g.fillRect (b.getLocalBounds());
+    if (! flat)
     {
-        g.setColour (outline);
-        g.drawRoundedRectangle (r, 5, 1);
+        g.setColour (over ? faint : outline);
+        g.drawRect (r.expanded (0.5f), 1);
     }
 }
 
@@ -453,7 +525,7 @@ Path signPath (Sign sign, Rectangle<float> r)
             p.addTriangle (c.x + s * 0.85f, c.y - s * 0.85f, c.x + s * 0.85f, c.y + s * 0.85f, c.x - s * 0.45f, c.y);
             break;
         case Sign::play:    p.addTriangle (c.x - s * 0.7f, c.y - s, c.x - s * 0.7f, c.y + s, c.x + s, c.y); break;
-        case Sign::stop:    p.addRoundedRectangle (Rectangle<float> (s * 1.7f, s * 1.7f).withCentre (c), 1.2f); break;
+        case Sign::stop:    p.addRectangle (Rectangle<float> (s * 1.6f, s * 1.6f).withCentre (c)); break;
         case Sign::record:  p.addEllipse (Rectangle<float> (s * 2, s * 2).withCentre (c)); break;
         case Sign::loop:
         {
@@ -530,7 +602,7 @@ void paintRecordSign (Graphics& g, Rectangle<float> r, const RecordSign& mode, C
     if (mode.person.isNotEmpty())
     {
         g.setColour (person (mode.person));
-        g.fillRoundedRectangle (r.withTrimmedLeft (5).withTrimmedRight (5).removeFromBottom (5).removeFromTop (3), 1.5f);
+        g.fillRoundedRectangle (r.withTrimmedLeft (5).withTrimmedRight (5).removeFromBottom (5).removeFromTop (3), 0);
     }
 }
 
@@ -564,9 +636,9 @@ MouseCursor pencilCursor()
             }
             g.setColour (Colours::black);
             g.strokePath (all, PathStrokeType (2.6f, PathStrokeType::curved, PathStrokeType::rounded));
-            g.setColour (Colours::white);
+            g.setColour (lit);
             g.fillPath (wood);
-            g.setColour (orange);
+            g.setColour (lit);
             g.fillPath (body);
             g.setColour (red);
             g.fillPath (end);
@@ -598,9 +670,9 @@ MouseCursor crossfadeCursor()
             g.setColour (Colours::black);
             g.strokePath (falls, outside);
             g.strokePath (rises, outside);
-            g.setColour (Colours::white);
+            g.setColour (lit);
             g.strokePath (falls, inside);
-            g.setColour (orange);
+            g.setColour (lit);
             g.strokePath (rises, inside);
         }
         return MouseCursor (ScaledImage (image, scale), { width / 2, height / 2 });
@@ -638,7 +710,7 @@ void Choice::set (int index)
         buttons[i]->setToggleState (i == index, dontSendNotification);
 }
 
-void Choice::paint (Graphics& g)        { drawPanel (g, getLocalBounds().toFloat(), control, 6); }
+void Choice::paint (Graphics& g)        { drawPanel (g, getLocalBounds().toFloat(), panel); }
 
 void Choice::resized()
 {
@@ -718,7 +790,7 @@ void LabelledKnob::paint (Graphics& g)
     g.setFont (font (10.0f));
     g.setColour (dim);
     g.drawText (name, getLocalBounds().removeFromTop (14), Justification::centred);
-    g.setFont (font (11.0f));
+    g.setFont (mono (10.0f));
     g.setColour (text);
     g.drawText (toText (slider.getValue()), getLocalBounds().removeFromBottom (16), Justification::centred);
 }

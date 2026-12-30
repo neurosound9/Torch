@@ -2,6 +2,8 @@
 #include "Session.h"
 #include "TransferList.h"
 
+class Listen;
+
 /** Everything about the clips of the project and the files behind them: a table to look through, sort and listen to,
     and what one does with the files themselves. */
 class MediaPanel : public juce::Component, private juce::TableListBoxModel, private juce::ChangeListener, private juce::Timer
@@ -30,7 +32,6 @@ private:
     };
     /** What only the file itself can say. Read in the background, once. */
     struct Format { juce::String text; double seconds = 0; };
-    class Player;
 
     Session& session;
     const std::function<void (const juce::String&)> showClip;
@@ -38,7 +39,7 @@ private:
     juce::TextEditor search;
     juce::TableListBox table { {}, this };
     TransferList under { session };
-    look::Button listen { "LISTEN", look::green, "Plays this clip by itself, without the effects of its track. Space" };
+    look::Button listen { "LISTEN", look::lit, "Plays this clip by itself, without the effects of its track. Space" };
     look::Button find { "FIND MISSING...", look::text, "Looks through a folder for the files that are not here" };
     look::Button clear { "DELETE UNUSED...", look::red, "Moves files that no clip needs to the recycle bin" };
     look::Button copy { "COPY MEDIA TO CURRENT FOLDER", look::text, "Makes sure that every file is in the folder of this project. The originals stay where they are" };
@@ -51,7 +52,7 @@ private:
     int sortedBy = trackColumn;
     bool forwards = true;
     int missing = 0, ticks = 0;
-    std::unique_ptr<Player> player;
+    std::unique_ptr<Listen> player;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ThreadPool reader { juce::ThreadPoolOptions().withThreadName ("Torch media").withNumberOfThreads (1) };
 

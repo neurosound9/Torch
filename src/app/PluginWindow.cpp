@@ -52,7 +52,7 @@ public:
     void paint (Graphics& g) override
     {
         g.fillAll (look::background);
-        g.setColour (session.isMapping() ? look::cyan : look::text);
+        g.setColour (session.isMapping() ? look::lit : look::text);
         g.setFont (look::font (11));
         g.drawText (label, 12, 0, getWidth() - (key.isVisible() ? 266 : 150), barHeight, Justification::centredLeft);
     }
@@ -83,7 +83,7 @@ private:
     Session& session;
     const String insertId;
     const std::unique_ptr<AudioProcessorEditor> editor;
-    look::Button on { "ON", look::orange }, remove { "REMOVE" };
+    look::Button on { "ON", look::lit }, remove { "REMOVE" };
     SidechainButton key { session, insertId };
     String label;
 };

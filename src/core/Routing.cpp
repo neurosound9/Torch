@@ -408,7 +408,7 @@ Changes putInFolder (const Document& d, const std::vector<String>& chosen, const
     if (auto* r = d.find (around); r != nullptr && isRack (*r))
         around = folderOf (d, around);      // there are only pads in a rack
     auto scratch = d;
-    Changes out { Change::add (id, "track", { { "name", name }, { "kind", "folder" }, { "folder", around }, { "colour", (double) (d.tracks().size() % 6) },
+    Changes out { Change::add (id, "track", { { "name", name }, { "kind", "folder" }, { "folder", around }, { "colour", trackColour (nextTrackNumber (d)) },
                                               { "order", (double) d.tracks().size() } }) };
     const auto also = [&] (const Changes& c)
     {

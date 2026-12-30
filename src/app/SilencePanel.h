@@ -35,9 +35,9 @@ private:
     nd::silence::Settings settings;
     bool automatic = true;
 
-    look::Button autoButton { "AUTO", look::orange, "Each clip gets a threshold of its own, between its noise and its music" };
+    look::Button autoButton { "AUTO", look::lit, "Each clip gets a threshold of its own, between its noise and its music" };
     juce::Slider threshold, shortest, before, after;
-    look::Button cut { "CUT", look::orange, "Cuts the dark places out. The pieces stay where they are, the files are not touched" }, cancel { "CANCEL", look::text };
+    look::Button cut { "CUT", look::lit, "Cuts the dark places out. The pieces stay where they are, the files are not touched" }, cancel { "CANCEL", look::text };
     juce::String says;
 
     void listen();

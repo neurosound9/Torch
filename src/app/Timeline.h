@@ -153,12 +153,14 @@ private:
     class LanePanel;
     class LinePanel;
 
-    static constexpr int markerHeight = 18, rulerHeight = 42, laneHeight = 48, lineHeight = 60;
+    static constexpr int markerHeight = 18, laneHeight = 48, lineHeight = 60;
 
     Session& session;
     juce::Component panels;
-    look::Choice units { { "BARS", "TIME" }, "What the ruler and the counter show: bars and beats, or minutes and seconds" };
-    look::Button addMarker { "ADD", look::yellow, "Sets a marker at the playhead, also while playing. Double-click beside the flags sets one there" }, markerList { "v", look::text, "All markers: click one to go there" };
+    look::Button bars { "BARS", look::text, "Ruler with bars and beats. Any of the three can be on together; the counter shows the first of them" },
+                 time { "TIME", look::text, "Ruler with minutes and seconds" }, samples { "SAMPLES", look::text, "Ruler with samples" };
+    int rulerHeight() const                 { const int n = session.view.numRulers(); return markerHeight + (n < 2 ? 24 : 6 + n * 15); }
+    look::Button addMarker { "ADD", look::lit, "Sets a marker at the playhead, also while playing. Double-click beside the flags sets one there" }, markerList { "v", look::text, "All markers: click one to go there" };
     juce::OwnedArray<TrackPanel> trackPanels;
     juce::OwnedArray<LanePanel> lanePanels;
     juce::OwnedArray<LinePanel> linePanels;
@@ -218,6 +220,11 @@ private:
     void paintWave (juce::Graphics&, juce::Rectangle<int> area, const Wave&, int only, double from, double to, double gain);
     void paintSamples (juce::Graphics&, juce::Rectangle<int> area, const juce::String& file, int only, double from, double to, double gain);
 
+    double rangeFrom = 0;                   ///< where a selection begins that is drawn now
+    bool goesThere = false;                 ///< the line does, if this stays a click
+    bool lineTaken = false;                 ///< ... which is exactly at the line or the pointer, also beside the grid
+    double rangeStart()                     { return lineTaken ? rangeFrom : snap (rangeFrom); }
+    double dragBeat = 0;                    ///< where the mouse went down in the song: the window may move under it while it plays
     bool freeHand = false;                  ///< with Ctrl held, nothing snaps
     double snap (double beat) const         { return freeHand ? juce::jmax (0.0, beat) : session.snap (beat); }
 
@@ -246,7 +253,7 @@ private:
     void selectClipsUpTo (const Hit&);
     nd::Changes moveSelected (const nd::Entity& dragged, double beats, float y);
 
-    int top() const                         { return rulerHeight + (topPanel != nullptr ? topPanel->getHeight() : 0); }
+    int top() const                         { return rulerHeight() + (topPanel != nullptr ? topPanel->getHeight() : 0); }
     void childBoundsChanged (juce::Component* c) override       { if (c == topPanel) layoutRows(); }
     juce::Rectangle<int> laneArea() const;
     double beatAt (double x) const;
@@ -276,7 +283,10 @@ private:
     std::vector<std::pair<int, float>> pinsShown (const nd::Entity&, juce::Rectangle<float> bounds) const;
     void showClipMenu (const juce::String& clip, double beat);
     void paintRuler (juce::Graphics&);
-    void paintClip (juce::Graphics&, const nd::Entity&, const Row&, juce::Colour);
+    /** A clip is painted in two goes, "fill" and "inside". "turned": both, with the colours the other way round, for the part that is selected. */
+    enum class Look { fill, inside, turned };
+    void paintClip (juce::Graphics&, const nd::Entity&, const Row&, juce::Colour, Look);
+    void paintGrid (juce::Graphics&, bool onClips);
     void paintBus (juce::Graphics&, const Row&, juce::Colour);
     void paintLine (juce::Graphics&, const Row&, juce::Colour);
     float dotSize (const std::vector<const nd::Entity*>&, const nd::Entity*, float usual) const;
@@ -291,3 +301,5 @@ private:
 
 /** 75.5 is "1:15.50" with two decimals. */
 juce::String timeText (double seconds, int decimals);
+/** With a space before each three digits. */
+juce::String samplesText (juce::int64);

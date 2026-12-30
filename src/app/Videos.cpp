@@ -60,7 +60,7 @@ public:
         const auto font = look::font (10.5f);
         const auto label = Rectangle<float> (6, r.getBottom() - 22, GlyphArrangement::getStringWidth (font, text) + 24, 16);
         g.setColour (Colours::black.withAlpha (0.6f));
-        g.fillRoundedRectangle (label, 4);
+        g.fillRoundedRectangle (label, look::corner);
         g.setColour (look::person (name()));
         g.fillEllipse (label.getX() + 6, label.getCentreY() - 3, 6, 6);
         g.setColour (look::text);
@@ -228,6 +228,22 @@ void Videos::showMenu (Component& button)
     m.showMenuAsync (touch::isFinger() ? touch::menuHere() : PopupMenu::Options().withTargetComponent (button));
 }
 
+bool Videos::isSeeingTouch() const
+{
+    return std::any_of (mine.begin(), mine.end(), [] (auto& v) { return v->choice().id == touchId; });
+}
+
+void Videos::toggleTouch()
+{
+    for (auto& v : mine)
+        if (v->choice().id == touchId)
+            return stop (v->slot);
+    if ((int) mine.size() >= videosEach)
+        return session.showMessage ("YOU SHARE TWO VIDEOS ALREADY, MORE IS NOT POSSIBLE");
+    if (session.allowsTalk ([safe = WeakReference<Videos> (this)] { if (safe != nullptr) safe->toggleTouch(); }))
+        share (touchId);
+}
+
 void Videos::share (const String& id)
 {
     int slot = 1;
@@ -236,7 +252,24 @@ void Videos::share (const String& id)
     if (slot > videosEach)
         return;
     String problem;
-    auto source = VideoSource::open (id, problem);
+    std::unique_ptr<VideoSource> source;
+    if (id == touchId)
+    {
+        session.seeTouch (true);
+        source = session.showNet().picture();
+        // nothing is said while everything is well
+        Timer::callAfterDelay (4000, [safe = WeakReference<Videos> (this)]
+        {
+            if (safe == nullptr || ! safe->isSeeingTouch() || monotonicMs() - safe->session.showNet().lastPicture() < 3000)
+                return;
+            auto& net = safe->session.showNet();
+            safe->session.showMessage (net.isTaken() ? "ANOTHER TORCH ON THIS COMPUTER GETS THE PICTURES FROM TOUCHDESIGNER"
+                                     : net.getCameras() > 0 ? "TOUCHDESIGNER IS CONNECTED BUT SENDS NO PICTURE: CONNECT SOMETHING TO TORCH VIDEO THERE"
+                                                            : "NO PICTURE FROM TOUCHDESIGNER YET. PUT A TORCH VIDEO THERE: TAB, TOP. THE PLUGIN IS IN SETTINGS > TOUCHDESIGNER");
+        });
+    }
+    else
+        source = VideoSource::open (id, problem);
     if (source == nullptr)
         return session.showMessage (problem.toUpperCase());
     mine.push_back (std::make_unique<VideoSender> (session.serverAddress(), session.client().userName(), session.client().myId(), slot, std::move (source)));
@@ -246,6 +279,7 @@ void Videos::share (const String& id)
 void Videos::stop (int slot)
 {
     std::erase_if (mine, [slot] (auto& v) { return v->slot == slot; });
+    session.seeTouch (isSeeingTouch());
     refresh();
 }
 
@@ -322,7 +356,7 @@ void Videos::refresh()
         else if (panel != nullptr)
             panel->addAndMakeVisible (*t);
         if (key.first.isNotEmpty())
-            session.showMessage ((key.first + (w.isScreen ? " shares a screen" : " shares a camera") + (panel == nullptr && t->window == nullptr ? ". Open the chat to see it" : "")).toUpperCase());
+            session.showMessage ((key.first + (w.isScreen ? " shares a screen" : w.title == "TouchDesigner" ? " shows TouchDesigner" : " shares a camera") + (panel == nullptr && t->window == nullptr ? ". Open the chat to see it" : "")).toUpperCase());
     }
     if (changed && onLayout)
         onLayout();

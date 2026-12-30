@@ -18,20 +18,10 @@ void Session::readLiveSettings()
             for (auto& p : o->getProperties())
                 f (p.name.toString(), p.value);
     };
-    each ("midiOutputs", [this] (const String& t, const var& v)
-    {
-        midiTargets[t] = { v["device"].toString(), jlimit (1, 16, (int) v["channel"]) };
-    });
-    each ("routes", [this] (const String& remote, const var& v)
-    {
-        if (auto* a = v["tracks"].getArray())
-            for (auto& x : *a)
-                routes[remote].insert (x.toString());
-    });
-    audio->setMidiTargets (midiTargets);
     each ("midiIn",  [this] (const String& d, const var& v) { midiIn[d] = MidiRules::fromVar (v); });
     each ("midiOut", [this] (const String& d, const var& v) { midiOut[d] = MidiRules::fromVar (v); });
-    audio->setMidiRules (midiIn, midiOut);
+    audio->setMidiRules (midiIn, midiOut, anyMidi);
+    lookWhoLeads();
     talk->cleaner.gain = (float) jlimit (0.0, 4.0, settings.getDoubleValue ("ownVoice", 1.0));
     talk->cleaner.removesNoise = settings.getValue ("voiceNoise") != "stays";
 }
@@ -78,12 +68,6 @@ void Session::toggleStreaming (const String& id)
     sendChangeMessage();
 }
 
-void Session::setInputChannel (const String& track, int channel)
-{
-    inputChannels[track] = jlimit (0, 16, channel);
-    applyArmed();
-}
-
 /** Tells the engine what to do with the inputs. */
 void Session::applyInputs (bool again)
 {
@@ -106,40 +90,6 @@ void Session::applyInputs (bool again)
 }
 
 //==============================================================================
-EngineBridge::MidiTarget Session::midiTargetOf (const String& track) const
-{
-    const auto t = midiTargets.find (track);
-    return t != midiTargets.end() ? t->second : EngineBridge::MidiTarget();
-}
-
-String Session::midiTargetName (const String& track) const
-{
-    const auto target = midiTargetOf (track);
-    if (target.device.isEmpty())
-        return {};
-    StringArray names;
-    const auto all = EngineBridge::getMidiOutputs (names);
-    for (size_t i = 0; i < all.size(); ++i)
-        if (all[i].device == target.device)
-            return names[(int) i] + "  " + String (target.channel);
-    return "NOT HERE";
-}
-
-void Session::setMidiTarget (const String& track, EngineBridge::MidiTarget target)
-{
-    if (target.device.isEmpty())    midiTargets.erase (track);
-    else                            midiTargets[track] = target;
-    DynamicObject::Ptr all = new DynamicObject();
-    for (auto& [t, m] : midiTargets)
-        all->setProperty (t, message ("out", { { "device", m.device }, { "channel", m.channel } }));
-    saveMap ("midiOutputs", all.get());
-    if (target.device.isNotEmpty() && audio->midiOuts().open (target.device) < 0)
-        showMessage ("THIS MIDI OUTPUT CANNOT BE OPENED. ANOTHER PROGRAM MAY HAVE IT", 7000);
-    audio->setMidiTargets (midiTargets);
-    sync();
-    sendChangeMessage();
-}
-
 //==============================================================================
 bool Session::isMyRemote (const String& id) const
 {
@@ -170,17 +120,8 @@ const Session::Route& Session::routeOf (const String& remote) const
 void Session::setRoute (const String& remote, Route route)
 {
     routes[remote] = std::move (route);
-    DynamicObject::Ptr all = new DynamicObject();
-    for (auto& [id, r] : routes)
-    {
-        if (r.empty())
-            continue;
-        Array<var> tracks;
-        for (auto& t : r)
-            tracks.add (t);
-        all->setProperty (id, message ("route", { { "tracks", tracks } }));
-    }
-    saveMap ("routes", all.get());
+    if (routes[remote].empty())
+        routes.erase (remote);
     applyInputs();
     sendChangeMessage();
 }
@@ -400,13 +341,13 @@ void Session::armWished (const Client::Note& n)
         const bool there = input.isEmpty() || std::any_of (known.begin(), known.end(), [&] (auto& i) { return i.id == input; });
         if (! there || recordWanted)
             return shared->sendNote (from, "armNo", track, there ? "is recording now" : "has no such input any more");
-        const auto chosen = chosenInputs.find (track);
-        Lent mine { from, chosen != chosenInputs.end() ? std::optional (chosen->second) : std::nullopt };
+        const auto chosen = setup.inputs.find (track);
+        Lent mine { from, chosen != setup.inputs.end() ? std::optional (chosen->second) : std::nullopt };
         if (const auto before = lent.find (track); before != lent.end())
             mine.before = before->second.before;
         chosenThere.erase (track);
         if (input.isNotEmpty())
-            chosenInputs[track] = input;
+            setup.inputs[track] = input;
         lent.erase (track);
         if (isArmed (track))
             applyArmed();
@@ -415,9 +356,9 @@ void Session::armWished (const Client::Note& n)
         if (isArmed (track))
             lent[track] = std::move (mine);         // my own input comes back when it is let go
         else if (mine.before)
-            chosenInputs[track] = *mine.before;
+            setup.inputs[track] = *mine.before;
         else
-            chosenInputs.erase (track);
+            setup.inputs.erase (track);
         shared->sendNote (from, isArmed (track) ? "armYes" : "armNo", track);
         if (isArmed (track))
             showMessage (name.toUpperCase() + " HAS ARMED " + doc().find (track)->str ("name").toUpperCase() + " ON YOUR SOUND CARD", 7000);
@@ -464,8 +405,8 @@ void Session::giveBackInputs()
             ++i;
             continue;
         }
-        if (i->second.before)   chosenInputs[i->first] = *i->second.before;
-        else                    chosenInputs.erase (i->first);
+        if (i->second.before)   setup.inputs[i->first] = *i->second.before;
+        else                    setup.inputs.erase (i->first);
         i = lent.erase (i);
     }
 }
@@ -752,18 +693,24 @@ MidiRules Session::midiRules (bool output, const String& device) const
 void Session::setMidiRules (bool output, const String& device, const MidiRules& rules)
 {
     auto& all = output ? midiOut : midiIn;
-    if (! output && rules.sync)
+    if (! output)
         for (auto& [id, r] : all)
-            r.sync = false;                 // only one can lead
+        {
+            r.sync = r.sync && ! rules.sync;        // only one can lead
+            r.start = r.start && ! rules.start;
+        }
     all[device] = rules;
     std::erase_if (all, [] (auto& r) { return r.second.isUsual(); });
     DynamicObject::Ptr o = new DynamicObject();
     for (auto& [id, r] : all)
         o->setProperty (id, r.toVar());
     saveMap (output ? "midiOut" : "midiIn", o.get());
-    if (output && rules.sync && audio->midiOuts().open (device) < 0)
+    if (! output && (rules.sync || rules.start))
+        anyMidi = false;
+    if (output && (rules.sync || rules.start) && audio->midiOuts().open (device) < 0)
         showMessage ("THIS MIDI OUTPUT CANNOT BE OPENED. ANOTHER PROGRAM MAY HAVE IT", 7000);
-    audio->setMidiRules (midiIn, midiOut);
+    audio->setMidiRules (midiIn, midiOut, anyMidi);
+    lookWhoLeads();
     sendChangeMessage();
 }
 

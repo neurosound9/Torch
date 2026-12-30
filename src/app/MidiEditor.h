@@ -19,8 +19,8 @@ private:
     look::Choice value { { "1/4", "1/8", "1/16", "1/32", "1/64" }, "How fine the grid is" };
     look::Choice kind { { "STRAIGHT", "TRIPLET", "DOTTED" }, "The kind of grid" };
     juce::Slider strength, swing;
-    look::Button starts { "STARTS", look::orange, "The beginnings of the notes go to the grid" }, ends { "ENDS", look::orange, "The ends of the notes go to the grid" };
-    look::Button apply { "QUANTISE", look::orange, "Starts from how it was played each time, so other settings can be tried freely" },
+    look::Button starts { "STARTS", look::lit, "The beginnings of the notes go to the grid" }, ends { "ENDS", look::lit, "The ends of the notes go to the grid" };
+    look::Button apply { "QUANTISE", look::lit, "Starts from how it was played each time, so other settings can be tried freely" },
                  original { "AS PLAYED", look::text, "Back to the timing before it was quantised" };
     void changed();
 };
@@ -78,11 +78,11 @@ private:
     Session::Place::Keys& at()                      { return session.place.keys; }
     const Session::Place::Keys& at() const          { return session.place.keys; }
 
-    look::Button pencil { "PENCIL", look::orange, "On: a click makes a note. Off: the mouse selects notes, and a double click makes one. The shapes beside it are for velocity and controllers" },
-                 quantise { "QUANTISE", look::orange, "The selected notes to the grid, or all if none is selected. Right click: how" },
+    look::Button pencil { "PENCIL", look::lit, "On: a click makes a note. Off: the mouse selects notes, and a double click makes one. The shapes beside it are for velocity and controllers" },
+                 quantise { "QUANTISE", look::lit, "The selected notes to the grid, or all if none is selected. Right click: how" },
                  change { "NOTES", look::text, "Transpose, join, make less even" },
-                 scale { "NO SCALE", look::cyan, "Which notes belong to the scale of the project" },
-                 hear { "HEAR", look::green, "Hear a note when it is clicked or moved" },
+                 scale { "NO SCALE", look::lit, "Which notes belong to the scale of the project" },
+                 hear { "HEAR", look::lit, "Hear a note when it is clicked or moved" },
                  dock { "WINDOW", look::text, "Into a window of its own, or back below the tracks" }, close { "X", look::text, "Close the MIDI editor" };
     PencilShapes shapes;
     ZoomBar across { false }, down { true };
@@ -96,6 +96,7 @@ private:
     // ---- what the mouse is doing
     Mode mode = Mode::nothing;
     juce::Point<float> start, now;
+    double startBeat = 0;                           ///< where that is in the song, also if the window moves meanwhile
     juce::String held, heldClip, laneKey;           ///< the note in the hand, and the lane that is being drawn in
     juce::String justMade;                          ///< the note that the last click made
     int laneIndex = -1, lastScreenY = 0;

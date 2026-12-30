@@ -29,7 +29,7 @@ public:
         for (size_t i = 0; i < effect->knobs.size(); ++i)
         {
             auto& k = effect->knobs[i];
-            auto* knob = knobs.add (new look::LabelledKnob (k.label, look::orange, [&k] (double p) { return k.text (p); }));
+            auto* knob = knobs.add (new look::LabelledKnob (k.label, look::lit, [&k] (double p) { return k.text (p); }));
             knob->slider.setRange (0, 1);
             knob->slider.setDoubleClickReturnValue (true, k.toProportion (k.initial));
             knob->slider.getProperties().set ("centred", k.low == -k.high);
@@ -63,7 +63,7 @@ public:
 
     void paint (Graphics& g) override
     {
-        g.setColour (look::orange);
+        g.setColour (look::lit);
         g.fillEllipse (14, 18, 6, 6);
         g.setColour (look::text);
         g.setFont (look::font (12));
@@ -91,7 +91,7 @@ private:
     const String insertId;
     const Effect* effect = nullptr;
     OwnedArray<look::LabelledKnob> knobs;
-    look::Button on { "ON", look::orange }, remove { "REMOVE" };
+    look::Button on { "ON", look::lit }, remove { "REMOVE" };
     SidechainButton key { session, insertId };
     String gesture;
     MapOverlay map { session, *this };
@@ -146,9 +146,9 @@ void SlotGrid::paintDrop (Graphics& g, int before) const
 {
     if (before < 0)
         return;
-    g.setColour (slots::copies() ? look::green : look::orange);
+    g.setColour (look::lit);
     if (used == 0)
-        return g.drawRoundedRectangle (cell (0).toFloat().reduced (0.5f), 3, 1.2f);
+        return g.drawRoundedRectangle (cell (0).toFloat().reduced (0.5f), look::corner, 1.2f);
     const auto r = cell (jlimit (0, jmax (0, shown - 1), before < shown ? before : shown - 1));
     g.fillRect (Rectangle<int> (r.getX(), before < shown ? jmax (0, r.getY() - 2) : r.getBottom(), r.getWidth(), 2));
 }
@@ -157,17 +157,17 @@ void SlotGrid::paintRest (Graphics& g) const
 {
     g.setColour (look::panelDark);
     for (int i = used; i < count(); ++i)
-        g.fillRoundedRectangle (cell (i).toFloat(), 3);
+        g.fillRoundedRectangle (cell (i).toFloat(), look::corner);
     if (const auto r = more(); ! r.isEmpty())
     {
-        g.fillRoundedRectangle (r.toFloat(), 3);
-        g.setColour (look::cyan);
+        g.fillRoundedRectangle (r.toFloat(), look::corner);
+        g.setColour (look::lit);
         g.drawText ("+" + String (hidden()), r, Justification::centred);
     }
     if (const auto r = add(); ! r.isEmpty())
     {
         if (used == count())
-            g.fillRoundedRectangle (r.toFloat(), 3);
+            g.fillRoundedRectangle (r.toFloat(), look::corner);
         g.setColour (used == 0 ? look::dim : look::faint);
         g.drawText ("+", r, Justification::centred);
     }
@@ -183,11 +183,11 @@ void InsertSlots::paint (Graphics& g)
     {
         const auto r = grid.cell (i);
         g.setColour (look::control);
-        g.fillRoundedRectangle (r.toFloat(), 3);
+        g.fillRoundedRectangle (r.toFloat(), look::corner);
         if (inserts[(size_t) i]->id == session.selectedInsert)
         {
-            g.setColour (look::orange);
-            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3, 1);
+            g.setColour (look::lit);
+            g.drawRoundedRectangle (r.toFloat().reduced (0.5f), look::corner, 1);
         }
 
         auto& insert = *inserts[(size_t) i];
@@ -200,11 +200,11 @@ void InsertSlots::paint (Graphics& g)
             Path p;
             const auto x = (float) r.getRight() - 4, y = (float) r.getCentreY();
             p.addTriangle (x, y - 3.5f, x, y + 3.5f, x - 5, y);
-            g.setColour (on ? look::orange : look::faint);
+            g.setColour (on ? look::lit : look::faint);
             g.fillPath (p);
         }
-        g.setColour (on ? look::orange : look::faint);
-        g.fillEllipse ((float) r.getX() + (grid.isNarrow() ? 3 : 6), (float) r.getCentreY() - 2.5f, 5, 5);
+        g.setColour (on ? look::lit : look::faint);
+        g.fillRect ((float) r.getX() + (grid.isNarrow() ? 3 : 6), (float) r.getCentreY() - 2.5f, 5.0f, 5.0f);
         g.setColour (on ? look::text : look::faint);
         g.drawFittedText (effectName (effect) + (here ? "" : " ?"), r.withTrimmedLeft (grid.dotWidth()).withTrimmedRight (grid.isNarrow() ? 1 : 2),
                           Justification::centredLeft, 1, grid.isNarrow() ? 0.7f : 0.8f);
@@ -389,17 +389,12 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
     {
         m.addSectionHeader ("INSTRUMENTS");
         fill (m, true);
-        m.addItem ("TORCH SAMPLER", add (pads::sampler));
+        m.addItem ("NEURORACK SAMPLER", add (pads::sampler));
     }
     if (! instrument)
     {
         m.addSectionHeader ("EFFECTS");
         fill (m, false);
-        PopupMenu basic;
-        for (auto& effect : Effect::all())
-            if (! effect.instrument)
-                basic.addItem (effect.name, add (effect.id));
-        m.addSubMenu ("TORCH", basic);
     }
     m.addSeparator();
     m.addItem (session.library().isScanning() ? "Looking for plugins..." : "Look for new plugins", ! session.library().isScanning(), false, [this] { session.library().scan(); });
@@ -407,7 +402,7 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
 }
 
 //==============================================================================
-SyncButton::SyncButton (Session& s, String id) : look::Button ("SYNC", look::orange), session (s), trackId (std::move (id))
+SyncButton::SyncButton (Session& s, String id) : look::Button ("SYNC", look::lit), session (s), trackId (std::move (id))
 {
     onClick = [this]
     {
@@ -434,7 +429,7 @@ void SyncButton::refresh()
     if (state == F::freezing || state == F::frozen || state == F::thawed)
     {
         setButtonText (state == F::freezing ? "WAIT" : "FROZEN");
-        setColour (buttonOnColourId, state == F::thawed ? look::orange : look::cyan);
+        setColour (buttonOnColourId, look::lit);
         setToggleState (state != F::freezing, dontSendNotification);
         setInterceptsMouseClicks (true, false);
         return setTooltip (state == F::freezing ? "The track is being frozen. Click to stop that"
@@ -444,7 +439,7 @@ void SyncButton::refresh()
 
     const auto missing = session.engine().missingOn (session.doc(), trackId).joinIntoString (" and ");
     setButtonText (state == F::waiting ? "WAIT" : state == F::playing ? "SYNCED" : "SYNC");
-    setColour (buttonOnColourId, state == F::playing ? look::green : look::orange);
+    setColour (buttonOnColourId, look::lit);
     setToggleState (state != F::waiting, dontSendNotification);
     setInterceptsMouseClicks (state == F::wanted || state == F::outdated, false);
     setTooltip (state == F::wanted   ? "You do not have " + missing + ". Click to get this track's finished sound from a colleague who does"
@@ -621,15 +616,22 @@ TrackMeter::TrackMeter (Session& s, String id) : session (s), trackId (std::move
 
 void TrackMeter::timerCallback()
 {
-    const auto now = jlimit (-60.0f, 6.0f, session.getTrackLevel (trackId));
+    const auto now = jlimit (-60.0f, 0.0f, session.getTrackLevel (trackId));
     const auto next = jmax (-60.0f, now, shown - 2.0f);
     const auto time = Time::getMillisecondCounterHiRes();
     auto top = peak;
     if (now >= peak)                    { top = now; peakAt = time; }
     else if (time - peakAt > 500)       top = -60;
+    const auto average = jlimit (-60.0f, 0.0f, session.getTrackRms (trackId));
     const bool over = session.clipped.count (trackId) != 0;
-    if (std::abs (next - shown) < 0.05f && top == peak && over == clipped)
+    const auto played = jmax (session.getNoteLevel (trackId), note - 0.06f, 0.0f);
+    if (std::exchange (note, played) != played)
+        repaint();
+    if (std::abs (next - shown) < 0.05f && top == peak && over == clipped && std::abs (average - rms) < 0.05f && withPeak == session.view.mixPeak && withRms == session.view.mixRms)
         return;
+    withPeak = session.view.mixPeak;
+    withRms = session.view.mixRms;
+    rms = average;
     shown = next;
     peak = top;
     if (std::exchange (clipped, over) != over)
@@ -640,43 +642,110 @@ void TrackMeter::timerCallback()
 
 void TrackMeter::mouseDown (const MouseEvent& e)
 {
-    if (e.mods.isAltDown())     session.clipped.clear();
-    else                        session.clipped.erase (trackId);
+    session.forgetPeak (trackId, e.mods.isAltDown());
 }
 
-/** The same way as the fader, so that one scale is right for both. */
 double TrackMeter::placeOf (double db)
 {
-    static const auto range = [] { NormalisableRange<double> r (-60, 6); r.setSkewForCentre (-12); return r; }();
-    return range.convertTo0to1 (jlimit (-60.0, 6.0, db));
+    // the loud part, where one looks, takes half of it. IEC goes down to -70, here it ends at -60
+    static constexpr double at[][2] { { -60, 0 }, { -50, 0.055 }, { -40, 0.13 }, { -30, 0.28 }, { -20, 0.48 }, { 0, 1 } };
+    for (size_t i = 1; i < std::size (at); ++i)
+        if (db <= at[i][0])
+            return jmax (0.0, at[i - 1][1] + (at[i][1] - at[i - 1][1]) * (db - at[i - 1][0]) / (at[i][0] - at[i - 1][0]));
+    return 1;
+}
+
+bool TrackMeter::hasNotes() const
+{
+    auto* t = session.doc().find (trackId);
+    return t != nullptr && routing::playsNotes (*t);
+}
+
+/** Without an instrument, and with a synthesizer outside, there are only notes. */
+bool TrackMeter::hasSound() const
+{
+    if (! hasNotes() || session.doc().find (trackId)->flag ("rack") || session.midiTargetOf (trackId).device.isEmpty())
+        return true;
+    const auto inserts = session.doc().insertsOf (trackId);
+    return std::any_of (inserts.begin(), inserts.end(), [] (auto* i) { return isInstrument (i->str ("effect")); });
 }
 
 void TrackMeter::paint (Graphics& g)
 {
-    const auto r = getLocalBounds().toFloat();
+    auto r = getLocalBounds().toFloat();
+    if (hasNotes())
+    {
+        const auto n = hasSound() ? r.removeFromLeft (4) : r;
+        r.removeFromLeft (1);
+        g.setColour (look::background);
+        g.fillRoundedRectangle (n, look::corner);
+        g.setColour (look::warn);
+        g.fillRoundedRectangle (n.withTop (n.getBottom() - n.getHeight() * note), look::corner);
+        if (! hasSound())
+            return;
+    }
+    const auto top = r.removeFromTop (light).withTrimmedBottom (1);
+    g.setColour (clipped ? look::red : look::background);
+    g.fillRect (top);
     g.setColour (look::background);
-    g.fillRoundedRectangle (r, 2);
-    const auto h = r.getHeight() * (float) placeOf (shown);
-    if (h > 1)
+    g.fillRect (r);
+    const auto fill = [&] (float db, float strength)
     {
-        ColourGradient colours (look::red, 0, 0, look::green, 0, r.getHeight(), false);
-        colours.addColour (1 - placeOf (0.5), look::red);
-        colours.addColour (1 - placeOf (-3), look::yellow);
-        colours.addColour (1 - placeOf (-12), look::green);
-        g.setGradientFill (colours);
-        g.fillRoundedRectangle (r.withTop (r.getBottom() - h), 2);
-    }
-    if (peak > -59)
+        const auto bar = r.withTop (yOf (db));
+        if (bar.getHeight() <= 1)
+            return;
+        g.setColour (look::background.interpolatedWith (look::good, strength));
+        g.fillRect (bar);
+        if (const auto y = yOf (-6); y > bar.getY())
+        {
+            g.setColour (look::background.interpolatedWith (look::warn, strength));
+            g.fillRect (bar.withBottom (y));
+        }
+    };
+    if (withPeak)   fill (shown, withRms ? 0.42f : 1.0f);
+    if (withRms)    fill (rms, 1);
+    if (withPeak && peak > -59)
     {
-        g.setColour (peak > 0 ? look::red : peak > -6 ? look::yellow : look::green);
-        g.fillRect (r.withTop (r.getBottom() - r.getHeight() * (float) placeOf (peak)).withHeight (2));
-    }
-    if (clipped)
-    {
-        g.setColour (Colour (0xffff2a2a));
-        g.fillRoundedRectangle (r.withHeight (jmin (7.0f, r.getHeight() / 4)), 1.5f);
+        g.setColour (peak > -0.0001f ? look::red : peak > -6 ? look::warn : look::good);
+        g.fillRect (r.withTop (jmin (yOf (peak), r.getBottom() - 2)).withHeight (2));
     }
 }
+
+/** The highest level of a channel so far, in dBFS. */
+class PeakText : public Component, public SettableTooltipClient, private Timer
+{
+public:
+    PeakText (Session& s, String id) : session (s), trackId (std::move (id))
+    {
+        setTooltip ("The highest level so far, in dBFS. Click to measure anew, with Alt all channels");
+        startTimerHz (10);
+    }
+    void paint (Graphics& g) override
+    {
+        const bool over = level > -0.0001f;
+        if (over)
+        {
+            g.setColour (look::red);
+            g.fillRect (getLocalBounds().reduced (0, 1));
+        }
+        g.setColour (over ? look::textOn (look::red) : level > -6 ? look::warn : level > -99 ? look::text : look::faint);
+        g.setFont (look::mono (9.5f));
+        const auto db = std::abs (level) < 0.05f ? 0.0f : level;
+        g.drawText (level <= -99 ? String ("-inf") : (db > 0 ? "+" : "") + String (db, 1), getLocalBounds(), Justification::centred, false);
+    }
+    void mouseDown (const MouseEvent& e) override       { session.forgetPeak (trackId, e.mods.isAltDown()); timerCallback(); }
+
+private:
+    Session& session;
+    const String trackId;
+    float level = -100;
+    void timerCallback() override
+    {
+        const auto p = session.peaks.find (trackId);
+        if (const auto now = p != session.peaks.end() ? p->second : -100.0f; std::exchange (level, now) != now)
+            repaint();
+    }
+};
 
 //==============================================================================
 /** Opens and closes a folder. */
@@ -686,19 +755,17 @@ public:
     FoldButton() : look::Button ("", look::text, "") {}
     void setClosed (bool c)         { if (std::exchange (closed, c) != c) repaint(); }
     bool isClosed() const           { return closed; }
-    /** It lies on a plate in the colour of its track. */
-    void setOnColour (bool c)       { if (std::exchange (onColour, c) != c) repaint(); }
     void paintButton (Graphics& g, bool over, bool) override
     {
         const auto r = getLocalBounds().toFloat().withSizeKeepingCentre (9, 9);
         Path p;
         if (closed)     p.addTriangle (r.getX() + 1, r.getY(), r.getX() + 1, r.getBottom(), r.getRight(), r.getCentreY());
         else            p.addTriangle (r.getX(), r.getY() + 1, r.getRight(), r.getY() + 1, r.getCentreX(), r.getBottom());
-        g.setColour (onColour ? look::background : over ? look::orange : look::text);
+        g.setColour (over ? look::lit : look::text);
         g.fillPath (p);
     }
 private:
-    bool closed = false, onColour = false;
+    bool closed = false;
 };
 
 /** By how many samples the plugins of a channel delay it. */
@@ -710,11 +777,11 @@ public:
     void paint (Graphics& g) override
     {
         const auto r = getLocalBounds();
-        g.setFont (look::font (9));
+        g.setFont (look::tech (8.5f));
         g.setColour (look::dim);
         g.drawText ("DELAY", r, Justification::centredLeft);
         g.setColour (samples > 0 ? look::text : look::faint);
-        g.setFont (look::font (10));
+        g.setFont (look::mono (9.5f));
         g.drawText (String (samples), r, Justification::centredRight);
     }
 
@@ -754,12 +821,15 @@ public:
     Strip (Session& s, String id)
         : trackId (std::move (id)), session (s), kind (s.doc().find (trackId)->str ("kind")), inserts (s, trackId), sends (s, trackId), routing (s, trackId),
           comment (s, trackId), arm (s, trackId), monitor (s, trackId), listen (s, trackId), route (s, trackId), pan (s, trackId, "pan", Slider::RotaryHorizontalVerticalDrag),
-          volume (s, trackId, "volume", Slider::LinearVertical), meter (s, trackId), sync (s, trackId), delay (s, trackId)
+          volume (s, trackId, "volume", Slider::LinearVertical), meter (s, trackId), sync (s, trackId), delay (s, trackId), peak (s, trackId)
     {
         addChildComponent (sync);
+        addChildComponent (peak);
         addChildComponent (delay);
-        for (auto* c : std::initializer_list<Component*> { &inserts, &sends, &routing, &comment, &pan, &volume, &meter, &mute, &soloButton, &arm, &monitor, &listen, &route, &open, &phase, &input })
+        for (auto* c : std::initializer_list<Component*> { &inserts, &sends, &routing, &comment, &pan, &volume, &meter, &mute, &soloButton, &arm, &monitor, &listen, &route, &open, &phase, &input, &padsButton })
             addChildComponent (c);
+        padsButton.setToggleState (true, dontSendNotification);
+        padsButton.onClick = [this] { if (session.openPads) session.openPads (trackId); };
         input.onClick = [this] { tracks::showInputs (session, trackId, input); };
         volume.setVisible (true);
         meter.setVisible (true);
@@ -792,10 +862,12 @@ public:
         // my own remote track only sends: it is heard elsewhere
         const bool sending = isSending(), source = (kind == "audio" || kind == "midi") && ! pads::isPad (session.doc(), trackId);
         inserts.setVisible (v.mixInserts && ! sending);
+        padsButton.setVisible (inserts.isVisible() && routing::isRack (*t));
         sends.setVisible (v.mixSends && ! isMaster() && ! sending);
         routing.show (v.mixOutput && ! sending, v.mixGroup && ! isMaster() && ! sending);
         comment.setVisible (v.mixComments);
         delay.setVisible (v.mixDelay && ! sending);
+        peak.setVisible (v.mixPeak);
         phase.setVisible (v.mixPhase && ! isMaster() && ! sending);
         for (auto* c : std::initializer_list<Component*> { &pan, &volume })
             c->setVisible (! sending);
@@ -819,7 +891,6 @@ public:
         arm.refresh();
         listen.refresh();
         open.setClosed (session.isClosed (*t));
-        open.setOnColour (t->flag ("rack"));
         const auto within = holds() ? routing::inside (session.doc(), trackId).size() : 0;
         open.setTooltip (open.isClosed() ? "Show the " + String (within) + " tracks of this folder" : String ("Hide the tracks of this folder"));
         around.clear();
@@ -848,7 +919,12 @@ public:
             return;
         shownLevels = { volume.getValue(), pan.getValue() };
         const auto colour = isMaster() ? look::text : look::track ((int) t->num ("colour"));
-        look::drawPanel (g, getLocalBounds().toFloat(), session.selectedTracks.count (trackId) != 0 ? look::raised : look::panel);
+        const bool chosen = session.selectedTracks.count (trackId) != 0;
+        g.fillAll (chosen ? look::raised : look::panel);
+        g.setColour (chosen ? look::lit : look::outline);
+        g.drawRect (getLocalBounds(), 1);
+        g.setColour (colour);
+        g.fillRect (0, 0, 3, getHeight());
         paintOwner (g, session, trackId, getLocalBounds().toFloat());
         // a line for each folder that it is in runs along the top of all its strips, and begins at the folder
         auto lines = around;
@@ -861,40 +937,49 @@ public:
             g.fillRect (begins ? 8.0f : 0.0f, 1.0f + (float) i * 3, (float) getWidth(), 2.0f);
         }
 
-        g.setFont (look::font (9));
+        g.setFont (look::tech (8.5f));
         g.setColour (look::dim);
         const auto heading = [&] (const Component& c, const String& text) { if (c.isVisible()) g.drawText (text, c.getX(), c.getY() - 13, c.getWidth(), 12, Justification::left); };
         heading (inserts, sync.isVisible() ? "INS" : "INSERTS");
         heading (sends, "SENDS");
         heading (routing, ! session.view.mixGroup || isMaster() ? "OUTPUT" : session.view.mixOutput ? "VCA GROUP, OUT" : "VCA GROUP");
         g.setColour (look::text);
-        g.setFont (look::font (10));
+        g.setFont (look::mono (9.5f));
         if (pan.isVisible())
             g.drawText (panText (pan.getValue()), 0, pan.getBottom() - 2, getWidth(), 13, Justification::centred);
         paintScale (g);
         g.setColour (look::text);
-        g.setFont (look::font (10));
+        g.setFont (look::mono (9.5f));
         if (volume.isVisible())
-            g.drawText (volumeText (volume.getValue()), 0, volume.getBottom(), getWidth(), 14, Justification::centred);
+            g.drawText (volumeText (volume.getValue()), volume.getX(), volume.getBottom(), volume.getWidth(), 14, Justification::centred);
         if (kind == "remote")
         {
             const auto state = session.remoteState (trackId);
-            g.setColour (state.streaming ? look::green : look::dim);
+            g.setColour (state.streaming ? look::good : look::dim);
             g.setFont (look::font (9));
             const auto text = isSending() ? (state.listeners.isEmpty() ? String ("NOBODY LISTENS") : "HEARD BY " + state.listeners.joinIntoString (", ").toUpperCase())
                                           : state.streaming ? "LIVE  " + delayText (state) : String ("NOT PLAYING");
             g.drawFittedText (text, isSending() ? Rectangle<int> (6, route.getBottom() + 6, getWidth() - 12, 24) : remoteText, Justification::centred, 2);
         }
 
-        const auto name = getLocalBounds().removeFromBottom (24).reduced (6, 3);
-        const bool bus = routing::isBus (*t);
-        g.setColour (colour);
-        if (bus)                        g.drawRoundedRectangle (name.toFloat().reduced (0.75f), 4, 1.5f);
-        else                            g.fillRoundedRectangle (name.toFloat(), 4);
-        g.setColour (bus ? look::onDark (colour) : look::textOn (colour));
+        auto name = getLocalBounds().removeFromBottom (24).withTrimmedLeft (3);
+        g.setColour (look::outline);
+        g.fillRect (name.removeFromTop (1));
+        name.reduce (6, 0);
+        if (holds())
+            name.removeFromLeft (17);
+        if (number > 0)
+        {
+            g.setColour (look::dim);
+            g.setFont (look::thin (number > 99 ? 9.0f : 11.0f));
+            g.drawText (String (number).paddedLeft ('0', 2), name.removeFromLeft (19), Justification::centredLeft, false);
+        }
+        g.setColour (look::text);
         g.setFont (look::font (11));
-        g.drawFittedText (isMaster() ? String ("MASTER") : t->str ("name"), (holds() ? name.withTrimmedLeft (20).withTrimmedRight (3) : name.reduced (4, 0)), Justification::centred, 1);
+        g.drawFittedText (isMaster() ? String ("MASTER") : t->str ("name"), name, isMaster() ? Justification::centred : Justification::centredLeft, 1);
     }
+
+    int number = 0;                         ///< the same as beside the timeline
 
     void mouseDown (const MouseEvent& e) override
     {
@@ -923,6 +1008,13 @@ public:
         if (! v.mixInserts)
             sync.setBounds (r.removeFromTop (18).removeFromRight (46));
         part (inserts, v.mixInserts, lines ("insert") * SlotGrid::slotHeight);
+        if (padsButton.isVisible())
+        {
+            // in place of the first slot. Its effects follow below
+            auto slots = inserts.getBounds();
+            padsButton.setBounds (slots.removeFromTop (SlotGrid::slotHeight).withTrimmedBottom (2));
+            inserts.setBounds (slots);
+        }
         part (sends, v.mixSends, lines ("send") * SlotGrid::slotHeight);
         if (v.mixInput)
             input.setBounds (r.removeFromTop (inputHeight).withTrimmedBottom (4));
@@ -954,10 +1046,11 @@ public:
         if (v.mixComments)
             comment.setBounds (r.removeFromBottom (40));
         r.removeFromBottom (16);
-        r.removeFromTop (kind == "remote" ? 14 : 6);
-        const auto level = r.removeFromRight (8);
+        r.removeFromTop (kind == "remote" ? 14 : 12);
+        const auto level = r.removeFromRight (meter.widthFor (8));
         volume.setBounds (r.withTrimmedRight (scaleWidth));
         meter.setBounds (level.withTop (roundToInt (yOfLevel (6))).withBottom (roundToInt (yOfLevel (-60))));
+        peak.setBounds (Rectangle<int> (volume.getRight() - 4, volume.getBottom(), getWidth() - volume.getRight(), 14));
     }
 
     /** The parts of the strip from top to bottom. The fader lasts from +6 to -60 dB. */
@@ -989,22 +1082,30 @@ public:
     /** Where a level stands beside the fader and the meter. */
     float yOfLevel (double db) const        { return (float) volume.getY() + volume.getPositionOfValue (db); }
 
-    /** The numbers between fader and meter. Where there is little room, only the ones that matter most. */
+    /** Left of the fader what it does in dB, left of the meter what is measured in dBFS. Where there is little room, only the numbers that matter most. */
     void paintScale (Graphics& g) const
     {
-        const auto right = meter.getX();
-        g.setFont (look::font (8.5f));
-        std::vector<float> taken;
-        for (auto db : { 0, 6, -12, -60, -6, -24, -36, -3, -18, -48 })
+        const auto scale = [&g] (std::initializer_list<int> all, int mostImportant, float right, auto&& yOf)
         {
-            const auto y = yOfLevel (db);
-            if (std::any_of (taken.begin(), taken.end(), [&] (float other) { return std::abs (other - y) < 10; }))
-                continue;
-            taken.push_back (y);
-            g.setColour (db == 0 ? look::text : look::faint);
-            g.fillRect ((float) right - 4, y - 0.5f, 3.0f, 1.0f);
-            g.drawText (db == 6 ? String ("+6") : String (std::abs (db)), Rectangle<float> ((float) right - 24, y - 6, 18, 12), Justification::centredRight);
-        }
+            g.setFont (look::mono (8.0f));
+            std::vector<float> taken;
+            for (auto db : all)
+            {
+                const auto y = (float) yOf (db);
+                if (std::any_of (taken.begin(), taken.end(), [&] (float other) { return std::abs (other - y) < 9; }))
+                    continue;
+                taken.push_back (y);
+                g.setColour (db == mostImportant ? look::text : look::dim);
+                g.fillRect (right - 3, y - 0.5f, 3.0f, 1.0f);
+                g.drawText (db > 0 ? "+" + String (db) : String (db), Rectangle<float> (right - 24, y - 6, 20, 12), Justification::centredRight, false);
+            }
+        };
+        if (volume.isVisible())
+            scale ({ 0, 6, -60, -12, -24, -6, -36 }, 0, (float) volume.getX() + 20, [this] (int db) { return yOfLevel (db); });
+        scale ({ 0, -60, -12, -24, -6, -40, -3, -18, -9, -30, -50 }, 0, (float) meter.getX() - 1, [this] (int db) { return (float) meter.getY() + meter.yOf (db); });
+        g.setColour (look::dim);
+        g.setFont (look::tech (7.5f));
+        g.drawText ("dBFS", Rectangle<int> (meter.getRight() - 40, meter.getY() - 11, 40, 10), Justification::centredRight, false);
     }
     int lines (const char* what) const      { return SlotGrid::rowsFor ((int) session.doc().childrenOfType (trackId, what).size()); }
     /** How much higher than the others this strip is, because of more than ten effects or sends. */
@@ -1039,8 +1140,10 @@ private:
     TrackMeter meter;
     SyncButton sync;
     DelayText delay;
-    look::Button mute { "M", look::red, "Mute, for everybody" }, soloButton { "S", look::yellow, "Solo, only for you" };
+    PeakText peak;
+    look::Button mute { "M", look::red, "Mute, for everybody" }, soloButton { "S", look::warn, "Solo, only for you" };
     PhaseButton phase;
+    look::Button padsButton { "PADS", look::lit, "The pads of this NeuroRack: their sounds, instruments, outputs" };
     FoldButton open;
     Rectangle<int> remoteText;
     std::vector<Colour> around;             ///< the folders that this strip is in, the outer one first
@@ -1222,8 +1325,13 @@ void Mixer::refresh()
             content.addAndMakeVisible (strips.add (new Strip (session, t.track->id)));
     }
     resized();
+    const auto numbers = session.trackNumbers();
     for (auto* s : strips)
+    {
+        const auto n = numbers.find (s->trackId);
+        s->number = n != numbers.end() ? n->second : 0;
         s->refresh();
+    }
     master->refresh();
     repaint();
 }
@@ -1287,7 +1395,7 @@ void Mixer::resized()
     place (*master, 0);
     if (first)
         viewport.setViewPosition (viewport.getViewPositionX(), height);       // the faders are what one needs most
-    if (session.isTogether() && std::exchange (seenPlace, session.placesCome) != session.placesCome)
+    if (std::exchange (seenPlace, session.placesCome) != session.placesCome)
         for (auto* s : strips)
             if (s->trackId == session.place.strip)
                 viewport.setViewPosition (s->getX() + session.place.stripOffset, viewport.getViewPositionY());

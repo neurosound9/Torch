@@ -138,7 +138,7 @@ public:
             {
                 Graphics::ScopedSaveState state (g);
                 Path p;
-                p.addRoundedRectangle (i.box.toFloat(), 6);
+                p.addRoundedRectangle (i.box.toFloat(), look::corner);
                 g.reduceClipRegion (p);
                 g.drawImage (i.picture, i.box.toFloat());
             }
@@ -334,10 +334,10 @@ private:
         const bool here = session.client().chatFiles().isHere (i.message.file);
         const auto ext = i.message.file.fromLastOccurrenceOf (".", false, false).toUpperCase();
         const bool video = StringArray { "MP4", "MOV", "M4V", "MKV", "WEBM", "AVI" }.contains (ext);
-        look::drawPanel (g, i.box.toFloat(), look::control, 6);
+        look::drawPanel (g, i.box.toFloat(), look::control);
         const auto icon = i.box.withWidth (46).reduced (8).toFloat();
-        g.setColour (here ? look::orange : look::faint);
-        g.fillRoundedRectangle (icon, 5);
+        g.setColour (here ? look::lit : look::faint);
+        g.fillRoundedRectangle (icon, look::corner);
         g.setColour (look::background);
         if (video)
         {
@@ -406,7 +406,7 @@ ChatPanel::ChatPanel (Session& s, Videos& v, std::function<void()> showDevices, 
     messages->onCarry = [this] (const File& f, Point<int> mouse, bool drop) { if (onCarry) onCarry (f, mouse, drop); };
     viewport.setScrollBarsShown (true, false);
     viewport.setScrollBarThickness (8);
-    for (auto* c : std::initializer_list<Component*> { &voice, &devices, &video, &hide, &viewport, &input, &attach, &send })
+    for (auto* c : std::initializer_list<Component*> { &voice, &devices, &video, &touch, &hide, &viewport, &input, &attach, &send })
         addAndMakeVisible (c);
     addChildComponent (mic);
     addAndMakeVisible (pages);
@@ -427,6 +427,7 @@ ChatPanel::ChatPanel (Session& s, Videos& v, std::function<void()> showDevices, 
     devices.onClick = std::move (showDevices);
     hide.onClick = std::move (close);
     video.onClick = [this] { videos.showMenu (video); };
+    touch.onClick = [this] { videos.toggleTouch(); };
     videos.setPanel (this);
     videos.onLayout = [this] { resized(); };
 
@@ -436,7 +437,7 @@ ChatPanel::ChatPanel (Session& s, Videos& v, std::function<void()> showDevices, 
     input.setTextToShowWhenEmpty ("Message", look::faint);
     input.setColour (TextEditor::backgroundColourId, look::control);
     input.setColour (TextEditor::outlineColourId, look::outline);
-    input.setColour (TextEditor::focusedOutlineColourId, look::orange);
+    input.setColour (TextEditor::focusedOutlineColourId, look::lit);
     input.setIndents (8, 7);
     input.setInputRestrictions (4000);
     input.onTextChange = [this] { if (input.getText().trim().isNotEmpty()) session.tellTyping(); };
@@ -471,7 +472,7 @@ void ChatPanel::showAi (bool on)
     pages.set (on ? 1 : 0);
     session.setPreference ("chatPage", on ? "ai" : "people");
     ai.setVisible (on);
-    for (auto* c : std::initializer_list<Component*> { &voice, &devices, &video, &viewport, &input, &attach, &send })
+    for (auto* c : std::initializer_list<Component*> { &voice, &devices, &video, &touch, &viewport, &input, &attach, &send })
         c->setVisible (! on);
     mic.setVisible (! on && session.voice().isRunning());
     resized();
@@ -526,7 +527,7 @@ void ChatPanel::paint (Graphics& g)
         g.setColour (look::text);
         g.setFont (look::font (12));
         g.drawText (name, 30, y, 150, 24, Justification::centredLeft);
-        g.setColour (talks ? look::green : look::faint);
+        g.setColour (talks ? look::good : look::faint);
         g.setFont (look::font (9.5f));
         const bool knob = std::any_of (loudness.begin(), loudness.end(), [&] (auto& l) { return l.slider->getY() == y; });
         if (talks && ! knob)
@@ -541,7 +542,7 @@ void ChatPanel::paint (Graphics& g)
     if (auto* l = session.voice().getLink(); l != nullptr && mic.isVisible())
     {
         const auto level = jlimit (0.0f, 1.0f, std::sqrt (l->getInputLevel()));
-        g.setColour (l->isConnected() ? look::green : look::red);
+        g.setColour (l->isConnected() ? look::good : look::red);
         g.fillRect ((float) mic.getX(), (float) mic.getBottom() + 2, (float) mic.getWidth() * (l->isConnected() ? level : 1.0f), 2.0f);
     }
     g.setColour (look::outline);
@@ -568,8 +569,8 @@ void ChatPanel::paint (Graphics& g)
 
     if (dropping)
     {
-        g.setColour (look::orange);
-        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (4), 8, 2);
+        g.setColour (look::lit);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (4), look::corner, 2);
     }
 }
 
@@ -677,7 +678,10 @@ void ChatPanel::resized()
         row.removeFromLeft (6);
     }
     devices.setBounds (row.removeFromLeft (76));
-    video.setBounds (r.removeFromTop (30).reduced (14, 2).withWidth (100));
+    auto second = r.removeFromTop (30).reduced (14, 2);
+    video.setBounds (second.removeFromLeft (100));
+    second.removeFromLeft (6);
+    touch.setBounds (second.removeFromLeft (90));
     r.removeFromTop (peopleHeight() + 14);
     videos.place (ai.isVisible() ? Rectangle<int>() : r.removeFromTop (videosHeight()).reduced (14, 0));
 
@@ -702,6 +706,7 @@ void ChatPanel::refresh()
     voice.setButtonText (talking ? "LEAVE VOICE" : "JOIN VOICE");
     voice.setToggleState (talking, dontSendNotification);
     video.setToggleState (videos.isSharing(), dontSendNotification);
+    touch.setToggleState (videos.isSeeingTouch(), dontSendNotification);
     showLoudness();
     if (ai.isVisible())
         return;

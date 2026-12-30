@@ -41,7 +41,7 @@ String tracks::nameOf (const Session& s, const String& id)
 void tracks::addNewTo (PopupMenu& m, Session& s)
 {
     m.addSectionHeader ("NEW TRACK");
-    for (auto& [kind, text] : { std::pair ("audio", "Audio track"), std::pair ("midi", "MIDI track"), std::pair ("pads", "Pad Rack"), std::pair ("aux", "Aux track") })
+    for (auto& [kind, text] : { std::pair ("audio", "Audio track"), std::pair ("midi", "MIDI track"), std::pair ("pads", "NeuroRack"), std::pair ("aux", "Aux track") })
         m.addItem (text, [&s, k = String (kind)] { add (s, k); });
     m.addItem ("Remote track", [&s] { s.addRemote(); });
     m.addItem ("Folder", [&s] { putInFolder (s, {}); });
@@ -104,8 +104,8 @@ public:
 
 private:
     Session& session;
-    look::Choice kind { { "AUDIO", "MIDI", "AUX", "PAD RACK" }, "What kind of track" }, width { { "MONO", "STEREO" }, "What they record from: one input of the sound card, or two" };
-    look::Button less { "-", look::text, "One less" }, more { "+", look::text, "One more" }, make { "CREATE", look::orange, "All of them, below the selected track" };
+    look::Choice kind { { "AUDIO", "MIDI", "AUX", "NEURORACK" }, "What kind of track" }, width { { "MONO", "STEREO" }, "What they record from: one input of the sound card, or two" };
+    look::Button less { "-", look::text, "One less" }, more { "+", look::text, "One more" }, make { "CREATE", look::lit, "All of them, below the selected track" };
     Label number;
     int count = 0;
     void set (int n)
@@ -166,7 +166,7 @@ PopupMenu tracks::sidechainMenu (Session& s, const String& insert)
 }
 
 SidechainButton::SidechainButton (Session& s, String insert)
-    : look::Button ({}, look::orange, "Sidechain: another track controls this plugin, as when a kick makes the bass quieter. That track can be muted and still does it"), session (s), insertId (std::move (insert))
+    : look::Button ({}, look::lit, "Sidechain: another track controls this plugin, as when a kick makes the bass quieter. That track can be muted and still does it"), session (s), insertId (std::move (insert))
 {
     onClick = [this] { tracks::sidechainMenu (session, insertId).showMenuAsync (PopupMenu::Options().withTargetComponent (*this).withDeletionCheck (*this)); };
     refresh();
@@ -205,7 +205,7 @@ String tracks::addSeveral (Session& s, const String& kind, int wanted, bool ster
         auto scratch = d;
         for (int i = 0; i < wanted; ++i)
         {
-            const auto name = (kind == "midi" ? "MIDI " : kind == "aux" ? "Aux " : kind == "pads" ? "Pad Rack " : "Audio ") + String (++count);
+            const auto name = (kind == "midi" ? "MIDI " : kind == "aux" ? "Aux " : kind == "pads" ? "NeuroRack " : "Audio ") + String (++count);
             ids.push_back ({});
             const auto one = edits::addTrack (scratch, kind, name, &ids.back());
             scratch.apply ({ "scratch", {}, one });
@@ -338,11 +338,11 @@ public:
             {
                 const auto place = area (c, r).toFloat();
                 g.setColour (colourOf (c, r));
-                g.fillRoundedRectangle (place.reduced (over == Point<int> (c, r) ? 0.0f : 1.5f), 4);
+                g.fillRoundedRectangle (place.reduced (over == Point<int> (c, r) ? 0.0f : 1.5f), look::corner);
                 if (numberOf (c, r) == now)
                 {
                     g.setColour (look::textOn (colourOf (c, r)));
-                    g.drawRoundedRectangle (place.reduced (4), 3, 2);
+                    g.drawRoundedRectangle (place.reduced (4), look::corner, 2);
                 }
             }
     }
@@ -360,20 +360,14 @@ public:
     }
 
 private:
-    static constexpr int columns = 6, rows = 1 + look::numShades, cell = 26, edge = 10, gap = 6;
+    static constexpr int columns = numTrackColours, rows = 1 + numTrackShades, cell = 19, edge = 10, gap = 6;
     const int now;
     const std::function<void (int)> choose;
     Point<int> over { -1, -1 };
 
     static Rectangle<int> area (int c, int r)       { return { edge + c * cell, edge + r * cell + (r > 0 ? gap : 0), cell, cell }; }
-    /** From red round to blue. */
-    static int baseOf (int column)
-    {
-        constexpr int order[] { 0, 5, 1, 3, 2, 4 };
-        return order[column];
-    }
-    static Colour colourOf (int c, int r)           { return r == 0 ? look::track (baseOf (c)) : look::shade (baseOf (c), r - 1); }
-    static int numberOf (int c, int r)              { return r == 0 ? baseOf (c) : anyColour + (int) (colourOf (c, r).getARGB() & 0xffffff); }
+    static int numberOf (int c, int r)              { return anyColour + trackShade (c, r); }
+    static Colour colourOf (int c, int r)           { return look::track (numberOf (c, r)); }
     static Point<int> at (Point<int> p)
     {
         for (int c = 0; c < columns; ++c)
@@ -478,7 +472,7 @@ void tracks::paintInactive (Graphics& g, const Session& s, const String& id, Rec
     if (! routing::isInactive (s.doc(), id))
         return;
     g.setColour (look::background.withAlpha (0.62f));
-    g.fillRoundedRectangle (r, 6);
+    g.fillRoundedRectangle (r, look::corner);
     g.setColour (look::dim);
     g.setFont (look::font (8.5f));
     if (r.getHeight() > r.getWidth())           // a channel of the mixer: the name is at the bottom
@@ -492,7 +486,10 @@ String tracks::inputText (const Session& s, const String& id)
     auto* t = s.doc().find (id);
     if (const auto* there = s.theirInput (id))
         return there->person.toUpperCase() + ": " + there->name;
-    const auto from = s.inputOf (id).name;
+    const auto in = s.inputOf (id);
+    if (in.id.isEmpty() && in.name.isNotEmpty())
+        return "NOT HERE: " + in.name;
+    const auto from = in.name;
     const auto channel = t != nullptr && t->str ("kind") == "midi" && s.inputChannel (id) > 0 ? " " + String (s.inputChannel (id)) : String();
     return from.isEmpty() ? String ("NO IN") : (from == "ALL MIDI" ? String ("MIDI") : from == "Computer keyboard" ? String ("KEYS") : from) + channel;
 }
@@ -511,20 +508,26 @@ void tracks::showInputs (Session& s, const String& id, Component& below)
     const auto* there = s.theirInput (id);
     if (! s.client().getOthers().empty())
         m.addSectionHeader (midi ? "MY DEVICES" : "MY SOUND CARD");
+    const auto now = s.inputChannel (id);
     for (auto& i : s.inputs())
-        if (i.midi == midi)
-            m.addItem (i.name, true, there == nullptr && i.id == current.id, [&s, id, to = i.id] { s.setInput (id, to); });
+    {
+        const bool on = there == nullptr && i.id == current.id;
+        if (i.midi != midi)
+            continue;
+        if (! midi || i.id == EngineBridge::computerKeys)
+        {
+            m.addItem (i.name, true, on, [&s, id, to = i.id] { s.setInput (id, to, 0); });
+            continue;
+        }
+        PopupMenu channels;
+        for (int c = 0; c <= 16; ++c)
+            channels.addItem (c == 0 ? String ("All channels") : "Channel " + String (c), true, on && c == now, [&s, id, to = i.id, c] { s.setInput (id, to, c); });
+        m.addSubMenu (i.name, channels, true, nullptr, on);
+    }
+    if (current.id.isEmpty() && current.name.isNotEmpty())
+        m.addItem (current.name + ": not here", false, true, nullptr);
     if (m.getNumItems() == 0)
         m.addItem (midi ? "No MIDI device" : "No input. Choose a sound card in SETTINGS > Audio devices", false, false, [] {});
-    else if (midi)
-    {
-        PopupMenu channels;
-        const auto now = s.inputChannel (id);
-        for (int c = 0; c <= 16; ++c)
-            channels.addItem (c == 0 ? String ("All") : String (c), true, c == now, [&s, id, c] { s.setInputChannel (id, c); });
-        m.addSeparator();
-        m.addSubMenu (now == 0 ? String ("Channel: all") : "Channel: " + String (now), channels);
-    }
     bool first = true;
     for (auto& o : s.client().getOthers())
     {
@@ -626,7 +629,7 @@ public:
         auto* s = session.doc().find (sendId);
         if (s == nullptr)
             return;
-        g.setColour (look::cyan);
+        g.setColour (look::lit);
         g.fillEllipse (14, 18, 6, 6);
         g.setColour (look::text);
         g.setFont (look::font (12));
@@ -642,7 +645,7 @@ public:
 private:
     Session& session;
     const String sendId;
-    look::LabelledKnob level { "LEVEL", look::cyan, volumeText };
+    look::LabelledKnob level { "LEVEL", look::lit, volumeText };
     look::Choice side { { "PRE", "POST" }, "PRE takes the sound before the fader of the track, so the fader does not change it. POST takes it behind the fader" };
     String gesture;
     MapOverlay map { session, *this };
@@ -697,12 +700,12 @@ void SendSlots::paint (Graphics& g)
     {
         auto r = grid.cell (i);
         g.setColour (look::control);
-        g.fillRoundedRectangle (r.toFloat(), 3);
+        g.fillRoundedRectangle (r.toFloat(), look::corner);
         auto& s = *all[(size_t) i];
         const bool on = s.flag ("on");
         const automation::Target t { s.id, "level" };
         const auto level = session.isAutomated (t) ? automation::decibelsOf (session.automatedValue (t)) : s.num ("level");
-        const auto colour = on ? (s.flag ("pre") ? look::orange : look::cyan) : look::faint;
+        const auto colour = on ? look::lit : look::faint;
         g.setColour (colour);
         g.fillEllipse ((float) r.getX() + (grid.isNarrow() ? 3 : 6), (float) r.getCentreY() - 2.5f, 5, 5);
         if (grid.isNarrow())            // no room for the number: a line shows the level
@@ -910,8 +913,8 @@ RoutingSlots::RoutingSlots (Session& s, String id) : session (s), trackId (std::
 /** The sound of a rack is that of its pads. */
 static bool hasInstrument (const Document& d, const String& track)
 {
-    if (auto* t = d.find (track); t != nullptr && t->flag ("rack"))
-        return true;
+    if (auto* t = d.find (track); (t != nullptr && t->flag ("rack")) || pads::isPad (d, track))
+        return true;                // and a pad has both outputs even while it is empty
     for (auto* i : d.insertsOf (track))
         if (isInstrument (i->str ("effect")))
             return true;
@@ -924,14 +927,26 @@ bool RoutingSlots::hasTwo (const Session& s, const String& id)
     return t != nullptr && t->str ("kind") == "midi" && hasInstrument (s.doc(), id);
 }
 
+void RoutingSlots::create()
+{
+    if (creation && session.doc().find (trackId) == nullptr)
+        session.perform (creation());
+}
+
 void RoutingSlots::refresh()
 {
     auto* t = session.doc().find (trackId);
     if (t == nullptr)
+    {
+        midi.setButtonText ("MIDI OUT");
+        output.setButtonText ("AUDIO OUT");
         return;
+    }
     const auto g = routing::resolve (session.doc());
     const auto to = g.output.find (trackId);
-    if (const auto card = session.outputOf (trackId); card.id.isNotEmpty() || trackId == Document::masterId)
+    if (const auto missing = session.missingOutput (trackId); missing.isNotEmpty())
+        output.setButtonText ("NOT HERE: " + missing);
+    else if (const auto card = session.outputOf (trackId); card.id.isNotEmpty() || trackId == Document::masterId)
         output.setButtonText (card.id.isNotEmpty() ? card.name : String ("NO OUTPUT"));
     else
         output.setButtonText (to == g.output.end() || to->second == Document::masterId ? String ("MASTER") : tracks::nameOf (session, to->second).toUpperCase());
@@ -982,9 +997,9 @@ void RoutingSlots::show (bool itsOutput, bool itsGroup)
 {
     outputs = itsOutput;
     auto* t = session.doc().find (trackId);
-    const bool notes = t != nullptr && t->str ("kind") == "midi";
+    const bool coming = t == nullptr && creation, notes = coming || (t != nullptr && t->str ("kind") == "midi");
     midi.setVisible (itsOutput && notes);
-    output.setVisible (itsOutput && (! notes || hasTwo (session, trackId)));
+    output.setVisible (itsOutput && (! notes || coming || hasTwo (session, trackId)));
     group.setVisible (itsGroup);
     setVisible (itsOutput || itsGroup);
     resized();
@@ -1003,7 +1018,7 @@ void RoutingSlots::showMidi()
         const auto device = all[i].device;
         PopupMenu channels;
         for (int c = 1; c <= 16; ++c)
-            channels.addItem ("Channel " + String (c), true, device == now.device && c == now.channel, [this, device, c] { session.setMidiTarget (trackId, { device, c }); });
+            channels.addItem ("Channel " + String (c), true, device == now.device && c == now.channel, [this, device, c] { create(); session.setMidiTarget (trackId, { device, c }); });
         m.addSubMenu (names[(int) i], channels, true, nullptr, device == now.device);
     }
     if (all.empty())
@@ -1013,7 +1028,11 @@ void RoutingSlots::showMidi()
 
 void RoutingSlots::showOutputs()
 {
-    const auto& d = session.doc();
+    auto d = session.doc();
+    if (d.find (trackId) == nullptr)
+        d.apply ({ "scratch", {}, creation ? creation() : Changes() });
+    if (d.find (trackId) == nullptr)
+        return;
     const auto now = d.find (trackId)->str ("output");
     const auto folder = routing::folderOf (d, trackId);
     const auto card = session.outputOf (trackId).id;
@@ -1033,6 +1052,7 @@ void RoutingSlots::showOutputs()
     {
         return [this, bus]
         {
+            create();
             session.setOutput (trackId, {});
             session.perform (edits::setOutput (session.doc(), trackId, bus));
         };
@@ -1050,6 +1070,7 @@ void RoutingSlots::showOutputs()
     m.addItem ("New aux track", [this]
     {
         Changes c;
+        create();
         const auto bus = newAux (session, c);
         c.push_back (Change::set (trackId, { { "output", bus } }));
         session.setOutput (trackId, {});
@@ -1059,7 +1080,7 @@ void RoutingSlots::showOutputs()
     const auto master = session.engine().getMasterOutput().id;
     for (auto& c : cards)
         if (c.id != master)
-            m.addItem (c.name, true, c.id == card, [this, id = c.id] { session.setOutput (trackId, id); });
+            m.addItem (c.name, true, c.id == card, [this, id = c.id] { create(); session.setOutput (trackId, id); });
     if (cards.size() < 2)
         m.addItem ("Switch on more in SETTINGS > Audio devices", false, false, nullptr);
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (output));
@@ -1077,7 +1098,7 @@ public:
         const char* names[] { "VOLUME", "PAN", "MUTE", "SOLO", "REC", "CLIPS" };
         for (int n = 0; n < 6; ++n)
         {
-            auto* b = buttons.add (new look::Button (names[n], look::cyan, tips[n]));
+            auto* b = buttons.add (new look::Button (names[n], look::lit, tips[n]));
             b->onClick = [this, n] { turn (n); };
             addAndMakeVisible (b);
         }
@@ -1220,7 +1241,7 @@ void CommentBox::store()
 namespace
 {
 struct TrackKind { const char* kind; const char* words; };
-constexpr TrackKind trackKinds[] { { "audio", "Audio track" }, { "midi", "MIDI track" }, { "pads", "Pad Rack" }, { "aux", "Aux track" }, { "remote", "Remote track" }, { "folder", "Folder" } };
+constexpr TrackKind trackKinds[] { { "audio", "Audio track" }, { "midi", "MIDI track" }, { "pads", "NeuroRack" }, { "aux", "Aux track" }, { "remote", "Remote track" }, { "folder", "Folder" } };
 
 /** A small picture of what a track is, 11 by 11: a wave, keys, an arrow into a bus, headphones, a folder. */
 Path kindPath (const String& kind)
@@ -1229,7 +1250,7 @@ Path kindPath (const String& kind)
     if (kind == "midi")
     {
         p.setUsingNonZeroWinding (false);
-        p.addRoundedRectangle (0, 1, 11, 9, 1.5f);
+        p.addRoundedRectangle (0, 1, 11, 9, look::corner);
         for (auto x : { 2.6f, 6.4f })
             p.addRectangle (x, 1, 2, 5);
         p.addRectangle (3.2f, 7, 0.8f, 3);
@@ -1245,24 +1266,24 @@ Path kindPath (const String& kind)
         Path band;
         band.addCentredArc (5.5f, 6, 4.6f, 5, 0, -MathConstants<float>::halfPi, MathConstants<float>::halfPi, true);
         PathStrokeType (1.4f).createStrokedPath (p, band);
-        p.addRoundedRectangle (0, 5.5f, 3, 5, 1);
-        p.addRoundedRectangle (8, 5.5f, 3, 5, 1);
+        p.addRoundedRectangle (0, 5.5f, 3, 5, look::corner);
+        p.addRoundedRectangle (8, 5.5f, 3, 5, look::corner);
     }
     else if (kind == "pads")
     {
         for (int i = 0; i < 4; ++i)
-            p.addRoundedRectangle (i % 2 * 5.8f, i / 2 * 5.8f, 4.8f, 4.8f, 1);
+            p.addRoundedRectangle (i % 2 * 5.8f, i / 2 * 5.8f, 4.8f, 4.8f, look::corner);
     }
     else if (kind == "folder")
     {
-        p.addRoundedRectangle (0, 1, 5, 4, 1);
-        p.addRoundedRectangle (0, 2.5f, 11, 7.5f, 1);
+        p.addRoundedRectangle (0, 1, 5, 4, look::corner);
+        p.addRoundedRectangle (0, 2.5f, 11, 7.5f, look::corner);
     }
     else
     {
         const float heights[] { 3, 8, 11, 5, 9, 4 };
         for (int i = 0; i < 6; ++i)
-            p.addRoundedRectangle ((float) i * 1.95f, 5.5f - heights[i] / 2, 1.2f, heights[i], 0.6f);
+            p.addRoundedRectangle ((float) i * 1.95f, 5.5f - heights[i] / 2, 1.2f, heights[i], look::corner);
     }
     return p;
 }
@@ -1356,7 +1377,7 @@ public:
             auto& e = *groups[(size_t) i];
             const bool on = e.flag ("on");
             const auto y = i * rowHeight;
-            g.setColour (on ? look::cyan : look::faint);
+            g.setColour (on ? look::lit : look::faint);
             g.drawEllipse (7, (float) y + 6, 7, 7, 1.2f);
             if (on)
                 g.fillEllipse (7, (float) y + 6, 7, 7);
@@ -1404,7 +1425,7 @@ public:
         hide.onClick = std::move (close);
         addChildComponent (hide);
         using V = ViewState;
-        if (ofMixer)    toggles = { { &rec, &V::mixArm }, { &input, &V::mixInput }, { &monitor, &V::mixMonitor }, { &inserts, &V::mixInserts }, { &sends, &V::mixSends }, { &output, &V::mixOutput }, { &group, &V::mixGroup }, { &phase, &V::mixPhase }, { &comments, &V::mixComments }, { &delay, &V::mixDelay } };
+        if (ofMixer)    toggles = { { &rec, &V::mixArm }, { &input, &V::mixInput }, { &monitor, &V::mixMonitor }, { &inserts, &V::mixInserts }, { &sends, &V::mixSends }, { &output, &V::mixOutput }, { &group, &V::mixGroup }, { &phase, &V::mixPhase }, { &comments, &V::mixComments }, { &delay, &V::mixDelay }, { &peak, &V::mixPeak }, { &rms, &V::mixRms } };
         else            toggles = { { &rec, &V::showArm }, { &input, &V::showInput }, { &monitor, &V::showMonitor }, { &inserts, &V::showInserts }, { &sends, &V::showSends }, { &output, &V::showOutput }, { &group, &V::showGroup }, { &levels, &V::showLevels },
                                     { &phase, &V::showPhase }, { &comments, &V::showComments }, { &master, &V::showMaster } };
         for (auto& [button, flag] : toggles)
@@ -1463,14 +1484,14 @@ public:
         {
             g.drawText ("TRACK HEIGHT", 14, 104 + top(), 130, 16, Justification::left);
             g.drawText ("WAVE ZOOM", 160, 104 + top(), 80, 16, Justification::left);
-            g.setColour (session.view.waveZoom > 1.01 ? look::orange : look::text);
+            g.setColour (session.view.waveZoom > 1.01 ? look::lit : look::text);
             g.drawText ("x" + String (session.view.waveZoom, session.view.waveZoom < 10 ? 1 : 0), 226, 104 + top(), 60, 16, Justification::right);
             g.setColour (look::dim);
         }
         g.drawText ("TRACKS", 14, 158 + top(), 60, 20, Justification::centredLeft);
-        look::drawPanel (g, viewport.getBounds().toFloat().expanded (1), look::panelDark, 5);
+        look::drawPanel (g, viewport.getBounds().toFloat().expanded (1), look::panelDark);
         g.drawText ("GROUPS", 14, groupPort.getY() - 20, 200, 18, Justification::centredLeft);
-        look::drawPanel (g, groupPort.getBounds().toFloat().expanded (1), look::panelDark, 5);
+        look::drawPanel (g, groupPort.getBounds().toFloat().expanded (1), look::panelDark);
     }
 
     void resized() override
@@ -1496,10 +1517,11 @@ private:
     std::vector<std::pair<look::Button*, bool ViewState::*>> toggles;
     int top() const         { return (((int) toggles.size() + 2) / 3 - 2) * 34; }
     look::Button hide { "X", look::text, "Closes the panel" };
-    look::Button rec { "REC", look::red, "The button that makes a track ready to record" }, monitor { "MON", look::green, "The button for input monitoring" };
+    look::Button rec { "REC", look::red, "The button that makes a track ready to record" }, monitor { "MON", look::lit, "The button for input monitoring" };
     look::Button input { "INPUT", look::text, "The choice of the sound card's input, or of the MIDI device, that a track records from" };
     look::Button phase { "PHASE", look::text, "The button that turns the phase of a track over" };
     look::Button delay { "DELAY", look::text, "By how many samples the plugins of each channel delay it" };
+    look::Button peak { "PEAK", look::text, "The meters show the peak level, and below them stands the highest one so far. Click the number to measure anew, with Alt all of them" }, rms { "RMS", look::text, "The meters show the average level, nearer to how loud it sounds. Together with PEAK it is the brighter part" };
     look::Button inserts { "INSERTS", look::text, "The effects of each track" }, sends { "SENDS", look::text, "Sends to aux tracks" };
     look::Button output { "OUTPUT", look::text, "Where each track goes" }, group { "VCA GROUP", look::text, "The VCA Group of each track" }, levels { "VOL PAN", look::text, "Volume and pan" };
     look::Button comments { "COMMENTS", look::text, "Notes about the tracks" }, master { "MASTER", look::text, "The master track in Edit too. In Mix it is always there" };

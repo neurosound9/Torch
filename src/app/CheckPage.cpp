@@ -69,7 +69,7 @@ void CheckPage::paintPerson (Graphics& g, Rectangle<int> r, int person) const
     const auto health = session.healthOf (person);
     const int id = person == 0 ? session.client().myId() : person;
     g.setColour (look::panel);
-    g.fillRoundedRectangle (r.toFloat(), 6);
+    g.fillRoundedRectangle (r.toFloat(), look::corner);
     const auto text = [&] (int x, int line, int width, const String& s, Colour c, float size = 13)
     {
         g.setColour (c);
@@ -85,8 +85,8 @@ void CheckPage::paintPerson (Graphics& g, Rectangle<int> r, int person) const
         text (pingAt, 0, 100, "NO ANSWER", look::red);
     else
     {
-        text (pingAt, 0, 100, String (health.ms) + " ms", health.ms < 60 ? look::green : health.ms < 150 ? look::orange : look::red, 15);
-        text (pingAt, 1, 104, health.way.isEmpty() ? String ("same network") : health.way, health.way == "RELAY" ? look::orange : look::dim, 11);
+        text (pingAt, 0, 100, String (health.ms) + " ms", health.ms < 60 ? look::good : health.ms < 150 ? look::warn : look::red, 15);
+        text (pingAt, 1, 104, health.way.isEmpty() ? String ("same network") : health.way, health.way == "RELAY" ? look::warn : look::dim, 11);
     }
 
     const auto* line = session.lineOf (id);
@@ -95,7 +95,7 @@ void CheckPage::paintPerson (Graphics& g, Rectangle<int> r, int person) const
     else if (line == nullptr)
         text (downAt, 0, 190, "not measured yet", look::dim, 11);
     else if (line->running)
-        text (downAt, 0, 190, "measuring...", look::cyan, 12);
+        text (downAt, 0, 190, "measuring...", look::lit, 12);
     else if (! line->result.ok)
         text (downAt, 0, 190, "the test did not get through", look::red, 11);
     else
@@ -111,7 +111,7 @@ void CheckPage::paintPerson (Graphics& g, Rectangle<int> r, int person) const
         return text (inputAt, 0, 220, "NO SOUND CARD", look::red, 12);
     text (inputAt, 0, r.getWidth() - inputAt - 10, in->device + ", " + String (in->rate / 1000, 1) + " kHz", look::text, 11);
     if (in->peaks.empty())
-        return text (inputAt, 1, 220, "no input is switched on", look::orange, 11);
+        return text (inputAt, 1, 220, "no input is switched on", look::warn, 11);
     // a bar for each input, as many as fit
     const auto room = r.getWidth() - inputAt - 12;
     const auto w = jlimit (5, 34, room / (int) in->peaks.size());
@@ -125,7 +125,7 @@ void CheckPage::paintPerson (Graphics& g, Rectangle<int> r, int person) const
         g.fillRect (bar);
         const auto db = Decibels::gainToDecibels (peak, -60.0f);
         const auto h = roundToInt (bar.getHeight() * jlimit (0.0f, 1.0f, (db + 60) / 60));
-        g.setColour (peak >= 0.99f ? look::red : db > -12 ? look::orange : look::green);
+        g.setColour (peak >= 0.99f ? look::red : db > -12 ? look::warn : look::good);
         g.fillRect (bar.withTop (bar.getBottom() - h));
         if (w > 24)
         {

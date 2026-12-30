@@ -22,14 +22,14 @@ public:
     void initialise (const String& commandLine) override
     {
        #if JUCE_WINDOWS
-        if (commandLine.contains ("--look-into") || commandLine.contains ("--carry-over"))
+        if (commandLine.contains ("--look-into") || commandLine.contains ("--carry-over") || commandLine.contains (nd::DeviceGuard::option))
             SetErrorMode (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);      // a plugin that crashes does so quietly
        #endif
        #if JUCE_MAC
-        if (commandLine.contains ("--look-into") || commandLine.contains ("--carry-over"))
+        if (commandLine.contains ("--look-into") || commandLine.contains ("--carry-over") || commandLine.contains (nd::DeviceGuard::option))
             Process::setDockIconVisible (false);
        #endif
-        if (const auto args = getCommandLineParameterArray(); nd::PluginLibrary::runScanner (args) || nd::CarryOver::runHelper (args))
+        if (const auto args = getCommandLineParameterArray(); nd::PluginLibrary::runScanner (args) || nd::CarryOver::runHelper (args) || nd::DeviceGuard::runHelper (args))
         {
             // some plugins crash on the way out, when everything is already written down
             Process::terminate();

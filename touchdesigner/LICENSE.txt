@@ -1,5 +1,6 @@
 The files in this folder, except those in "derivative", are a program of their own and
-not part of TORCH: they share no code with it and only read a piece of memory it writes.
+not part of TORCH: they share no code with it, and only read a piece of memory it writes
+or talk to it over the network.
 
 MIT License
 
@@ -24,3 +25,6 @@ DEALINGS IN THE SOFTWARE.
 The files in "derivative" belong to Derivative Inc. and stand under their Shared Use
 License, which is at the top of each of them: they may only be used together with
 TouchDesigner. They come from https://github.com/TouchDesigner/CustomOperatorSamples
+
+"stb/stb_image_write.h" is by Sean Barrett, public domain or MIT, as its last lines say.
+It comes from https://github.com/nothings/stb

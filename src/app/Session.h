@@ -16,8 +16,10 @@
 #include "../core/Midi.h"
 #include "../core/MidiImport.h"
 #include "../core/ProjectImport.h"
+#include "../core/Setup.h"
 #include "../engine/EngineBridge.h"
 #include "../engine/Consolidate.h"
+#include "../engine/Aiff.h"
 #include "../engine/Lossless.h"
 #include "../engine/ShowFeed.h"
 #include "../engine/TrackFreezer.h"
@@ -25,6 +27,7 @@
 #include "../net/Client.h"
 #include "../net/LineTest.h"
 #include "../net/OscLink.h"
+#include "../net/ShowNet.h"
 #include "../net/Server.h"
 #include "../net/StoredProject.h"
 #include "../voice/InputShare.h"
@@ -47,8 +50,15 @@ struct ViewState
     // the parts of the strips in Mix
     bool mixArm = true, mixMonitor = true;
     bool mixInserts = true, mixSends = false, mixOutput = false, mixGroup = false, mixComments = false, mixPhase = true;
+    bool mixPeak = true, mixRms = true;     ///< what the meters show. With the peak also the highest one so far
     bool mixDelay = true;                   ///< by how many samples each channel delays
-    bool seconds = false;                   ///< the ruler and the counter show the time, not bars
+    // the rulers over the tracks, at least one. The counter shows the first of them
+    enum class Unit { bars, time, samples };
+    bool bars = true, seconds = false, samples = false;
+    Unit unit() const                       { return bars ? Unit::bars : seconds ? Unit::time : Unit::samples; }
+    bool shows (Unit u) const               { return u == Unit::bars ? bars : u == Unit::time ? seconds : samples; }
+    void toggle (Unit);
+    int numRulers() const                   { return (int) bars + (int) seconds + (int) samples; }
     int trackSize = 1;                      ///< 0 small, 1 medium, 2 large
     std::map<juce::String, int> trackHeights;       ///< tracks with a height of their own, in pixels
     void setTrackSize (int s)               { trackSize = s; trackHeights.clear(); }
@@ -115,6 +125,7 @@ public:
         bool sound = false;                     ///< there is live sound to say that of
         int toSend = 0, toGet = 0;              ///< files
         bool weak = false;                      ///< nothing has been heard of them for a moment
+        bool leads = false;                     ///< a machine at their TORCH leads: external sync is on
         bool consolidates = false;              ///< still renders what somebody has consolidated
         bool filesFirst = false;                ///< see setFilesFirst
         double up = 0, down = 0;                ///< bytes in a second
@@ -168,6 +179,13 @@ public:
     /** Whether my playhead is the one that all share, and not my own. */
     bool isAtSharedPlayhead() const                 { return follows(); }
     void setTogether (bool);
+    /** Somebody in SOLO VIEW asks those who are together to take their view. Who does not want to, or does not answer, goes on alone. */
+    void offerMyView();
+    bool isOffering() const                         { return offering.until > 0; }
+    static constexpr double offerTime = 30000;      ///< ms
+    struct Offer { int from = 0; juce::String name; double until = 0; bool taken = false; };
+    const std::optional<Offer>& offer() const       { return offered; }
+    void answerOffer (bool take);
     /** What somebody who works in SOLO VIEW still shares: "Transport" or "View". */
     bool aloneShares (const juce::String& what) const       { return preference ("alone" + what) == "shared"; }
     void setAloneShares (const juce::String& what, bool);
@@ -213,10 +231,13 @@ public:
     float listeningLevel (const juce::String& trackId)      { return inputShare->takeLevel (trackId); }
     /** What the track records from. Chosen for the track, or the first one that fits. */
     nd::EngineBridge::Input inputOf (const juce::String& trackId) const;
-    void setInput (const juce::String& trackId, const juce::String& inputId);
+    /** "channel" is for MIDI: 1 to 16, or 0 for all; below 0 it stays as it is. */
+    void setInput (const juce::String& trackId, const juce::String& inputId, int channel = -1);
     /** The outputs of this sound card that a track plays on, past the master. Personal. Empty id: none, or it is not there. */
     nd::EngineBridge::Output outputOf (const juce::String& trackId) const;
     void setOutput (const juce::String& trackId, const juce::String& outputId);
+    /** The name of the output that is chosen but not here now, or nothing. */
+    juce::String missingOutput (const juce::String& trackId) const;
     /** Input monitoring: the input is heard through the track, armed or not. On a MIDI track notes go through. Personal. */
     bool isMonitored (const juce::String& trackId) const    { return monitored.count (trackId) != 0; }
     void toggleMonitored (const juce::String& trackId);
@@ -226,8 +247,7 @@ public:
     /** Who plays for everybody on this track now. */
     juce::StringArray streamersOf (const juce::String& trackId) const;
     /** MIDI tracks: 1 to 16, or 0 for all channels of the device. */
-    int inputChannel (const juce::String& trackId) const    { const auto i = inputChannels.find (trackId); return i != inputChannels.end() ? i->second : 0; }
-    void setInputChannel (const juce::String& trackId, int channel);
+    int inputChannel (const juce::String& trackId) const    { const auto i = setup.channels.find (trackId); return i != setup.channels.end() ? i->second : 0; }
     /** The synthesizer outside that a MIDI track plays. Personal, as these differ from one computer to another. */
     nd::EngineBridge::MidiTarget midiTargetOf (const juce::String& trackId) const;
     void setMidiTarget (const juce::String& trackId, nd::EngineBridge::MidiTarget);
@@ -238,6 +258,9 @@ public:
     /** Everybody's: REC of any of them records on the armed tracks of all, also of those in SOLO VIEW. */
     bool isMultiRec() const;
     void setMultiRec (bool);
+    /** LATENCY SHIFT LOCAL: people in one room listen to the computer of this one, or empty. */
+    juce::String listensAt() const                  { return doc().project().str ("listenAt"); }
+    void setLatencyShift (bool on);
     /** Mine: REC is only for the armed tracks of this colleague. Nothing: for my own. */
     juce::String recordsAt() const;
     void setRecordsAt (const juce::String& name);
@@ -340,16 +363,24 @@ public:
     struct ShowSettings
     {
         bool on = false, sound = true, notes = true, clock = true, mixer = true;
+        bool network = false;                       ///< also to other computers, and pictures from there
         std::set<juce::String> without;             ///< tracks that are not sent
     };
     const ShowSettings& showSettings() const        { return show; }
     void setShow (const ShowSettings&);
     bool isShowing() const;
     bool showIsTaken() const;
+    const nd::ShowNet& showNet() const              { return *net; }
+    /** The video chat shows what TouchDesigner sends. */
+    void seeTouch (bool on);
     std::vector<nd::ShowFeed::Entry> tracksForOthers() const;
-    nd::OscLink::Settings oscSettings() const;
-    void setOsc (const nd::OscLink::Settings&);
-    juce::String oscProblem() const;
+    bool isOscOn() const;
+    void setOscOn (bool);
+    const std::vector<nd::OscRow>& oscRows() const;
+    void setOscRows (std::vector<nd::OscRow>);
+    juce::String oscProblem (const nd::OscRow&) const;
+    juce::String oscAddressFor (const nd::automation::Target&) const;
+    juce::String nameOfOsc (const nd::OscRow&) const;
     /** Whether a key plays a note now instead of being a shortcut. */
     bool isPianoKey (const juce::KeyPress& k) const         { return piano != nullptr && piano->takes (k); }
 
@@ -430,12 +461,21 @@ public:
     const nd::ControlMap& controls() const                  { return controlMap; }
     bool isMapping() const                                  { return mapping; }
     void setMapping (bool);
+    /** The next control that is clicked in any window, or knob that is turned in a plugin, goes to "chosen". */
+    void pickControl (std::function<void (const nd::automation::Target&)> chosen);
+    bool isPicking() const                                  { return picked != nullptr; }
     /** Another machine leads: Torch starts and stops with its MIDI Clock or MIDI Timecode and takes over its tempo. */
-    void setExternal (bool);
     bool isExternal() const                                 { return external; }
     /** For the button: "MIDI", or what comes in. */
     juce::String externalText() const;
-    bool isExternalLocked() const                           { return external && lead.kind != nd::ExternalClock::State::Kind::none; }
+    /** SYNC and START/STOP of the MIDI inputs, all at once. */
+    void setMidiSync (bool);
+    bool isMidiSync() const                                 { return external && leadsTempo != byOsc; }
+    /** The other one says it all: tempo, place, start and stop. */
+    bool isExternalLocked() const                           { return isExternalWhole() && lead.kind != nd::ExternalClock::State::Kind::none; }
+    bool isExternalHeard() const                            { return lead.kind != nd::ExternalClock::State::Kind::none || starter.kind != nd::ExternalClock::State::Kind::none; }
+    /** Whose machine already leads the transport that I share, or nothing. */
+    juce::String externalTakenBy() const;
     /** The control that the next movement of the hardware will be tied to. */
     const nd::automation::Target& toMap() const             { return nextToMap; }
     void chooseToMap (const nd::automation::Target&);
@@ -464,6 +504,8 @@ public:
     };
     /** Without hidden ones and what is in closed folders. The same in Edit and Mix. */
     std::vector<Shown> shownTracks() const;
+    /** The number of each track: its place in the song from top to bottom, also of hidden ones and those in closed folders. Pads have none. */
+    std::map<juce::String, int> trackNumbers() const;
     void setShown (const juce::String& trackId, bool);
     void toggleFolder (const juce::String& folderId);
     /** Whether what is in this folder or rack is not shown. A rack is closed until somebody opens it. */
@@ -545,13 +587,21 @@ public:
     /** Shows these MIDI clips in the editor. Set by whoever owns the windows. */
     std::function<void (std::set<juce::String> clips)> openNotes;
 
-    std::set<juce::String> solo;
+    nd::Setup setup;                            ///< changed with setInput() and so on
+    std::set<juce::String>& solo = setup.solo;
     void toggleSolo (const juce::String& trackId);
 
     /** Peak level in dB. Read once for all windows, because reading resets it. */
     float getTrackLevel (const juce::String& trackId) const;
+    /** The same as RMS over about 300 ms. */
+    float getTrackRms (const juce::String& trackId) const;
+    /** How hard the last note was, 0 to 1. */
+    float getNoteLevel (const juce::String& trackId) const;
     /** The tracks that were too loud since somebody looked. Personal. */
     std::set<juce::String> clipped;
+    /** The highest level of each track since somebody clicked it. */
+    std::map<juce::String, float> peaks;
+    void forgetPeak (const juce::String& trackId, bool all);
 
     /** Opens the window of a plugin. Set by whoever owns the windows. */
     std::function<void (const juce::String& insertId)> openPlugin;
@@ -578,19 +628,26 @@ public:
             juce::StringArray lanes;        ///< "velocity" or the key of a controller
             int laneHeight = 74;
         } keys;
-        // what the playback line does
-        bool returns = false;               ///< when it stops: back to where playing began
-        int scroll = 1;                     ///< while it plays: 0 the view stays, 1 it turns the page, 2 the line stays in the middle
         juce::var toVar() const;
         static Place fromVar (const juce::var&);
     } place;
+    /** What the playback line does. The same for all whose transport is the shared one, a choice of one's own otherwise. */
+    struct Modes
+    {
+        bool returns = false;               ///< when it stops: back to where playing began
+        int scroll = 1;                     ///< while it plays: 0 the view stays, 1 it turns the page, 2 the line stays in the middle
+        /** A click or a selection while it plays leaves the song alone: it only sets the pointer, and from there the next start plays.
+            What the loop is changed to waits for the stop as well. */
+        bool pointer = false;
+        bool operator== (const Modes&) const = default;
+        juce::var toVar() const;
+        static Modes fromVar (const juce::var&);
+    } modes;
     /** Goes up whenever somebody else has moved it. */
     int placesCome = 0;
     void setReturning (bool);
     void setScrolling (int);
-    /** With the pointer on, a click or a selection while it plays leaves the song alone: it only sets the pointer, and from there the next
-        start plays. What the loop is changed to waits for the stop as well. Personal. */
-    bool hasPointer() const                         { return preference ("pointer") == "on"; }
+    bool hasPointer() const                         { return modes.pointer; }
     void setPointer (bool);
     /** What a click on the timeline does: there at once, or only the pointer. */
     void clickAt (double beat);
@@ -643,6 +700,8 @@ public:
     void togglePencil()                             { setPencil (pencil == Pencil::off ? lastPencil : Pencil::off); }
     /** The samples of a file as they are played, also while the changed copy is still being made. Returns nullptr if it is not here. */
     juce::AudioFormatReader* samplesOf (const juce::String& file);
+    /** The file with these samples. It may not be here yet. */
+    juce::File placeOfSound (const juce::String& file) const    { return soundFile (file); }
     /** What was drawn in a file. Kept, because it is asked for whenever a clip is painted. */
     const std::vector<nd::draw::Stroke>& strokesIn (const juce::String& file);
     /** Puts new samples into a sound file, for everybody. */
@@ -725,7 +784,16 @@ public:
     static bool canImport (const juce::File&);
     static bool isSound (const juce::File&);
     /** Each of them on a pad of its own, from this note on. */
+    /** Says how many could not be taken, and why. */
+    void tellUnread (const juce::Array<juce::File>&, const std::map<juce::String, nd::ImportedProject::Shared>&);
     void soundsToPads (const juce::String& rackId, int note, const juce::Array<juce::File>&);
+    /** A preset of a NeuroRack, or a rack of Ableton Live. */
+    static bool isRack (const juce::File&);
+    /** Where the presets lie, on this computer. */
+    juce::File rackFolder() const;
+    void saveRack (const juce::String& rackId, const juce::File& to);
+    /** In place of the pads of this rack, or as a new track. */
+    void loadRack (const juce::File&, const juce::String& rackId = {});
     /** The window with the pads of a rack. */
     std::function<void (const juce::String& rackId)> openPads;
     void importFiles (const juce::Array<juce::File>&, const juce::String& trackId, double beat);
@@ -804,6 +872,12 @@ public:
     void showMessage (const juce::String&, double forMs = 5000);
     juce::String getMessage() const;
 
+    /** Calls back once the device of the voice chat is known to work. Not at all if it does not. */
+    void beginTalking();
+    void withVoiceDevice (std::function<void()>);
+    bool isCheckingVoice() const                    { return checkingVoice; }
+    /** The names of the devices whose drivers hang or crash. */
+    static juce::String leftOutDevices();
     void setVoice (bool on);
     /** FILES SYNC PRIORITY MODE. Files get all the line can do. Who is in it cannot be in the voice chat or see videos; edits,
         the transport and the mouse still go through, and the settings of plugins less often. Until the program ends. */
@@ -926,6 +1000,11 @@ private:
     void tellRecording (bool on);
     void couple();
     void followMultiRec();
+    std::vector<double> roomShifts;                 ///< ms, during a recording: how far my copy is ahead of the one that is heard
+    void followRoom();
+    std::optional<double> heardHere() const;
+    /** Says what it did. */
+    juce::String shiftToRoom (std::vector<nd::EngineBridge::Recording>&);
     bool startsForOthers();
     juce::String recordsWhere;              ///< the name of the colleague whose tracks my REC is for
     bool ledRecording = false;              ///< they record because I said so, and I do not
@@ -972,6 +1051,20 @@ private:
     void shareColumns();
     void viewCame();
     void placeCame();
+    void modesCame();
+    void changeModes (Modes);
+    void useModes (Modes);
+    void followModes();
+    bool sharesModes() const                        { return joined || aloneShares ("Transport"); }
+    bool modesShared = true;
+    std::optional<Modes> ownModes;                  ///< for when they are not shared any more
+    /** How it looked before I joined the others. */
+    struct Look { ViewState view; Place place; };
+    std::optional<Look> ownLook;
+    void join (bool on, bool withMyView);
+    void viewOffered (const nd::Client::Note&);
+    void followOffers();
+    struct { double until = 0; std::set<int> waiting; } offering;
     void peopleChanged();
     juce::String lastPointer;
     struct Holding { nd::Changes changes; double at = 0; };
@@ -1000,6 +1093,8 @@ private:
     /** What was said to the assistant in a project, on this computer only. */
     static juce::File assistantFile (const juce::File& projectFolder)      { return projectFolder.getChildFile ("Data").getChildFile ("assistant.json"); }
     bool viewWasChanged = false;
+    bool checkingVoice = false;
+    std::optional<Offer> offered;
     std::optional<double> pointerAt;
     std::optional<nd::Loop> loopLater;
     void followPointer();
@@ -1106,6 +1201,7 @@ private:
 
     nd::ControlMap controlMap;
     bool mapping = false;
+    std::function<void (const nd::automation::Target&)> picked;
 
     void followExternal();
     void stopAt (double beat);
@@ -1115,7 +1211,14 @@ private:
     void playFrom (double beat);
     double leadBeat() const;                ///< in the song
     bool external = false;
-    nd::ExternalClock::State lead;
+    juce::String leadsTempo, leadsStart;        ///< the inputs
+    static constexpr const char* byOsc = "osc";
+    static constexpr const char* byAnyMidi = "any";
+    bool anyMidi = false;                       ///< no input is ticked, so the first that says something leads
+    bool leadHasPlace = false;                  ///< OSC only: it also tells where it is
+    bool isExternalWhole() const                { return leadsTempo.isNotEmpty() && leadsTempo == leadsStart && (leadsTempo != byOsc || leadHasPlace); }
+    void lookWhoLeads();
+    nd::ExternalClock::State lead, starter;
     int leadStarts = 0, leadLooks = 0;
     double leadError = 0, leadSpeed = 0, leadSince = 0, leadTempo = 0, leadTempoSince = 0;
     nd::automation::Target nextToMap;
@@ -1129,10 +1232,22 @@ private:
     void followTurned();
     void saveControls();
 
-    std::set<juce::String> armed, monitored, deaf;
-    std::map<juce::String, int> inputChannels;
-    std::map<juce::String, nd::EngineBridge::MidiTarget> midiTargets;
-    std::map<juce::String, Route> routes;
+    std::set<juce::String> armed, deaf;
+    std::set<juce::String>& monitored = setup.monitored;
+    std::map<juce::String, Route>& routes = setup.routes;
+    juce::File setupFile() const;
+    void readSetup();
+    void tidySetup();
+    void keepSetup();
+    void followSetup();
+    void connectPorts();
+    bool setupRead = false;
+    double lastSetup = 0;
+    nd::Setup keptSetup;
+    juce::File keptAt;
+    std::map<juce::String, juce::String> toldOutputs;                   ///< to the engine: what is here of it
+    std::map<juce::String, nd::EngineBridge::MidiTarget> toldMidi;
+    juce::String inputsHere;
     std::map<int, std::vector<nd::EngineBridge::Input>> theirInputs;
     std::set<int> mayArm;                   ///< persons who were allowed to
     std::map<juce::String, TheirInput> chosenThere;
@@ -1162,6 +1277,8 @@ private:
     ShowSettings show;
     std::unique_ptr<nd::ShowFeed> feed;             ///< the engine keeps a pointer to it
     std::unique_ptr<nd::OscLink> osc;
+    std::unique_ptr<nd::ShowNet> net;
+    bool seesTouch = false;
     std::vector<nd::ShowFeed::Entry> shownNow;
     bool shows = false;
     double lastShow = 0;
@@ -1170,9 +1287,12 @@ private:
     void saveShow();
     void followShow();
     void oscWish (const nd::OscLink::Wish&);
+    void startOsc (const juce::var& old);
+    void readOscRows();
+    double oscStands (const nd::automation::Target&) const;
+    void oscControl (const nd::automation::Target&, const nd::OscLink::Wish&);
     juce::String oscStep (const juce::String& what);
     void readLiveSettings();
-    std::map<juce::String, juce::String> chosenInputs, chosenOutputs;
     bool recordWanted = false;
     double recordedFrom = 0, lastBeat = 0;
     bool captureRefused = false;
@@ -1210,8 +1330,10 @@ private:
     std::map<juce::String, std::unique_ptr<juce::AudioFormatReader>> readers;       ///< of the files that are seen very closely
     std::map<juce::String, std::vector<nd::draw::Stroke>> strokes;                  ///< by the name of the changed copy
 
-    std::map<juce::String, float> levels;
-    std::deque<std::pair<double, std::map<juce::String, float>>> comingLevels;      ///< and when they are heard
+    std::map<juce::String, float> levels, rmsLevels;
+    std::map<juce::String, float> noteLevels;
+    struct Levels { double at = 0; std::map<juce::String, float> sounds, rms, notes; };
+    std::deque<Levels> comingLevels;                ///< and when they are heard
     double lastLevels = 0;
 
     struct Desk;
@@ -1257,7 +1379,9 @@ private:
     mutable bool knowsMovements = false;
     nd::ImportedProject::Insert insertFor (const nd::ImportedProject::Plugin&);
     std::unique_ptr<juce::PluginDescription> successorOf (const nd::ImportedProject::Plugin&) const;     ///< the VST3 of a plugin in another form
-    void addImported (std::shared_ptr<nd::ImportedProject>, const juce::String& program);
+    void addImported (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack);
+    void connectImported (const nd::ImportedProject::Places&);
+    void carryOver (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack);
     static void showReport (const juce::String& title, const juce::String& text, const juce::StringArray& lines);
     juce::ThreadPool importers { juce::jlimit (1, 6, juce::SystemStats::getNumCpus() - 1) };
 

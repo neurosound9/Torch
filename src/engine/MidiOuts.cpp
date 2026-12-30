@@ -96,8 +96,8 @@ void MidiOuts::run()
                 const auto r = fifo.read (fifo.getNumReady());
                 r.forEach ([&] (int i) { waiting.push_back (events[(size_t) i]); });
             }
-            // a machine that follows the clock still has to hear that it stops
-            std::erase_if (waiting, [] (auto& e) { return e.bytes[0] < 0xf0 || e.bytes[0] == 0xf8; });
+            // machines that follow the clock still have to hear it, and that it stops
+            std::erase_if (waiting, [] (auto& e) { return e.bytes[0] < 0xf0; });
             const juce::ScopedLock l (lock);
             for (auto& d : devices)
                 for (auto& m : d->held.leadingTo ({}))

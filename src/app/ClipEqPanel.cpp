@@ -8,7 +8,7 @@ namespace
 {
 constexpr double shown = 20;            // decibels up and down
 constexpr int steps = 240;
-const Colour colours[] { look::red, look::orange, look::yellow, look::green, look::cyan, look::blue };
+const Colour colours[] { look::lit, look::lit, look::lit, look::lit, look::lit, look::lit };
 const char* names[] { "LOW CUT", "LOW", "MID 1", "MID 2", "HIGH", "HIGH CUT" };
 
 String textOf (const ClipEq& e, int band)
@@ -241,7 +241,7 @@ void ClipEqPanel::paint (Graphics& g)
         b->setVisible (c != nullptr);
     auto title = getLocalBounds().removeFromTop (titleHeight).reduced (14, 0);
     g.setFont (look::font (11));
-    g.setColour (look::orange);
+    g.setColour (look::lit);
     g.drawText ("CLIP EQ", title.removeFromLeft (66), Justification::centredLeft);
     const auto r = area();
     if (c == nullptr)
@@ -261,22 +261,22 @@ void ClipEqPanel::paint (Graphics& g)
         g.drawText (textOf (e, band), title.removeFromLeft (330), Justification::centredLeft);
     }
 
-    g.setColour (look::panelDark);
-    g.fillRoundedRectangle (r, 6);
+    g.setColour (look::workspace);
+    g.fillRoundedRectangle (r, look::corner);
     {
         Graphics::ScopedSaveState state (g);
         Path round;
-        round.addRoundedRectangle (r, 6);
+        round.addRoundedRectangle (r, look::corner);
         g.reduceClipRegion (round);
-        g.setFont (look::font (9));
+        g.setFont (look::mono (9));
         for (auto f : { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000 })
         {
-            g.setColour (look::raised);
+            g.setColour (look::control);
             g.drawVerticalLine (roundToInt (xOf (f)), r.getY(), r.getBottom());
         }
         for (auto db : { -12, -6, 0, 6, 12 })
         {
-            g.setColour (db == 0 ? look::outline : look::raised);
+            g.setColour (db == 0 ? look::outline : look::control);
             g.drawHorizontalLine (roundToInt (yOf (db)), r.getX(), r.getRight());
             g.setColour (look::faint);
             g.drawText ((db > 0 ? "+" : "") + String (db), Rectangle<float> (r.getX() + 4, yOf (db) - 12, 30, 12), Justification::centredLeft);
@@ -291,7 +291,7 @@ void ClipEqPanel::paint (Graphics& g)
             p.lineTo (r.getRight(), r.getBottom());
             p.closeSubPath();
             const auto track = session.doc().find (edits::trackOf (session.doc(), c->parent()));
-            g.setColour ((track != nullptr ? look::track ((int) track->num ("colour")) : look::dim).withAlpha (0.16f));
+            g.setColour ((track != nullptr ? look::track ((int) track->num ("colour")) : look::dim).withAlpha (0.35f));
             g.fillPath (p);
         }
 
@@ -306,9 +306,9 @@ void ClipEqPanel::paint (Graphics& g)
         body.lineTo (r.getRight(), yOf (0));
         body.lineTo (r.getX(), yOf (0));
         body.closeSubPath();
-        g.setColour (look::orange.withAlpha (e.on ? 0.14f : 0.05f));
+        g.setColour (look::lit.withAlpha (e.on ? 0.14f : 0.05f));
         g.fillPath (body);
-        g.setColour (e.on ? look::orange : look::faint);
+        g.setColour (e.on ? look::lit : look::faint);
         g.strokePath (curve, PathStrokeType (1.8f));
     }
     for (int i = 0; i < ClipEq::numBands; ++i)
@@ -325,7 +325,7 @@ void ClipEqPanel::paint (Graphics& g)
         g.drawText (ClipEq::isCut (i) ? String (i == 0 ? "<" : ">") : String (i), dot, Justification::centred);
     }
     g.setColour (look::dim);
-    g.setFont (look::font (9));
+    g.setFont (look::mono (9));
     for (auto f : { 50, 100, 200, 500, 1000, 2000, 5000, 10000 })
         g.drawText (f >= 1000 ? String (f / 1000) + "k" : String (f), Rectangle<float> (xOf (f) - 20, r.getBottom() + 2, 40, 14), Justification::centred);
 }

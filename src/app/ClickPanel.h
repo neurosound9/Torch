@@ -30,9 +30,9 @@ private:
     };
 
     Session& session;
-    look::Button on { "CLICK ON", look::green, "Switches the click on, only for you. Key: K" };
+    look::Button on { "CLICK ON", look::lit, "Switches the click on, only for you. Key: K" };
     juce::OwnedArray<look::Button> sounds;
-    look::Button add { "+ OWN SOUND", look::orange, "Use a sound file as the click" };
+    look::Button add { "+ OWN SOUND", look::lit, "Use a sound file as the click" };
     juce::Label accentName;
     look::Button accentSound { "SAME", look::text, "The sound of the first beat" };
     look::LabelledKnob volume, accent, beat, between;

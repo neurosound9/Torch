@@ -13,7 +13,11 @@ public:
 
     /** The cameras and screens to choose from. */
     void showMenu (juce::Component& button);
-    bool isSharing() const                          { return ! mine.empty(); }
+    /** A camera or a screen. */
+    bool isSharing() const                          { return (int) mine.size() > (isSeeingTouch() ? 1 : 0); }
+    /** What comes from TouchDesigner, for everybody. */
+    void toggleTouch();
+    bool isSeeingTouch() const;
 
     /** Where those stand that have no window: in the chat, or nowhere while it is closed. */
     void setPanel (juce::Component*);
@@ -27,6 +31,7 @@ public:
 
 private:
     class Tile;
+    static constexpr const char* touchId = "touch";
     using Key = std::pair<juce::String, int>;       ///< name, empty for me, and which of the two
     Session& session;
     juce::Component& home;

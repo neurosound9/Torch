@@ -65,7 +65,7 @@ Changes addTrack (const Document& d, const String& kind, const String& name, Str
         *newTrackId = track;
 
     Changes out { Change::add (track, "track", { { "name", name }, { "kind", kind }, { "order", nextOrder (tracks) },
-                                                 { "colour", (double) (tracks.size() % 6) },
+                                                 { "colour", trackColour (nextTrackNumber (d)) },
                                                  { "playlist", kind == "audio" ? playlist : String() } }) };
     if (kind == "pads")
     {

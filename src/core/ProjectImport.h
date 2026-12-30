@@ -106,13 +106,40 @@ struct ImportedProject
         std::vector<Plugin> plugins;
     };
 
+    /** What a track was connected to on the computer that it comes from: names of ports, see Setup::called(). Empty: nothing special. */
+    struct Ports
+    {
+        String audioIn, audioOut, midiIn, midiOut;      ///< "IN 5", "OUT 7+8", "UCX II Midi Port 1"
+        int channelIn = 0, channelOut = 1;              ///< of MIDI. 0: all
+        bool monitored = false;                         ///< its input is heard all the time
+        bool isEmpty() const        { return audioIn.isEmpty() && audioOut.isEmpty() && midiIn.isEmpty() && midiOut.isEmpty() && ! monitored; }
+    };
+
+    /** Which notes reach an instrument. */
+    struct Zone
+    {
+        int low = 0, high = 127, softest = 1, loudest = 127;
+        bool has (const edits::PlayedNote& n) const     { return n.pitch >= low && n.pitch <= high && n.velocity >= softest && n.velocity <= loudest; }
+        Zone within (const Zone& o) const               { return { juce::jmax (low, o.low), juce::jmin (high, o.high), juce::jmax (softest, o.softest), juce::jmin (loudest, o.loudest) }; }
+    };
+
+    /** A further instrument for the same notes. It becomes a track of its own. */
+    struct Layer
+    {
+        String name;
+        std::vector<Plugin> plugins;
+        std::vector<Pad> pads;
+        double volumeDb = 0, pan = 0;       ///< on top of those of the track
+        Zone zone;
+    };
+
     enum { asUsual = -1, toMaster = -2 };           ///< outputs: into the folder around it, or past it
 
     struct Track
     {
         String name;
         std::vector<Plugin> plugins;
-        std::vector<Pad> pads;          ///< with any, it becomes a Pad Rack
+        std::vector<Pad> pads;          ///< with any, it becomes a NeuroRack
         double volumeDb = 0, pan = 0;
         bool mute = false;
         bool inactive = false;          ///< silent, and its plugins are not loaded
@@ -126,6 +153,9 @@ struct ImportedProject
         int output = asUsual;           ///< or the number of a track that is a bus
         int group = -1;                 ///< in "groups"
         int colour = -1;                ///< 0xRRGGBB
+        Ports ports;
+        Zone zone;                      ///< of its own instrument
+        std::vector<Layer> layers;
         std::map<String, automation::Line> automation;      ///< by the key of the target: "volume", "pan"
     };
 
@@ -166,6 +196,7 @@ struct ImportedProject
     {
         TempoMap tempo;
         std::vector<std::vector<String>> playlists;     ///< by track, then by the item's playlist
+        std::vector<std::pair<String, Ports>> ports;            ///< by the id of the track
         std::vector<std::pair<String, String>> samplers;        ///< the full path of a sound, and the insert that plays it
     };
     /** What becomes of a plugin: an insert's "effect", empty if it cannot be used, its "state", and what the person should know. */
@@ -187,6 +218,7 @@ namespace importing
 {
 bool readReaper (const juce::File&, ImportedProject&);
 bool readAbleton (const juce::File&, ImportedProject&);
+bool readAbletonRack (const juce::File&, ImportedProject&);     ///< an .adg: one track, with its pads if it is a rack of drums
 bool readStudioOne (const juce::File&, ImportedProject&);
 bool readProTools (const juce::File&, ImportedProject&);
 bool readFlStudio (const juce::File&, ImportedProject&);

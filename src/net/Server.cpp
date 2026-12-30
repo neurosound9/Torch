@@ -499,6 +499,7 @@ void Server::serveSession (Connection& c, const var& hello)
                                               { "transport", transport },
                                               { "view", sharedView },
                                               { "place", sharedPlace },
+                                              { "modes", sharedModes },
                                               { "windows", windows },
                                               { "now", monotonicMs() } }));
         c.personId = id;
@@ -561,7 +562,7 @@ void Server::serveSession (Connection& c, const var& hello)
                 c.sender->send (message ("rejected", { { "uid", m["tx"]["uid"] } }));
                 continue;
             }
-            if (type == "transport" || type == "view" || type == "place" || type == "window" || type == "arm" || (type == "live" && m["key"].toString() != "mouse" && m["key"].toString() != "transfers"))
+            if (type == "transport" || type == "view" || type == "place" || type == "modes" || type == "window" || type == "arm" || (type == "live" && m["key"].toString() != "mouse" && m["key"].toString() != "transfers"))
                 continue;
         }
 
@@ -628,6 +629,8 @@ void Server::serveSession (Connection& c, const var& hello)
                                                 { "recording", m["recording"] },
                                                 { "since", m["since"] },
                                                 { "health", m["health"] } });
+            if (m["sounds"].isDouble())
+                c.presence.getDynamicObject()->setProperty ("sounds", m["sounds"]);
             broadcastLive ("presence" + String (c.personId), c.presence, &c);
         }
         else if (type == "note")
@@ -646,6 +649,12 @@ void Server::serveSession (Connection& c, const var& hello)
             const std::lock_guard<std::mutex> l (lock);
             sharedView = m["view"];
             broadcast (message ("view", { { "view", sharedView } }), &c);
+        }
+        else if (type == "modes")
+        {
+            const std::lock_guard<std::mutex> l (lock);
+            sharedModes = m["modes"];
+            broadcast (message ("modes", { { "modes", sharedModes } }), &c);
         }
         else if (type == "place")
         {

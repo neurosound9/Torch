@@ -1,4 +1,5 @@
 #include "AheadDevice.h"
+#include "../voice/DeviceGuard.h"
 #include <numeric>
 #include <vector>
 
@@ -407,7 +408,7 @@ void Ahead::addDeviceTypes (AudioDeviceManager& to)
     OwnedArray<AudioIODeviceType> all;
     AudioDeviceManager().createAudioDeviceTypes (all);
     while (! all.isEmpty())
-        to.addAudioDeviceType (wrap (std::unique_ptr<AudioIODeviceType> (all.removeAndReturn (0))));
+        to.addAudioDeviceType (wrap (DeviceGuard::wrap (std::unique_ptr<AudioIODeviceType> (all.removeAndReturn (0)), false)));
 }
 
 void Ahead::setStock (double seconds)       { stock = jlimit (0.0, 0.4, seconds); }

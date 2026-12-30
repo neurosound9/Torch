@@ -139,7 +139,7 @@ public:
                 continue;
             if (r.heading)
             {
-                g.setColour (look::orange);
+                g.setColour (look::lit);
                 g.setFont (look::font (11));
                 g.drawText (r.name, 10, r.y + 8, getWidth(), headingHeight - 8, Justification::centredLeft);
                 continue;
@@ -160,11 +160,11 @@ public:
         {
             const bool over = s.area.contains (getMouseXYRelative()), waiting = s.what == What::waiting, quiet = s.what == What::add || s.what == What::reset;
             const auto r = s.area.toFloat();
-            g.setColour (waiting ? look::orange : quiet ? look::panelDark : look::control);
-            g.fillRoundedRectangle (r, 4);
-            g.setColour (over && ! waiting ? look::orange : look::outline);
-            g.drawRoundedRectangle (r.reduced (0.5f), 4, 1);
-            g.setColour (waiting ? look::background : s.what == What::remove ? look::red : quiet ? look::dim : map().isChanged (s.command) ? look::green : look::text);
+            g.setColour (waiting ? look::lit : quiet ? look::panelDark : look::control);
+            g.fillRoundedRectangle (r, look::corner);
+            g.setColour (over && ! waiting ? look::lit : look::outline);
+            g.drawRoundedRectangle (r.reduced (0.5f), look::corner, 1);
+            g.setColour (waiting ? look::background : s.what == What::remove ? look::red : quiet ? look::faint : map().isChanged (s.command) ? look::lit : look::dim);
             g.drawText (s.label, s.area, Justification::centred);
         }
     }
@@ -292,8 +292,8 @@ void KeysPage::paint (Graphics& g)
 {
     g.fillAll (look::background);
     g.setFont (look::font (11.5f));
-    g.setColour (message.isEmpty() ? look::dim : look::orange);
-    g.drawFittedText (message.isEmpty() ? String ("Click a key to change it, + to add one. Green: changed by you") : message,
+    g.setColour (message.isEmpty() ? look::dim : look::lit);
+    g.drawFittedText (message.isEmpty() ? String ("Click a key to change it, + to add one. Bright: changed by you") : message,
                       getLocalBounds().removeFromBottom (bottom).reduced (14, 0), Justification::centredLeft, 1);
 }
 

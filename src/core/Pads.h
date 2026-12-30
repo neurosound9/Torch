@@ -2,7 +2,7 @@
 #include "Document.h"
 #include <juce_audio_basics/juce_audio_basics.h>
 
-/** A Pad Rack: a MIDI track ("rack") whose notes are played by the pads inside it, each of them a note.
+/** A NeuroRack: a MIDI track ("rack") whose notes are played by the pads inside it, each of them a note.
 
     A pad is a MIDI track too, so it has inserts, sends, an output, a fader and a MIDI out of its own like any other. It only has
     no clips: the engine gives it the notes of the rack. Their pitch says which pad is meant, and its instrument gets "padKey" for that.

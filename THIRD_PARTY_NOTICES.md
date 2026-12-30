@@ -15,8 +15,9 @@ TORCH as a whole is distributed under the GNU GPL, version 3 or later. It is bui
 | [OpenH264 2.6.0](https://github.com/cisco/openh264) | Camera and screen sharing | BSD |
 | [RNNoise](https://github.com/xiph/rnnoise) | Voice noise removal | BSD |
 | [whisper.cpp 1.9.6](https://github.com/ggml-org/whisper.cpp) | Speech recognition | MIT |
+| [Space Grotesk, Geist Mono, IBM Plex Mono](resources/fonts) | Interface fonts | SIL Open Font License 1.1 |
 | [iroh](https://github.com/n0-computer/iroh) and further Rust crates | Internet connection in TORCHLink | See each crate |
 
-The TouchDesigner plugin (`touchdesigner/`) is a separate program, not part of TORCH: MIT licence, built with header files of Derivative Inc. under their Shared Use License (`touchdesigner/derivative`). See [touchdesigner/LICENSE.txt](touchdesigner/LICENSE.txt).
+The TouchDesigner plugins (`touchdesigner/`) are separate programs, not part of TORCH: MIT licence, built with header files of Derivative Inc. under their Shared Use License (`touchdesigner/derivative`) and `stb_image_write.h` by Sean Barrett (public domain or MIT). See [touchdesigner/LICENSE.txt](touchdesigner/LICENSE.txt).
 
 JUCE and Tracktion Engine contain further libraries, which are listed in their own repositories.

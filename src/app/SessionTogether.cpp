@@ -16,7 +16,7 @@ var Session::Place::toVar() const
     const auto notes = message ("keys", { { "open", keys.open }, { "clips", var (clips) }, { "active", keys.active }, { "zoom", keys.zoom }, { "first", keys.first },
                                           { "top", keys.top }, { "row", keys.row }, { "lanes", var (keys.lanes) }, { "laneHeight", keys.laneHeight } });
     return message ("place", { { "keys", notes }, { "zoom", zoom }, { "first", first }, { "waves", waves }, { "track", track }, { "offset", offset },
-                               { "mixer", mixer }, { "strip", strip }, { "stripOffset", stripOffset }, { "returns", returns }, { "scroll", scroll } });
+                               { "mixer", mixer }, { "strip", strip }, { "stripOffset", stripOffset } });
 }
 
 Session::Place Session::Place::fromVar (const var& v)
@@ -30,8 +30,6 @@ Session::Place Session::Place::fromVar (const var& v)
     p.mixer = v["mixer"];
     p.strip = v["strip"].toString();
     p.stripOffset = jlimit (-10000, 10000, (int) v["stripOffset"]);
-    p.returns = v["returns"];
-    p.scroll = jlimit (0, 2, (int) v["scroll"]);
     const auto& k = v["keys"];
     p.keys.open = k["open"];
     if (auto* clips = k["clips"].getArray())
@@ -49,6 +47,13 @@ Session::Place Session::Place::fromVar (const var& v)
         p.keys.lanes.add ("velocity");
     p.keys.laneHeight = jlimit (30, 240, (int) k["laneHeight"]);
     return p;
+}
+
+var Session::Modes::toVar() const       { return message ("modes", { { "returns", returns }, { "scroll", scroll }, { "pointer", pointer } }); }
+
+Session::Modes Session::Modes::fromVar (const var& v)
+{
+    return { v["returns"], jlimit (0, 2, (int) v["scroll"]), v["pointer"] };
 }
 
 /** The part of the view that is not the place in the song. */
@@ -123,22 +128,205 @@ bool Session::leadsThePage() const
     return std::none_of (others.begin(), others.end(), [&] (auto& o) { return ! o.alone && ! o.observer && o.id < shared->myId(); });
 }
 
+/** Somebody has pressed one of the buttons. */
+void Session::changeModes (Modes m)
+{
+    useModes (m);
+    setPreference ("onStop", m.returns ? "return" : "");
+    setPreference ("scroll", String (m.scroll));
+    setPreference ("pointer", m.pointer ? "on" : "");
+    if (sharesModes())
+        shared->sendModes (m.toVar());
+}
+
+void Session::useModes (Modes m)
+{
+    modes = m;
+    if (! m.pointer)
+    {
+        pointerAt.reset();
+        if (const auto l = std::exchange (loopLater, std::nullopt))
+            setLoop (*l);
+    }
+    sendChangeMessage();
+}
+
+void Session::modesCame()
+{
+    if (! sharesModes())
+        return;
+    if (! shared->sharedModes().isObject())
+    {
+        if (! isObserver())
+            shared->sendModes (modes.toVar());      // the first one here says what they are
+        return;
+    }
+    if (const auto m = Modes::fromVar (shared->sharedModes()); m != modes)
+        useModes (m);
+}
+
+/** After a change of what I share. */
+void Session::followModes()
+{
+    if (std::exchange (modesShared, sharesModes()) == sharesModes())
+        return;
+    if (modesShared)
+    {
+        ownModes = modes;
+        modesCame();
+    }
+    else if (ownModes)
+        useModes (*std::exchange (ownModes, std::nullopt));
+}
+
 void Session::setTogether (bool on)
 {
     if (! on && isObserver())
         return showMessage (observerText);
+    if (std::exchange (offering.until, 0) > 0)
+        shared->sendNote (0, "viewKept", {});
+    if (offered && ! on)
+    {
+        shared->sendNote (offered->from, "viewNo", {});
+        offered.reset();
+    }
+    join (on, false);
+}
+
+void Session::join (bool on, bool withMyView)
+{
+    if (on && ! joined)
+        ownLook = Look { view, place };
+    const bool leaves = joined && ! on;
     joined = on;
     coupled = false;
     followTransport (on || aloneShares ("Transport"));
-    if (on)
+    if (on && withMyView)
+    {
+        modesShared = true;
+        ownModes = modes;
+        shared->sendModes (modes.toVar());
+        shareColumns();
+        placeChanged();
+    }
+    else if (on)
     {
         viewCame();
         placeCame();
     }
-    else if (sharesView())
+    else if (leaves && ownLook)
+    {
+        // as it was before
+        if (! sharesView())
+            view = ownLook->view;
+        view.pixelsPerBeat = ownLook->view.pixelsPerBeat;
+        view.firstBeat = ownLook->view.firstBeat;
+        view.waveZoom = ownLook->view.waveZoom;
+        place = ownLook->place;
+        ownLook.reset();
+        viewWasChanged = true;
+        ++placesCome;
+    }
+    if (! on && sharesView())
         viewCame();
+    followModes();
     lastPresenceText = {};
     sendChangeMessage();
+}
+
+//==============================================================================
+void Session::offerMyView()
+{
+    if (mayNot())
+        return;
+    if (joined)
+        return showMessage ("IN FULL COOP EVERYBODY HAS YOUR VIEW ALREADY");
+    offering = {};
+    for (auto& o : shared->getOthers())
+        if (! o.alone && ! o.observer)          // an observer goes along with whatever is there
+            offering.waiting.insert (o.id);
+    if (offering.waiting.empty())
+    {
+        join (true, true);
+        return showMessage ("NOBODY WAS IN FULL COOP. YOUR VIEW IS THE ONE THERE NOW", 5000);
+    }
+    offering.until = monotonicMs() + offerTime + 1500;
+    for (auto id : offering.waiting)
+        shared->sendNote (id, "viewOffer", {});
+    showMessage ("YOUR VIEW IS OFFERED. WAITING FOR THE ANSWERS, 30 SECONDS AT MOST", 6000);
+    sendChangeMessage();
+}
+
+void Session::viewOffered (const Client::Note& n)
+{
+    if (n.what == "viewOffer" && joined && ! isObserver())
+    {
+        const auto* p = shared->personCalled (n.from);
+        offered = Offer { n.from, p != nullptr ? p->name : String ("Somebody"), monotonicMs() + offerTime, false };
+    }
+    else if (n.what == "viewKept" || n.what == "viewDone")
+    {
+        if (offered && offered->from == n.from)
+            offered.reset();
+    }
+    else if (n.what == "viewYes" || n.what == "viewNo")
+        offering.waiting.erase (n.from);
+    followOffers();
+    sendChangeMessage();
+}
+
+void Session::answerOffer (bool take)
+{
+    if (! offered || offered->taken)
+        return;
+    if (! take)
+        return setTogether (false);
+    offered->taken = true;
+    offered->until += 5000;             // it is up to the others now
+    shared->sendNote (offered->from, "viewYes", {});
+    sendChangeMessage();
+}
+
+void Session::followOffers()
+{
+    const auto now = monotonicMs();
+    if (offered)
+    {
+        if (shared->personCalled (offered->from) == nullptr)
+            offered.reset();
+        else if (now > offered->until)
+        {
+            if (std::exchange (offered->taken, true))
+                offered.reset();
+            else
+            {
+                setTogether (false);
+                showMessage ("NO ANSWER TO THE OFFERED VIEW, SO YOU ARE IN SOLO VIEW NOW", 6000);
+            }
+        }
+    }
+    if (offering.until <= 0)
+        return;
+    std::erase_if (offering.waiting, [this] (int id) { const auto* p = shared->personCalled (id); return p == nullptr || p->alone; });
+    if (! offering.waiting.empty() && now < offering.until)
+        return;
+    offering = {};
+    join (true, true);
+    shared->sendNote (0, "viewDone", {});
+    // somebody may just have scrolled, and then the host does not listen to anybody else for a moment
+    Timer::callAfterDelay (900, [weak = WeakReference<Session> (this), mine = place, view = view]
+    {
+        if (weak == nullptr || ! weak->joined)
+            return;
+        weak->place = mine;
+        weak->view.pixelsPerBeat = view.pixelsPerBeat;
+        weak->view.firstBeat = view.firstBeat;
+        weak->view.waveZoom = view.waveZoom;
+        ++weak->placesCome;
+        weak->placeChanged();
+        weak->sendChangeMessage();
+    });
+    showMessage ("FULL COOP WITH YOUR VIEW", 4000);
 }
 
 void Session::setAloneShares (const String& what, bool on)
@@ -147,6 +335,7 @@ void Session::setAloneShares (const String& what, bool on)
     if (joined)
         return;
     followTransport (aloneShares ("Transport"));
+    followModes();
     if (sharesView())
         viewCame();
     sendChangeMessage();
@@ -392,6 +581,73 @@ void Session::setMultiRec (bool on)
     recordsWhere = {};
     perform ({ Change::set (Document::projectId, { { "multiRec", on } }) });
     showMessage (on ? "MULTI REC: ANY RECORD BUTTON RECORDS ON THE ARMED TRACKS OF EVERYBODY" : "THE RECORD BUTTON IS FOR YOUR OWN TRACKS", 4000);
+}
+
+void Session::setLatencyShift (bool on)
+{
+    if (mayNot())
+        return;
+    const auto me = shared->userName();
+    perform ({ Change::set (Document::projectId, { { "listenAt", on ? me : String() } }) });
+    showMessage (on ? "LATENCY SHIFT LOCAL: EVERYBODY IN THIS ROOM LISTENS TO THE COMPUTER OF " + me.toUpperCase() : "LATENCY SHIFT LOCAL IS OFF", 5000);
+}
+
+/** The place in the song that leaves my loudspeakers, less the clock that everybody shares. */
+std::optional<double> Session::heardHere() const
+{
+    if (slow)
+        return {};
+    if (const auto a = audio->songAhead())
+        return *a - (shared->serverNow() - monotonicMs());
+    return {};
+}
+
+/** Compares while it records. What somebody plays fits what they hear from there, not what plays here. */
+void Session::followRoom()
+{
+    if (! audio->isRecording())
+        return;
+    const auto name = listensAt();
+    if (name.isEmpty() || name == shared->userName())
+        return;
+    const auto mine = heardHere();
+    for (auto& o : shared->getOthers())
+        if (o.name == name && o.sounds && mine && roomShifts.size() < 100000)
+        {
+            auto d = *mine - *o.sounds;
+            if (const auto l = loop(); l.isActive())
+                if (const auto length = inSeconds (doc().tempo(), l).length() * 1000; length > 1)
+                    d -= std::round (d / length) * length;         // one of them has begun again already
+            roomShifts.push_back (d);
+        }
+}
+
+String Session::shiftToRoom (std::vector<EngineBridge::Recording>& all)
+{
+    auto shifts = std::exchange (roomShifts, {});
+    const auto name = listensAt();
+    if (name.isEmpty() || name == shared->userName() || all.empty())
+        return {};
+    if (shifts.size() < 5)
+        return "LATENCY SHIFT LOCAL: " + name.toUpperCase() + " DID NOT PLAY ALONG, SO THE TAKE LIES AS IT WAS HEARD HERE";
+    const auto middle = shifts.begin() + (std::ptrdiff_t) shifts.size() / 2;
+    std::nth_element (shifts.begin(), middle, shifts.end());
+    const auto by = *middle / 1000;
+    if (std::abs (by) > 1)
+        return "LATENCY SHIFT LOCAL: " + name.toUpperCase() + " PLAYED ANOTHER PLACE, SO THE TAKE LIES AS IT WAS HEARD HERE";
+    const auto& t = doc().tempo();
+    for (auto& r : all)
+    {
+        r.takes = shifted (r.takes, by, r.source);
+        for (auto& n : r.notes)
+        {
+            const auto to = jmax (0.0, t.beatAt (jmax (0.0, t.secondsAt (n.start) - by)));
+            n.start = to;
+        }
+        for (auto& c : r.controls)
+            c.start = jmax (0.0, t.beatAt (jmax (0.0, t.secondsAt (c.start) - by)));
+    }
+    return "THE TAKE WAS MOVED BY " + String (-by * 1000, 1) + " MS TO WHAT IS HEARD FROM " + name.toUpperCase();
 }
 
 String Session::recordsAt() const
@@ -730,7 +986,7 @@ Colour Session::Health::colour() const
     if (weak)                           return look::red;
     if (! known)                        return look::faint;
     if (ms > 200 || loss > 5)           return look::red;
-    return ms > 90 || loss > 1.5 || way == "RELAY" ? look::yellow : look::green;
+    return ms > 90 || loss > 1.5 || way == "RELAY" ? look::warn : look::good;
 }
 
 String Session::speedText (double bytes)
@@ -789,7 +1045,7 @@ StringArray Session::Health::lines() const
 
 var Session::Health::toVar() const
 {
-    return message ("health", { { "host", host }, { "ms", ms }, { "way", way }, { "loss", roundToInt (loss * 10) }, { "sound", sound }, { "send", toSend }, { "get", toGet }, { "filesFirst", filesFirst }, { "consolidates", consolidates },
+    return message ("health", { { "host", host }, { "ms", ms }, { "way", way }, { "loss", roundToInt (loss * 10) }, { "sound", sound }, { "send", toSend }, { "get", toGet }, { "filesFirst", filesFirst }, { "consolidates", consolidates }, { "leads", leads },
                                 { "up", roundToInt (up / 1000) }, { "down", roundToInt (down / 1000) },
                                 { "upLeft", upLeft }, { "upAll", upAll }, { "downLeft", downLeft }, { "downAll", downAll } });
 }
@@ -807,6 +1063,7 @@ Session::Health Session::Health::fromVar (const var& v)
     h.sound = v["sound"];
     h.filesFirst = v["filesFirst"];
     h.consolidates = v["consolidates"];
+    h.leads = v["leads"];
     h.toSend = jmax (0, (int) v["send"]);
     h.toGet = jmax (0, (int) v["get"]);
     h.upAll = jmax ((int64) 0, (int64) v["upAll"]);
@@ -857,6 +1114,7 @@ void Session::measureHealth()
     h.loss = health.loss;
     h.filesFirst = isFilesFirst();
     h.consolidates = consolidating > 0;
+    h.leads = external;
     if (auto* l = talk->getLink())
     {
         const auto lost = l->getLost(), arrived = l->getArrived();

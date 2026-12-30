@@ -139,7 +139,7 @@ private:
     void hush (Connection&, int person);
     double hushLeft (const String& name) const;
     void lookAfterHushes();
-    juce::var sharedView, sharedPlace;  // of those who work together: what they see, and where they are
+    juce::var sharedView, sharedPlace, sharedModes;  // of those who work together: what they see, and where they are
     std::set<String> openWindows;       // and the plugins that are open for all of them
     int placeHolder = 0;                // who moves it; the others have to wait until that hand rests
     double placeHeldUntil = 0;

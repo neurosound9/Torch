@@ -45,8 +45,8 @@ private:
     look::Button all { "ALL TRACKS" }, none { "NONE" };
     look::Button parts[numParts] { look::Button { "CLIPS", look::text, "Clips with cuts, fades and playlists, for all tracks" }, look::Button { "PLUGINS", look::text, "Plugins with their settings, for all tracks" },
                                    look::Button { "MIX", look::text, "Volume, pan, output and sends, for all tracks" }, look::Button { "AUTO", look::text, "Automation, for all tracks" } };
-    look::Button markers { "MARKERS", look::cyan }, tempo { "TEMPO", look::cyan, "The tempo and the meter of this project are replaced" };
-    look::Button go { "IMPORT", look::orange }, cancel { "CANCEL" };
+    look::Button markers { "MARKERS", look::lit }, tempo { "TEMPO", look::lit, "The tempo and the meter of this project are replaced" };
+    look::Button go { "IMPORT", look::lit }, cancel { "CANCEL" };
     juce::Rectangle<int> card, head, also;
 
     static bool fits (const Row&, int part);

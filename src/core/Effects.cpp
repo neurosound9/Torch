@@ -33,7 +33,7 @@ const std::vector<Effect>& Effect::all()
         { "reverb", "REVERB",
           { { "SIZE",      " %", 0, 100, 50, 50, 0 },       { "DAMP",      " %", 0, 100, 50, 50, 0 },
             { "WIDTH",     " %", 0, 100, 100, 50, 0 },      { "MIX",       " %", 0, 100, 20, 50, 0 } } },
-        { "sampler", "SAMPLER",
+        { "sampler", "NEURORACK",
           { { "GAIN",      " dB", -36, 24, 0, -6, 1 },      { "PITCH",     " st", -48, 48, 0, 0, 0 },
             { "FINE",      " ct", -50, 50, 0, 0, 0 },       { "START",     " %", 0, 100, 0, 50, 1 },
             { "END",       " %", 0, 100, 100, 50, 1 },      { "ATTACK",    " ms", 0, 2000, 0, 100, 1 },

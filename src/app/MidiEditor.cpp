@@ -198,7 +198,7 @@ String MidiEditor::nameOf (int pitch) const
     return MidiMessage::getMidiNoteName (pitch, true, true, 4);
 }
 
-/** The Pad Rack that the clip lies on: then each row is a pad, and the scale means nothing. */
+/** The NeuroRack that the clip lies on: then each row is a pad, and the scale means nothing. */
 String MidiEditor::rack() const
 {
     auto* clip = clips().empty() ? nullptr : clips().front();
@@ -850,6 +850,7 @@ void MidiEditor::mouseDown (const MouseEvent& e)
     silence();
     mode = Mode::nothing;
     start = now = e.position;
+    startBeat = beatAt (e.position.x);
     lastScreenY = e.getScreenY();
     preview.clear();
     copies.clear();
@@ -988,7 +989,7 @@ void MidiEditor::mouseDrag (const MouseEvent& e)
             if (e.getDistanceFromDragStart() < 3 && ! drawsRange)
                 break;
             drawsRange = true;
-            const auto a = snap (beatAt (start.x), e.mods), b = snap (beatAt (e.position.x), e.mods);
+            const auto a = snap (startBeat, e.mods), b = snap (beatAt (e.position.x), e.mods);
             if (session.shownLoop().on)     newLoop = { jmin (a, b), jmax (a, b), true };
             else                            session.selectTime (a, b);
             repaint();
@@ -1195,8 +1196,6 @@ void MidiEditor::mouseUp (const MouseEvent& e)
         }
         else if (l.hasRange())
             session.setLoop (l);
-        else if (! session.range.isEmpty() && (session.hasPointer() || ! session.isPlaying()))
-            session.clickAt (session.selectedBeats().getStart());
     }
     silence();
     if (! preview.empty())
@@ -1415,8 +1414,8 @@ void MidiEditor::paintKeys (Graphics& g)
             const auto pad = there.find (pitch);
             const bool full = pad != there.end(), on = sounding.pitch == pitch;
             const Rectangle<float> r (0, y, width, h - 0.8f);
-            g.setColour (on ? look::orange : full ? look::control : look::panelDark);
-            g.fillRoundedRectangle (r, 2);
+            g.setColour (on ? look::lit : full ? look::control : look::panelDark);
+            g.fillRoundedRectangle (r, look::corner);
             if (full)
             {
                 g.setColour (look::track ((int) pad->second->num ("colour")));
@@ -1429,7 +1428,7 @@ void MidiEditor::paintKeys (Graphics& g)
         }
         return;
     }
-    const auto ivory = Colour (0xffd6d7da), ebony = Colour (0xff1b1c20);
+    const auto ivory = look::text, ebony = Colour (0xff141414);
     for (const bool black : { false, true })
         for (int i = 0; i < (int) rows.size(); ++i)
         {
@@ -1441,17 +1440,8 @@ void MidiEditor::paintKeys (Graphics& g)
             const Rectangle<float> row (0, y, black ? shorter : width, h);
             const auto r = black ? row.reduced (0, h * 0.06f)
                                  : row.withTop (y - (isBlack (pitch + 1) && beside (i, -1) ? h / 2 : 0)).withBottom (y + h + (isBlack (pitch - 1) && beside (i, 1) ? h / 2 : 0)).withTrimmedBottom (0.8f);
-            const auto round = jmin (3.0f, h / 4);
-            Path key;
-            key.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), round, round, false, true, false, true);
-            g.setColour (on ? look::orange : black ? ebony : ivory);
-            g.fillPath (key);
-            if (black && ! on)
-            {
-                // the light on its upper side
-                g.setColour (Colours::white.withAlpha (0.13f));
-                g.fillRect (r.withHeight (jmax (1.0f, h * 0.16f)).withTrimmedRight (round));
-            }
+            g.setColour (on ? look::lit : black ? ebony : ivory);
+            g.fillRect (r);
             if (h >= 9 || pitch % 12 == 0)
             {
                 g.setColour (on ? look::background : isOutside (pitch) ? look::red : black ? ivory.withAlpha (0.8f) : look::background.withAlpha (pitch % 12 == 0 ? 1.0f : 0.6f));
@@ -1491,9 +1481,9 @@ void MidiEditor::paintLane (Graphics& g, int index)
                     if (chosen != (pass == 1))
                         continue;
                     const auto x = xOf (c->num ("start") + n->num ("start")), top = y (n->num ("velocity") / 127);
-                    g.setColour (chosen ? Colours::white : colourOf (*c).withAlpha (c == mine ? 1.0f : 0.45f));
+                    g.setColour (chosen ? look::lit : colourOf (*c).withAlpha (c == mine ? 1.0f : 0.45f));
                     g.fillRect (x - 0.75f, top, 1.5f, body.getBottom() - top);
-                    g.fillEllipse (x - 3, top - 3, 6, 6);
+                    g.fillRect (x - 2.5f, top - 2.5f, 5.0f, 5.0f);
                 }
         return;
     }
@@ -1555,7 +1545,7 @@ void MidiEditor::paint (Graphics& g)
             const auto pitch = rows[(size_t) i];
             // of those outside the scale only the ones with notes are here, and they stand out
             const bool dark = scaleNow <= 0 && MidiMessage::isMidiNoteBlack (pitch);
-            g.setColour (isOutside (pitch) ? look::panel.overlaidWith (look::red.withAlpha (0.20f)) : dark ? look::background : scaleNow > 0 && (pitch - root + 120) % 12 == 0 ? look::panel.overlaidWith (look::cyan.withAlpha (0.13f)) : look::panel);
+            g.setColour (isOutside (pitch) ? look::panel.overlaidWith (look::red.withAlpha (0.20f)) : dark ? look::background : scaleNow > 0 && (pitch - root + 120) % 12 == 0 ? look::control.overlaidWith (look::lit.withAlpha (0.10f)) : look::control);
             g.fillRect ((float) keyWidth, y, (float) getWidth(), h - 0.5f);
         }
         paintKeys (g);
@@ -1577,25 +1567,25 @@ void MidiEditor::paint (Graphics& g)
             g.setColour (look::gridLine (isBar ? look::faint : isBeat ? look::outline : look::raised));
             g.drawVerticalLine (roundToInt (xOf (beat)), (float) area.getY() - (isBar ? 6.0f : 0.0f), bottom);
         }
-        g.setFont (look::font (10));
+        g.setFont (look::mono (10));
         g.setColour (look::dim);
         for (auto n = jmax (0, (int) std::floor (at().first / bar) / barsApart * barsApart); xOf (n * bar) < (float) getWidth(); n += barsApart)
             g.drawText (String (n + 1), roundToInt (xOf (n * bar)) + 4, rulerArea().getY(), 40, rulerHeight, Justification::centredLeft);
-        // grey: what is selected. Green: the loop
-        const auto stretch = [&] (double from, double to, Colour colour)
-        {
-            const Rectangle<float> band (xOf (from), (float) rulerArea().getY() + 1, jmax (2.0f, xOf (to) - xOf (from)), (float) rulerHeight - 2);
-            g.setColour (colour);
-            g.fillRoundedRectangle (band.withHeight (4), 2);
-            for (auto x : { band.getX(), band.getRight() - 2 })
-                g.fillRect (x, band.getY(), 2.0f, 8.0f);
-            g.setColour (colour.withAlpha (0.10f));
-            g.fillRect (band);
-        };
+        // a bar: what is selected. An empty box: the loop
+        const auto band = [&] (double from, double to) { return Rectangle<float> (std::round (xOf (from)), (float) rulerArea().getY() + 1, jmax (2.0f, std::round (xOf (to) - xOf (from))), 7); };
         if (! session.range.isEmpty())
-            stretch (session.selectedBeats().getStart(), session.selectedBeats().getEnd(), look::dim);
+        {
+            const auto r = band (session.selectedBeats().getStart(), session.selectedBeats().getEnd());
+            g.setColour (look::dim);
+            g.fillRect (r.reduced (0, 2));
+            g.setColour (look::lit.withAlpha (0.07f));
+            g.fillRect (r.withHeight ((float) rulerHeight - 2));
+        }
         if (const auto& l = newLoop.hasRange() ? newLoop : session.shownLoop(); l.on && l.hasRange())
-            stretch (l.from, l.to, look::green);
+        {
+            g.setColour (look::lit);
+            g.drawRect (band (l.from, l.to), 1.0f);
+        }
 
         // where there is no clip
         g.reduceClipRegion (Rectangle<int> (area.getX(), area.getY(), area.getWidth(), (int) bottom - area.getY()));
@@ -1627,21 +1617,22 @@ void MidiEditor::paint (Graphics& g)
                         continue;
                     const auto b = where->reduced (0.5f);
                     const bool chosen = selected.count (n->id) != 0;
-                    const auto fill = colour.withMultipliedBrightness ((float) jmap (n->num ("velocity"), 1.0, 127.0, 0.45, 1.0)).withAlpha (c == mine ? 1.0f : 0.4f);
+                    const auto fill = look::workspace.interpolatedWith (colour, (float) jmap (n->num ("velocity"), 1.0, 127.0, 0.4, 1.0)).withAlpha (c == mine ? 1.0f : 0.4f);
                     const auto holder = session.whoHolds (n->id);
-                    auto outline = chosen ? Colours::white : look::background;
+                    auto outline = chosen ? look::lit : look::workspace;
                     if (holder != 0)
                         for (auto& o : session.client().getOthers())
                             if (o.id == holder)
                                 outline = look::person (o.name);
                     const auto width = chosen || holder != 0 ? 1.8f : 0.8f;
-                    g.setColour (fill);
-                    g.fillRoundedRectangle (b, 2.5f);
+                    // the selected ones the other way round, as clips
+                    g.setColour (chosen ? look::wave.interpolatedWith (fill, 0.22f) : fill);
+                    g.fillRect (b);
                     g.setColour (outline);
-                    g.drawRoundedRectangle (b, 2.5f, width);
+                    g.drawRoundedRectangle (b, look::corner, width);
                     if (h >= 11 && b.getWidth() > 30)
                     {
-                        g.setColour (look::textOn (fill).withAlpha (0.75f));
+                        g.setColour (chosen ? colour : look::textOn (fill).withAlpha (0.8f));
                         g.drawText (nameOf ((int) n->num ("pitch")), b.reduced (4, 0), Justification::centredLeft);
                     }
                 }
@@ -1672,7 +1663,7 @@ void MidiEditor::paint (Graphics& g)
         return;
     }
     g.setColour (colourOf (*mine));
-    g.fillEllipse ((float) title.getX(), (float) title.getCentreY() - 3, 6, 6);
+    g.fillRect ((float) title.getX(), (float) title.getCentreY() - 3, 6.0f, 6.0f);
     title.removeFromLeft (14);
     auto* t = doc.find (trackOf (*mine));
     auto name = (t != nullptr ? t->str ("name") : String()) + "  " + mine->str ("name");
@@ -1692,7 +1683,9 @@ void MidiEditor::paintOverChildren (Graphics& g)
             paintPointer (g, x, (float) rulerArea().getY(), (float) lanesArea().getBottom());
     if (const auto x = xOf (session.getBeat()); x >= keyWidth && x < (float) noteArea().getRight() && active() != nullptr)
     {
-        g.setColour (session.isTogether() ? look::orange : look::text);
+        g.setColour (look::workspace.withAlpha (0.8f));
+        g.fillRect (x - 1.75f, (float) rulerArea().getY(), 3.5f, (float) (lanesArea().getBottom() - rulerArea().getY()));
+        g.setColour (look::lit);
         g.fillRect (x - 0.75f, (float) rulerArea().getY(), 1.5f, (float) (lanesArea().getBottom() - rulerArea().getY()));
     }
 }

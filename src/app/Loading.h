@@ -3,12 +3,13 @@
 
 /** Lies over the window while something takes long: what is opening, what is being done, and how far it is.
     Much of that work has to happen on the message thread (plugins insist on it), so it paints itself in between. */
-class Loading : public juce::Component
+class Loading : public juce::Component, private juce::Timer
 {
 public:
     /** With "onCancel" it has a button for it, and Esc does the same. */
     explicit Loading (const juce::String& whatOpens, std::function<void()> onCancel = {}) : title (whatOpens), cancelled (std::move (onCancel))
     {
+        startTimerHz (30);
         if (cancelled == nullptr)
             return;
         setWantsKeyboardFocus (true);
@@ -37,7 +38,7 @@ public:
         auto box = boxNow();
         look::drawPanel (g, box.toFloat());
         box.reduce (30, 24);
-        look::drawTorch (g, box.withTrimmedTop (-8).removeFromTop (56).removeFromRight (56).toFloat());
+        look::drawTorch (g, box.withTrimmedTop (-8).removeFromTop (56).removeFromRight (56).toFloat(), 0, juce::Time::getMillisecondCounterHiRes() / 1000, 1, true);
         look::drawLogo (g, box.removeFromTop (44), 24);
         box.removeFromTop (12);
         g.setColour (look::text);
@@ -49,9 +50,9 @@ public:
         box.removeFromTop (10);
         const auto bar = box.removeFromTop (6).toFloat();
         g.setColour (look::control);
-        g.fillRoundedRectangle (bar, 3);
-        g.setColour (look::orange);
-        g.fillRoundedRectangle (bar.withWidth (juce::jmax (6.0f, bar.getWidth() * (float) juce::jlimit (0.0, 1.0, part))), 3);
+        g.fillRoundedRectangle (bar, look::corner);
+        g.setColour (look::lit);
+        g.fillRoundedRectangle (bar.withWidth (juce::jmax (6.0f, bar.getWidth() * (float) juce::jlimit (0.0, 1.0, part))), look::corner);
     }
 
     void resized() override
@@ -80,8 +81,10 @@ private:
     /** Later, as this ends with it. */
     void giveUp()                               { juce::MessageManager::callAsync (cancelled); }
 
+    void timerCallback() override               { repaint (boxNow().withHeight (90)); }
+
     juce::String title, step;
     std::function<void()> cancelled;
-    look::Button cancel { "CANCEL", look::orange, "Stop connecting. What has arrived already stays (Esc)" };
+    look::Button cancel { "CANCEL", look::lit, "Stop connecting. What has arrived already stays (Esc)" };
     double part = 0;
 };

@@ -364,12 +364,12 @@ String addTrack (Desk& desk, const Arguments& a)
     auto kind = plain (a.text ("kind"));
     if (kind == "bus" || kind == "return")      kind = "aux";
     if (kind == "instrument")                   kind = "midi";
-    if (kind == "drumrack" || kind == "padrack") kind = "pads";
+    if (kind == "drumrack" || kind == "padrack" || kind == "neurorack") kind = "pads";
     if (kind.isEmpty())                         kind = "audio";
     if (kind != "audio" && kind != "midi" && kind != "aux" && kind != "folder" && kind != "remote" && kind != "pads")
         refuse ("kind is audio, midi, pads, aux, folder or remote");
     const auto count = juce::jlimit (1, 32, juce::roundToInt (a.number ("count").value_or (1)));
-    const auto name = a.text ("name").isNotEmpty() ? a.text ("name") : kind == "midi" ? String ("MIDI") : kind == "aux" ? String ("Aux") : kind == "folder" ? String ("Folder") : kind == "remote" ? String ("Remote") : kind == "pads" ? String ("Pad Rack") : String ("Audio");
+    const auto name = a.text ("name").isNotEmpty() ? a.text ("name") : kind == "midi" ? String ("MIDI") : kind == "aux" ? String ("Aux") : kind == "folder" ? String ("Folder") : kind == "remote" ? String ("Remote") : kind == "pads" ? String ("NeuroRack") : String ("Audio");
     auto scratch = d;
     Changes all;
     juce::StringArray made;

@@ -476,7 +476,7 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
             remark (p.name + ": the master of this project keeps its own plugins", "Master");
 
     auto order = existing.empty() ? 0.0 : existing.back()->num ("order") + 1.0;
-    int colour = (int) existing.size();
+    int number = nextTrackNumber (d);
 
     // In REAPER one track can be anything at once. Here a folder, an aux, an audio and a MIDI track are different ones.
     std::map<int, String> folderIds, auxIds, soundIds;
@@ -485,7 +485,8 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
     for (int n = 0; n < (int) tracks.size(); ++n)
     {
         auto& t = tracks[(size_t) n];
-        const auto shade = colour++ % 6;
+        const auto shade = trackColour (number);
+        number += t.colour < 0 ? 1 : 0;
         const auto add = [&] (const String& name, const char* kind, bool withLevels, int folder)
         {
             const auto id = newId();
@@ -544,31 +545,51 @@ Changes ImportedProject::tracksFor (const Document& d, Places& places, const Ins
 
         if (midi)
         {
-            const auto track = add (t.name + (t.items.empty() ? "" : " MIDI"), "midi", ! t.isFolder, around);
-            if (! t.pads.empty())
-                out.push_back (Change::set (track, { { "rack", true } }));
+            const auto name = t.name + (t.items.empty() ? "" : " MIDI");
+            const auto track = add (name, "midi", ! t.isFolder, around);
             if (t.items.empty() && ! t.isFolder)
                 soundIds[n] = track;
-            insertAll (t.plugins, track, t.name, t.isFolder ? Which::instrument : t.pads.empty() ? Which::all : Which::effects);
-            for (auto& pad : t.pads)
+            const auto fill = [&] (const String& id, const String& where, const std::vector<Plugin>& chain, const std::vector<Pad>& all, const Zone& zone)
             {
-                const auto id = newId();
-                out.push_back (Change::add (id, "track", { { "name", pad.name }, { "kind", "midi" }, { "order", order++ }, { "folder", track }, { "pad", pad.note }, { "padKey", pad.key }, { "choke", pad.choke },
-                                                           { "colour", pad.colour >= 0 ? anyColour + pad.colour : t.colour >= 0 ? anyColour + t.colour : shade },
-                                                           { "volume", juce::jlimit (-60.0, 6.0, pad.volumeDb) }, { "pan", juce::jlimit (-1.0, 1.0, pad.pan) }, { "mute", pad.mute } }));
-                insertAll (pad.plugins, id, t.name + ": " + pad.name, Which::all);
-            }
-            for (auto& m : t.midi)
+                if (! all.empty())
+                    out.push_back (Change::set (id, { { "rack", true } }));
+                insertAll (chain, id, where, t.isFolder ? Which::instrument : all.empty() ? Which::all : Which::effects);
+                for (auto& pad : all)
+                {
+                    const auto made = newId();
+                    out.push_back (Change::add (made, "track", { { "name", pad.name }, { "kind", "midi" }, { "order", order++ }, { "folder", id }, { "pad", pad.note }, { "padKey", pad.key }, { "choke", pad.choke },
+                                                                 { "colour", pad.colour >= 0 ? anyColour + pad.colour : t.colour >= 0 ? anyColour + t.colour : shade },
+                                                                 { "volume", juce::jlimit (-60.0, 6.0, pad.volumeDb) }, { "pan", juce::jlimit (-1.0, 1.0, pad.pan) }, { "mute", pad.mute } }));
+                    insertAll (pad.plugins, made, where + ": " + pad.name, Which::all);
+                }
+                for (auto& m : t.midi)
+                {
+                    if (m.length < 0.001)
+                        continue;
+                    const auto clip = newId();
+                    out.push_back (Change::add (clip, "midi", { { "parent", id }, { "name", m.name }, { "start", m.position }, { "length", m.length }, { "muted", m.muted } }));
+                    for (auto& note : m.notes)
+                        if (zone.has (note))
+                            out.push_back (Change::add (newId(), "note", { { "parent", clip }, { "pitch", note.pitch }, { "velocity", note.velocity },
+                                                                           { "start", note.start }, { "length", note.length } }));
+                }
+            };
+            fill (track, t.name, t.plugins, t.pads, t.zone);
+            for (size_t k = 0; k < t.layers.size(); ++k)
             {
-                if (m.length < 0.001)
-                    continue;
-                const auto clip = newId();
-                out.push_back (Change::add (clip, "midi", { { "parent", track }, { "name", m.name }, { "start", m.position }, { "length", m.length }, { "muted", m.muted } }));
-                for (auto& note : m.notes)
-                    out.push_back (Change::add (newId(), "note", { { "parent", clip }, { "pitch", note.pitch }, { "velocity", note.velocity },
-                                                                   { "start", note.start }, { "length", note.length } }));
+                auto& l = t.layers[k];
+                const auto called = name + " " + String ((int) k + 2);
+                const auto id = add (called, "midi", true, around);
+                out.push_back (Change::set (id, { { "volume", juce::jlimit (-60.0, 6.0, t.volumeDb + l.volumeDb) }, { "pan", juce::jlimit (-1.0, 1.0, t.pan + l.pan) } }));
+                fill (id, called, l.plugins, l.pads, l.zone);
+                auto same = t.ports;
+                same.midiOut.clear();           // or an outer device would get every note twice
+                if (! same.isEmpty())
+                    places.ports.push_back ({ id, same });
             }
         }
+        if (const auto own = soundIds.find (n); own != soundIds.end() && ! t.ports.isEmpty())
+            places.ports.push_back ({ own->second, t.ports });
     }
 
     const auto oneOf = [&] (int n, std::initializer_list<const std::map<int, String>*> maps)

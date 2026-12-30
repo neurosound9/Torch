@@ -45,11 +45,11 @@ void ClickPanel::Pattern::paint (Graphics& g)
         const auto kind = s.kindOf (i);
         const auto full = Rectangle<float> ((float) i * w, 0, w - 4, (float) getHeight());
         g.setColour (look::panelDark);
-        g.fillRoundedRectangle (full, 4);
-        const auto colour = kind == 2 ? look::orange : look::text;
+        g.fillRoundedRectangle (full, look::corner);
+        const auto colour = kind == 2 ? look::lit : look::text;
         const auto h = kind == 2 ? 1.0f : kind == 1 ? 0.6f : 0.0f;
         g.setColour (colour.withAlpha (i == lit ? 1.0f : 0.55f));
-        g.fillRoundedRectangle (full.withTop (full.getBottom() - full.getHeight() * h), 4);
+        g.fillRoundedRectangle (full.withTop (full.getBottom() - full.getHeight() * h), look::corner);
         g.setColour (kind == 0 ? look::faint : look::background);
         g.setFont (look::font (w > 20 ? 11.0f : 9.0f));
         g.drawText (String (i + 1), full.withTop (full.getBottom() - 18), Justification::centred);
@@ -80,8 +80,8 @@ void ClickPanel::Pattern::timerCallback()
 //==============================================================================
 ClickPanel::ClickPanel (Session& s)
     : session (s),
-      volume ("VOLUME", look::text, volumeText), accent ("ACCENT", look::orange, volumeText),
-      beat ("BEAT", look::text, volumeText), between ("BETWEEN", look::cyan, volumeText), pattern (s)
+      volume ("VOLUME", look::text, volumeText), accent ("ACCENT", look::lit, volumeText),
+      beat ("BEAT", look::text, volumeText), between ("BETWEEN", look::lit, volumeText), pattern (s)
 {
     on.onClick = [this] { session.toggleClick(); };
     add.onClick = [this] { chooseSound (false); };
@@ -152,7 +152,7 @@ void ClickPanel::rebuildSounds()
     for (auto& name : all)
     {
         const bool own = File::isAbsolutePath (name);
-        auto* b = sounds.add (new look::Button (own ? File (name).getFileNameWithoutExtension() : name.toUpperCase(), look::orange, own ? name + ". Right-click to take it off the list" : String()));
+        auto* b = sounds.add (new look::Button (own ? File (name).getFileNameWithoutExtension() : name.toUpperCase(), look::lit, own ? name + ". Right-click to take it off the list" : String()));
         b->setName (name);
         b->onClick = [this, name, own, b]
         {

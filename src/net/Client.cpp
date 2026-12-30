@@ -404,12 +404,14 @@ void Client::handle (const var& m)
             sendArmed (armed);
         seenView = m["view"];
         seenPlace = m["place"];
+        seenModes = m["modes"];
         windows.clear();
         if (auto* list = m["windows"].getArray())
             for (auto& w : *list)
                 windows.insert (w.toString());
         if (onView) onView();
         if (onPlace) onPlace();
+        if (onModes) onModes();
         for (auto& w : windows)
             if (onWindow) onWindow (w, true);
 
@@ -488,6 +490,7 @@ void Client::handle (const var& m)
                 o.beat = m["beat"];
                 o.speed = juce::jlimit (0.0, 4.0, (double) m["speed"]);
                 o.at = m["at"];
+                o.sounds = m["sounds"].isDouble() ? std::optional<double> ((double) m["sounds"]) : std::nullopt;
                 o.track = m["track"].toString();
                 o.selected = m["selected"].toString();
                 o.recording = juce::StringArray::fromTokens (m["recording"].toString(), " ", {});
@@ -502,6 +505,11 @@ void Client::handle (const var& m)
     {
         seenView = m["view"];
         if (onView) onView();
+    }
+    else if (type == "modes")
+    {
+        seenModes = m["modes"];
+        if (onModes) onModes();
     }
     else if (type == "place")
     {
@@ -710,6 +718,13 @@ void Client::sendView (const var& v)
         link->send (message ("view", { { "view", v } }));
 }
 
+void Client::sendModes (const var& v)
+{
+    seenModes = v;
+    if (state == State::online)
+        link->send (message ("modes", { { "modes", v } }));
+}
+
 void Client::sendPlace (const var& v)
 {
     seenPlace = v;
@@ -882,9 +897,11 @@ double Client::beatOf (const Person& o) const
     return o.speed <= 0 ? o.beat : beatAfter (view.tempo(), o.beat, juce::jlimit (0.0, 1.0, (serverNow() - o.at) / 1000) * o.speed, {});
 }
 
-void Client::sendPresence (double beat, const String& track, const String& selected, const juce::StringArray& recording, double since, bool alone, const var& health, double speed)
+void Client::sendPresence (double beat, const String& track, const String& selected, const juce::StringArray& recording, double since, bool alone, const var& health, double speed, std::optional<double> sounds)
 {
     presence = message ("presence", { { "beat", beat }, { "track", track }, { "selected", selected }, { "recording", recording.joinIntoString (" ") }, { "since", since }, { "alone", alone }, { "health", health }, { "speed", speed }, { "at", serverNow() } });
+    if (sounds)
+        presence.getDynamicObject()->setProperty ("sounds", *sounds);
     if (state == State::online)
         lane.put ("presence", presence);
 }

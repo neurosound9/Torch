@@ -174,10 +174,8 @@ void Session::findMissing (const File& where)
     showMessage ("LOOKING FOR MISSING FILES...", 1.0e9);
     importers.addJob ([where, wanted, weak = WeakReference<Session> (this)]
     {
-        AudioFormatManager readable;
-        readable.registerBasicFormats();
         std::map<String, File> found;
-        for (auto& entry : RangedDirectoryIterator (where, true, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3"))
+        for (auto& entry : RangedDirectoryIterator (where, true, "*.wav;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.mp3"))
         {
             const auto f = entry.getFile();
             const auto name = nameOnly (f.getFileNameWithoutExtension());
@@ -187,8 +185,8 @@ void Session::findMissing (const File& where)
                 {
                     if (seconds < 0)
                     {
-                        const std::unique_ptr<AudioFormatReader> r (readable.createReaderFor (f));
-                        seconds = r != nullptr && r->sampleRate > 0 ? (double) r->lengthInSamples / r->sampleRate : 0;
+                        const auto r = aiff::open (f);
+                        seconds = r != nullptr ? (double) r->lengthInSamples / r->sampleRate : 0;
                     }
                     if (seconds > 0 && std::abs (seconds - w.seconds) < 0.01)
                         found[file] = f;
@@ -324,8 +322,8 @@ void Session::replaceMissing (const String& name, const File& file)
     for (auto& [id, e] : doc().all())
         if (e.type == "audio" && e.str ("file") == name)
             needed = jmax (needed, warp::endOf (e));
-    const std::unique_ptr<AudioFormatReader> r (formats.createReaderFor (file));
-    if (r == nullptr || r->sampleRate <= 0)
+    const auto r = aiff::open (file);
+    if (r == nullptr)
         return showMessage ("THIS FILE CANNOT BE READ");
     if ((double) r->lengthInSamples / r->sampleRate < needed - 0.01)
         return showMessage ("THIS FILE IS SHORTER THAN THE CLIPS THAT NEED IT", 8000);

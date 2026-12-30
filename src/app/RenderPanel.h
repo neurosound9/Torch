@@ -39,10 +39,10 @@ private:
     juce::ComboBox from, to;
     look::Choice plugins { { "WITH", "WITHOUT" }, "Without: all effects are off, also those of buses and of the master. Instruments, faders and fades stay" };
     look::Choice format { { "WAV", "FLAC", "MP3" }, "FLAC is smaller than WAV and sounds the same. MP3 is much smaller and loses a little" };
-    look::Choice rate { { "44.1", "48", "88.2", "96" }, "Sample rate in kHz" };
+    look::Choice rate { { "44.1", "48", "88.2", "96", "192" }, "Sample rate in kHz" };
     look::Choice bits { { "16 BIT", "24 BIT", "32 FLOAT" }, "24 for further work, 16 for a CD. 32 float cannot clip" };
     look::Choice kbps { { "128", "192", "256", "320" }, "Size and quality of the MP3, in kbit/s" };
-    look::Button more { "MORE", look::orange };
+    look::Button more { "MORE", look::lit };
     look::Choice level { { "AS IT IS", "PEAK", "LOUDNESS" }, "Peak: the loudest place gets this level. Loudness: as loud as the services want it, without limiting" };
     juce::Label target;
     look::Choice tail { { "CUT", "LET IT RING" }, "Whether echoes and reverb are heard to the end after the last bar" };
@@ -50,7 +50,7 @@ private:
     look::Choice channels { { "STEREO", "MONO" } };
     juce::TextEditor name;
     look::Button folderButton { "FOLDER...", look::text, "Another folder. Usually it is Renders in the project" };
-    look::Button go { "RENDER", look::orange }, cancel { "CANCEL" }, show { "SHOW THE FILES" };
+    look::Button go { "RENDER", look::lit }, cancel { "CANCEL" }, show { "SHOW THE FILES" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File folder;
     double peakTarget = -1, loudnessTarget = -14;

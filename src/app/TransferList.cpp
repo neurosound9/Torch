@@ -159,7 +159,7 @@ std::pair<String, Colour> TransferList::stateOf (const Session::Transfer& all, c
 {
     switch (t.state)
     {
-        case State::done:       return { "Done", look::green };
+        case State::done:       return { "Done", look::good };
         case State::paused:     return { "Paused, clip deleted", look::dim };
         case State::queued:     return { "In the queue", look::dim };
         case State::active:     break;
@@ -167,8 +167,8 @@ std::pair<String, Colour> TransferList::stateOf (const Session::Transfer& all, c
     if (const auto* p = session.client().personCalled (t.person); p != nullptr && p->weak)
         return { "Weak connection", look::red };
     if (t.speed <= 0)
-        return { all.size > 0 && t.at >= all.size ? "Being checked" : "Waiting for data", look::yellow };
-    return { t.person == 0 ? "Receiving" : std::find (t.from.begin(), t.from.end(), 0) != t.from.end() ? "Sending" : "Under way", look::orange };
+        return { all.size > 0 && t.at >= all.size ? "Being checked" : "Waiting for data", look::warn };
+    return { t.person == 0 ? "Receiving" : std::find (t.from.begin(), t.from.end(), 0) != t.from.end() ? "Sending" : "Under way", look::lit };
 }
 
 void TransferList::paintRowBackground (Graphics& g, int row, int, int, bool)
@@ -189,10 +189,10 @@ void TransferList::paintCell (Graphics& g, int row, int column, int w, int h, bo
         const auto part = jlimit (0.0, 1.0, t.part);
         const auto bar = Rectangle<float> (8, (float) h / 2 - 3, (float) w - 58, 6);
         g.setColour (look::control);
-        g.fillRoundedRectangle (bar, 3);
+        g.fillRoundedRectangle (bar, look::corner);
         g.setColour (colour);
         if (part > 0)
-            g.fillRoundedRectangle (bar.withWidth (jmax (6.0f, bar.getWidth() * (float) part)), 3);
+            g.fillRoundedRectangle (bar.withWidth (jmax (6.0f, bar.getWidth() * (float) part)), look::corner);
         g.setColour (look::dim);
         g.setFont (look::font (11.5f, false));
         g.drawText (String (t.state == State::done ? 100 : jmin (99, (int) (part * 100))) + "%", w - 46, 0, 40, h, Justification::centredRight);

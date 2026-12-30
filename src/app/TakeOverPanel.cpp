@@ -104,7 +104,7 @@ void TakeOverPanel::paint (Graphics& g)
     g.fillAll (Colours::black.withAlpha (0.6f));
     look::drawPanel (g, card.toFloat());
     auto title = card.reduced (22, 16).removeFromTop (24);
-    g.setColour (look::orange);
+    g.setColour (look::lit);
     g.setFont (look::font (15));
     g.drawText ("IMPORT FROM TORCH PROJECT", title, Justification::centredLeft);
     g.setColour (look::dim);
@@ -114,7 +114,7 @@ void TakeOverPanel::paint (Graphics& g)
     g.drawText ("ALSO", also, Justification::centredLeft);
     g.drawText ("ONTO", head.withLeft (head.getRight() - ontoWidth), Justification::centredLeft);
     g.setColour (look::background);
-    g.fillRoundedRectangle (viewport.getBounds().toFloat(), 5);
+    g.fillRoundedRectangle (viewport.getBounds().toFloat(), look::corner);
 }
 
 bool TakeOverPanel::keyPressed (const KeyPress& k)
@@ -131,9 +131,9 @@ static void drawTick (Graphics& g, Rectangle<int> area, bool on, Colour colour)
 {
     const auto box = area.withSizeKeepingCentre (14, 14).toFloat();
     g.setColour (on ? colour : look::outline);
-    g.drawRoundedRectangle (box.reduced (0.5f), 3, 1.2f);
+    g.drawRoundedRectangle (box.reduced (0.5f), look::corner, 1.2f);
     if (on)
-        g.fillRoundedRectangle (box.reduced (3.5f), 1.5f);
+        g.fillRoundedRectangle (box.reduced (3.5f), look::corner);
 }
 
 void TakeOverPanel::Rows::paint (Graphics& g)
@@ -147,7 +147,7 @@ void TakeOverPanel::Rows::paint (Graphics& g)
             if (const auto place = area.removeFromRight (partWidth); fits (r, p))
                 drawTick (g, place, r.parts[p], r.on ? look::text : look::dim.withAlpha (0.5f));
         area.removeFromLeft (8);
-        drawTick (g, area.removeFromLeft (14), r.on, look::orange);
+        drawTick (g, area.removeFromLeft (14), r.on, look::lit);
         area.removeFromLeft (8 + r.depth * 12);
         g.setColour (r.colour);
         g.fillEllipse (area.removeFromLeft (6).withSizeKeepingCentre (6, 6).toFloat());
@@ -159,8 +159,8 @@ void TakeOverPanel::Rows::paint (Graphics& g)
             continue;
         auto* t = panel.session.doc().find (r.onto);
         g.setColour (look::control);
-        g.fillRoundedRectangle (onto.toFloat(), 4);
-        g.setColour (r.on ? (t != nullptr ? look::orange : look::text) : look::dim);
+        g.fillRoundedRectangle (onto.toFloat(), look::corner);
+        g.setColour (r.on ? (t != nullptr ? look::lit : look::text) : look::dim);
         g.setFont (look::font (11, false));
         g.drawText (t != nullptr ? t->str ("name") : String ("New track"), onto.reduced (8, 0).withTrimmedRight (14), Justification::centredLeft);
         const auto tip = onto.removeFromRight (18).toFloat().withSizeKeepingCentre (7, 4);

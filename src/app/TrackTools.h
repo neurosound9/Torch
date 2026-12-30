@@ -49,14 +49,17 @@ public:
     static int heightFor (bool itsOutput, bool itsGroup)    { return itsOutput && itsGroup ? slotHeight * 2 + 4 : itsOutput || itsGroup ? slotHeight : 0; }
     /** Whether a track has two outputs, one for sound and one for notes. */
     static bool hasTwo (const Session&, const juce::String& trackId);
+    /** For a pad that is not there yet: what makes it, once something is chosen here. */
+    std::function<nd::Changes()> creation;
 
 private:
+    void create();
     Session& session;
     const juce::String trackId;
     look::Button output { {}, look::text, "Where it goes: the master, a folder, an aux, or other outputs of your sound card" };
     look::Button midi { {}, look::text, "Where the notes go: a synthesizer outside, and its channel. Only on your computer" };
     bool outputs = false;
-    look::Button group { {}, look::cyan, "VCA Group: tracks that are handled together. Right-click renames it" };
+    look::Button group { {}, look::lit, "VCA Group: tracks that are handled together. Right-click renames it" };
     void showOutputs();
     void showMidi();
     void showGroups();

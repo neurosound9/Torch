@@ -26,17 +26,31 @@ public:
                 if (state == Cell::impossible)
                     continue;
                 const auto dot = box.toFloat().withSizeKeepingCentre (14, 14).translated (-0.5f, -0.5f);
-                const auto colour = owner.columns[(size_t) c].personal ? look::cyan : look::orange;
+                // full: for everybody. A frame: only here
+                const bool personal = owner.columns[(size_t) c].personal;
                 if (state == Cell::connected)
                 {
-                    g.setColour (colour);
-                    g.fillRoundedRectangle (dot, 4);
+                    g.setColour (look::lit);
+                    if (const auto text = owner.textIn (r, c); text.isNotEmpty())
+                    {
+                        if (personal)   g.drawRect (dot.expanded (5, 2), 1.2f);
+                        else            g.fillRect (dot.expanded (5, 2));
+                        g.setColour (personal ? look::lit : look::background);
+                        g.setFont (look::font (10));
+                        g.drawText (text, box.withTrimmedRight (1), Justification::centred);
+                    }
+                    else
+                    {
+                        g.fillRect (personal ? dot.reduced (3.5f) : dot);
+                        if (personal)
+                            g.drawRect (dot, 1.2f);
+                    }
                 }
                 else
                 {
                     const bool here = owner.over == Point<int> (c, r);
-                    g.setColour (here ? colour : look::faint.withAlpha (0.55f));
-                    g.drawRoundedRectangle (here ? dot : dot.reduced (3), here ? 4.0f : 2.5f, 1.2f);
+                    g.setColour (here ? look::lit : look::faint.withAlpha (0.55f));
+                    g.drawRect (here ? dot : dot.reduced (3), 1.2f);
                 }
             }
     }
@@ -61,6 +75,12 @@ public:
         last = cellAt (e.getPosition());
         if (last.x < 0 || e.mods.isPopupMenu())
             return;
+        if (owner.isMidi())
+        {
+            owner.chooseChannel (last.y, last.x);
+            last = { -1, -1 };
+            return;
+        }
         connects = owner.cells[(size_t) (last.y * (int) owner.columns.size() + last.x)] != Cell::connected;
         owner.toggle (last.y, last.x, connects);
     }
@@ -118,9 +138,10 @@ Matrix::Matrix (Session& s) : session (s), grid (std::make_unique<Grid> (*this))
     view.onMove = [this] { repaint(); };
     addAndMakeVisible (pages);
     addAndMakeVisible (view);
+    addChildComponent (oscPage);
     session.addChangeListener (this);
     refresh();
-    setSize (jlimit (560, 1100, namesWidth + 30 + (int) columns.size() * cellWidth), jlimit (360, 720, top + headHeight + 60 + (int) rows.size() * cellHeight));
+    setSize (jlimit (940, 1100, namesWidth + 30 + (int) columns.size() * cellWidth), jlimit (360, 720, top + headHeight + 60 + (int) rows.size() * cellHeight));
 }
 
 Matrix::~Matrix()               { session.onCard = nullptr; session.removeChangeListener (this); }
@@ -170,12 +191,30 @@ void Matrix::refresh()
     const auto page = pages.get();
     card.setButtonText (whose.isEmpty() ? String ("MY SOUND CARD") : whose.toUpperCase() + "'S SOUND CARD");
     card.setToggleState (whose.isNotEmpty(), dontSendNotification);
-    card.setVisible (page != sends);
+    card.setVisible (page != sends && page != midiOut && ! isOsc());
+    oscPage.setVisible (isOsc());
+    oscPage.show (page != oscOut);
+    view.setVisible (! isOsc());
+    if (isOsc())
+        return repaint();
+    const bool mine = whose.isEmpty() || page == midiOut;
 
     if (page == inputs)
     {
         for (auto& i : cardInputs())
-            columns.push_back ({ i.id, i.name, true, -1 });
+            if (! i.midi)
+                columns.push_back ({ i.id, i.name, true, -1 });
+    }
+    else if (page == midiIn)
+    {
+        for (auto& i : cardInputs())
+            if (i.midi)
+                columns.push_back ({ i.id, i.name, true, -1 });
+    }
+    else if (page == midiOut)
+    {
+        for (auto& o : session.engine().getMidiDevices (true))
+            columns.push_back ({ o.id, o.name, true, -1 });
     }
     else if (page == outputs)
     {
@@ -186,12 +225,13 @@ void Matrix::refresh()
     for (auto& p : routing::tree (d))
     {
         const auto kind = p.track->str ("kind");
-        if (routing::isRemote (*p.track) && (page == inputs || session.isMyRemote (p.track->id)))
+        if (routing::isRemote (*p.track) && (page == inputs || isMidi() || session.isMyRemote (p.track->id)))
             continue;                   // it has no input, and mine is not heard here
         const Row r { p.track->id, p.track->str ("name"), p.depth, (int) p.track->num ("colour"), routing::isBus (*p.track), kind == "midi" };
-        if (page != inputs || ! (r.bus || pads::isPad (d, r.id)))
+        const bool listens = ! r.bus && ! pads::isPad (d, r.id);
+        if (page == inputs ? listens && ! r.midi : page == midiIn ? listens && r.midi : page == midiOut ? r.midi && ! r.bus : true)
             rows.push_back (r);
-        if (page != inputs && (r.bus || (page == outputs && routing::isRack (*p.track) && ! pads::all (d, r.id).empty())))
+        if ((page == outputs || page == sends) && (r.bus || (page == outputs && routing::isRack (*p.track) && ! pads::all (d, r.id).empty())))
             columns.push_back ({ r.id, r.name, false, r.colour });
     }
     if (page == outputs)
@@ -199,6 +239,33 @@ void Matrix::refresh()
         for (auto& o : cardOutputs())
             columns.push_back ({ o.id, o.name, true, -1 });
     }
+
+    // what is chosen but not here keeps its column
+    if (mine && page != sends)
+        for (auto& r : rows)
+        {
+            String id, name;
+            if (page == inputs || page == midiIn)
+            {
+                if (const auto i = session.inputOf (r.id); i.id.isEmpty() && i.name.isNotEmpty())
+                {
+                    id = session.setup.inputs.at (r.id);
+                    name = i.name;
+                }
+            }
+            else if (page == midiOut)
+            {
+                if (const auto m = session.midiTargetOf (r.id); m.device.isNotEmpty() && std::none_of (columns.begin(), columns.end(), [&] (auto& c) { return c.id == m.device; }))
+                {
+                    id = m.device;
+                    name = session.setup.nameOf (id);
+                }
+            }
+            else if (name = session.missingOutput (r.id); name.isNotEmpty())
+                id = session.setup.outputs.at (r.id);
+            if (id.isNotEmpty() && std::none_of (columns.begin(), columns.end(), [&] (auto& c) { return c.id == id; }))
+                columns.push_back ({ id, name + " (NOT HERE)", true, -1 });
+        }
 
     float longest = 40;
     for (auto& c : columns)
@@ -219,11 +286,13 @@ void Matrix::refresh()
 Matrix::Cell Matrix::cellOf (const Row& r, const Column& c) const
 {
     const auto& d = session.doc();
-    if (pages.get() == inputs)
+    if (pages.get() == midiOut)
+        return session.midiTargetOf (r.id).device == c.id ? Cell::connected : Cell::possible;
+    if (pages.get() == inputs || pages.get() == midiIn)
     {
-        for (auto& i : cardInputs())
-            if (i.id == c.id && i.midi != r.midi)
-                return Cell::impossible;
+        if (whose.isEmpty())
+            if (const auto now = session.inputOf (r.id); now.id.isEmpty() && now.name.isNotEmpty())
+                return session.setup.inputs.at (r.id) == c.id ? Cell::connected : Cell::possible;
         return inputIn (r.id) == c.id ? Cell::connected : Cell::possible;
     }
     if (r.id == c.id)
@@ -237,6 +306,8 @@ Matrix::Cell Matrix::cellOf (const Row& r, const Column& c) const
     }
 
     const auto direct = outputIn (r.id);
+    if (whose.isEmpty() && c.personal && session.missingOutput (r.id).isNotEmpty() && session.setup.outputs.at (r.id) == c.id)
+        return Cell::connected;
     if (c.personal)
         return direct == c.id ? Cell::connected
              : r.id != Document::masterId && c.id == masterIn() ? Cell::impossible : Cell::possible;     // there through the master
@@ -306,6 +377,65 @@ void Matrix::toggle (int row, int column, bool connect)
     refresh();
 }
 
+String Matrix::textIn (int row, int column) const
+{
+    if (! isMidi())
+        return {};
+    const auto& track = rows[(size_t) row].id;
+    juce::ignoreUnused (column);
+    if (pages.get() == midiOut)
+        return String (session.midiTargetOf (track).channel);
+    if (! whose.isEmpty())
+        return {};
+    const auto n = session.inputChannel (track);
+    return n == 0 ? String ("ALL") : String (n);
+}
+
+void Matrix::chooseChannel (int row, int column)
+{
+    const auto c = columns[(size_t) column];
+    const auto page = pages.get();
+    const bool connected = cells[(size_t) row * columns.size() + (size_t) column] == Cell::connected;
+    std::vector<String> tracks;
+    const auto chosen = session.meant (rows[(size_t) row].id);
+    for (auto& r : rows)
+        if (r.id == rows[(size_t) row].id || std::find (chosen.begin(), chosen.end(), r.id) != chosen.end())
+            tracks.push_back (r.id);
+    if (page == midiIn && (! whose.isEmpty() || c.id == EngineBridge::computerKeys))
+    {
+        for (auto& t : tracks)
+            if (whose.isEmpty())    session.setInput (t, c.id, 0);
+            else                    session.connectAt (person(), t, false, c.id);
+        return refresh();
+    }
+    const auto now = page == midiOut ? session.midiTargetOf (rows[(size_t) row].id).channel : session.inputChannel (rows[(size_t) row].id);
+    PopupMenu m;
+    m.addSectionHeader (c.name.toUpperCase());
+    for (int n = page == midiOut ? 1 : 0; n <= 16; ++n)
+        m.addItem (n == 0 ? String ("All channels") : "Channel " + String (n), true, connected && n == now, [safe = SafePointer<Matrix> (this), tracks, page, id = c.id, n]
+        {
+            if (safe == nullptr)
+                return;
+            for (auto& t : tracks)
+                if (page == midiOut)    safe->session.setMidiTarget (t, { id, n });
+                else                    safe->session.setInput (t, id, n);
+            safe->refresh();
+        });
+    if (page == midiOut && connected)
+    {
+        m.addSeparator();
+        m.addItem ("None", [safe = SafePointer<Matrix> (this), tracks]
+        {
+            if (safe == nullptr)
+                return;
+            for (auto& t : tracks)
+                safe->session.setMidiTarget (t, {});
+            safe->refresh();
+        });
+    }
+    m.showMenuAsync (PopupMenu::Options().withMousePosition());
+}
+
 void Matrix::hover (Point<int> cell)
 {
     if (cell == over)
@@ -317,32 +447,38 @@ void Matrix::hover (Point<int> cell)
 
 void Matrix::resized()
 {
-    pages.setBounds (12, 10, 250, 26);
-    card.setBounds (270, 10, 170, 26);
+    pages.setBounds (12, 10, 560, 26);
+    card.setBounds (580, 10, 170, 26);
+    oscPage.setBounds (getLocalBounds().withTrimmedTop (top));
     view.setBounds (getLocalBounds().withTrimmedTop (top + headHeight).withTrimmedLeft (namesWidth).withTrimmedBottom (6).withTrimmedRight (6));
 }
 
 void Matrix::paint (Graphics& g)
 {
     g.fillAll (look::background);
+    if (isOsc())
+        return;
     const auto at = view.getViewPosition();
     const auto field = view.getBounds();
 
     // what the colours mean
     g.setFont (look::font (9.5f));
-    int x = pages.get() == sends ? 270 : 452;
-    const auto legend = [&] (const String& text, Colour colour)
+    int x = pages.get() == sends || pages.get() == midiOut ? 584 : 762;
+    const auto legend = [&] (const String& text, bool personal)
     {
-        g.setColour (colour);
-        g.fillRoundedRectangle ((float) x, 18, 10, 10, 3);
+        const Rectangle<float> sign ((float) x, 17, 11, 11);
+        g.setColour (look::lit);
+        g.fillRect (personal ? sign.reduced (3) : sign);
+        if (personal)
+            g.drawRect (sign, 1.2f);
         g.setColour (look::dim);
         g.drawText (text, x + 16, 10, 190, 26, Justification::centredLeft);
         x += 32 + roundToInt (GlyphArrangement::getStringWidth (look::font (9.5f), text));
     };
-    if (pages.get() != inputs)
-        legend ("FOR EVERYBODY", look::orange);
+    if (pages.get() == outputs || pages.get() == sends)
+        legend ("FOR EVERYBODY", false);
     if (pages.get() != sends)
-        legend (whose.isEmpty() ? String ("ONLY YOU") : "ONLY " + whose.toUpperCase(), look::cyan);
+        legend (whose.isEmpty() || pages.get() == midiOut ? String ("ONLY YOU") : "ONLY " + whose.toUpperCase(), true);
 
     {
         // names of the columns, leaning
@@ -356,7 +492,7 @@ void Matrix::paint (Graphics& g)
                 continue;
             Graphics::ScopedSaveState turned (g);
             g.addTransform (AffineTransform::rotation (-MathConstants<float>::pi / 3).translated (left + cellWidth * 0.5f, (float) (top + headHeight) - 6));
-            g.setColour (over.x == c ? look::text : column.personal ? look::cyan : column.colour >= 0 ? look::track (column.colour) : look::text);
+            g.setColour (over.x == c ? look::text : column.personal ? look::lit : column.colour >= 0 ? look::track (column.colour) : look::text);
             g.setFont (look::font (11));
             g.drawText (column.name, 0, -9, roundToInt ((float) headHeight * 1.1f), 16, Justification::centredLeft);
         }
@@ -387,7 +523,7 @@ void Matrix::paint (Graphics& g)
         g.drawFittedText (text, getLocalBounds().withTrimmedTop (top + 40).reduced (30, 0), Justification::centredTop, 3);
     };
     if (rows.empty())
-        say ("NO TRACKS YET");
+        say (isMidi() ? "NO MIDI TRACKS YET" : "NO TRACKS YET");
     else if (columns.empty())
-        say (pages.get() == inputs ? "NO INPUTS. SWITCH THEM ON IN SETTINGS > AUDIO DEVICES" : "NO AUX TRACKS OR FOLDERS TO SEND TO YET");
+        say (isMidi() ? "NO MIDI DEVICE IS CONNECTED" : pages.get() == inputs ? "NO INPUTS. SWITCH THEM ON IN SETTINGS > AUDIO DEVICES" : "NO AUX TRACKS OR FOLDERS TO SEND TO YET");
 }

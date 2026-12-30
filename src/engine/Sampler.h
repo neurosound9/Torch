@@ -11,8 +11,11 @@ public:
     {
         juce::AudioBuffer<float> audio;
         double rate = 44100;
-        /** nullptr if it cannot be read. Of a very long file only the first minutes. */
-        static std::shared_ptr<const Sound> read (const juce::File&);
+        juce::int64 first = 0, length = 0;      ///< the sample of the file with which "audio" begins, and how many the file has
+        /** nullptr if it cannot be read. Of a very long file only what lies around the part from "start" to "end", 0 to 1, and no more than some minutes. */
+        static std::shared_ptr<const Sound> read (const juce::File&, double start = 0, double end = 1);
+        /** Whether everything between these two is in memory, or as much of it as there can be. */
+        bool holds (double start, double end) const;
     };
     struct Settings
     {

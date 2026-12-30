@@ -31,7 +31,7 @@ private:
     juce::Viewport viewport;
     std::unique_ptr<Lines> lines;
     Input input;
-    look::Button talk { "TALK", look::red, "Speak (F9). It notices when you have finished; click again to end it at once" }, send { "SEND", look::orange };
+    look::Button talk { "TALK", look::red, "Speak (F9). It notices when you have finished; click again to end it at once" }, send { "SEND", look::lit };
     juce::StringArray models;
     juce::String currentModel;
     int dots = 0;

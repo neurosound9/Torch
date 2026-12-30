@@ -1,6 +1,6 @@
 // MIT License, see LICENSE.txt
 #pragma once
-#include "TorchShare.h"
+#include "TorchNet.h"
 #include "derivative/CHOP_CPlusPlusBase.h"
 
 /** Everything that TORCH shows, as channels: the sound of its tracks, their notes, the place in the song or the mixer. */
@@ -8,7 +8,7 @@ class TorchCHOP : public TD::CHOP_CPlusPlusBase
 {
 public:
     explicit TorchCHOP (const TD::OP_NodeInfo*, const std::string& suffix = {}) : torch (suffix) {}
-    ~TorchCHOP() override = default;
+    ~TorchCHOP() override       { leave(); }
 
     void setupParameters (TD::OP_ParameterManager*, void*) override;
     void getGeneralInfo (TD::CHOP_GeneralInfo*, const TD::OP_Inputs*, void*) override;
@@ -25,6 +25,8 @@ public:
 
 private:
     torchshare::Reader torch;
+    std::shared_ptr<torchnet::Link> link;           ///< to another computer
+    void leave()                { if (link != nullptr) link->setWanted (this, {}); }
     /** What one channel gets: a slot and what of it. */
     struct Channel { std::string name; int slot = 0; int what = 0; };
     std::vector<Channel> channels;

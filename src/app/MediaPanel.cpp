@@ -1,5 +1,6 @@
 #include "MediaPanel.h"
 #include "Timeline.h"
+#include "Listen.h"
 
 using namespace juce;
 using namespace nd;
@@ -17,85 +18,9 @@ void ask (const String& title, const String& text, const String& yes, std::funct
 }
 }
 
-/** Plays one file, or a part of it, where the master plays. */
-class MediaPanel::Player : public AudioIODeviceCallback
-{
-public:
-    explicit Player (Session& s) : session (s)          { reading.startThread(); }
-    ~Player() override                                  { stop(); }
-
-    void play (const String& id, const File& file, double from, double seconds)
-    {
-        stop();
-        AudioFormatManager formats;
-        formats.registerBasicFormats();
-        std::unique_ptr<AudioFormatReader> r (formats.createReaderFor (file));
-        if (r == nullptr || r->sampleRate <= 0)
-            return;
-        const auto rate = r->sampleRate;
-        mono = r->numChannels == 1;
-        const auto first = (int64) (from * rate), many = jmin (r->lengthInSamples - first, (int64) (seconds * rate));
-        if (many <= 0)
-            return;
-        source = std::make_unique<AudioFormatReaderSource> (new AudioSubsectionReader (r.release(), first, many, true), true);
-        transport.setSource (source.get(), 65536, &reading, rate, 2);
-
-        pair = 0;
-        const auto outputs = session.engine().getOutputs();
-        for (size_t i = 0; i < outputs.size(); ++i)
-            if (outputs[i].id == session.engine().getMasterOutput().id)
-                pair = (int) i;
-        playing = id;
-        transport.start();
-        session.engine().devices().addAudioCallback (this);
-    }
-
-    void stop()
-    {
-        session.engine().devices().removeAudioCallback (this);
-        transport.stop();
-        transport.setSource (nullptr);
-        source.reset();
-        playing = {};
-    }
-
-    bool isOver() const         { return playing.isNotEmpty() && ! transport.isPlaying(); }
-    String playing;
-
-    void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int channels, int samples, const AudioIODeviceCallbackContext&) override
-    {
-        for (int c = 0; c < channels; ++c)
-            if (out[c] != nullptr)
-                FloatVectorOperations::clear (out[c], samples);
-        if (channels == 0 || samples > stereo.getNumSamples())
-            return;
-        AudioSourceChannelInfo info (&stereo, 0, samples);
-        transport.getNextAudioBlock (info);
-        const int first = pair * 2 < channels ? pair * 2 : 0;
-        for (int c = 0; c < jmin (2, channels - first); ++c)
-            if (out[first + c] != nullptr)
-                FloatVectorOperations::copy (out[first + c], stereo.getReadPointer (mono ? 0 : c), samples);
-    }
-    void audioDeviceAboutToStart (AudioIODevice* d) override
-    {
-        stereo.setSize (2, jmax (8192, d->getCurrentBufferSizeSamples()));
-        transport.prepareToPlay (d->getCurrentBufferSizeSamples(), d->getCurrentSampleRate());
-    }
-    void audioDeviceStopped() override                  { transport.releaseResources(); }
-
-private:
-    Session& session;
-    TimeSliceThread reading { "TORCH listen" };
-    std::unique_ptr<AudioFormatReaderSource> source;
-    AudioTransportSource transport;
-    AudioBuffer<float> stereo { 2, 8192 };
-    int pair = 0;
-    bool mono = false;
-};
-
 //==============================================================================
 MediaPanel::MediaPanel (Session& s, std::function<void (const String&)> show)
-    : session (s), showClip (std::move (show)), player (std::make_unique<Player> (s))
+    : session (s), showClip (std::move (show)), player (std::make_unique<Listen> (s))
 {
     auto& h = table.getHeader();
     const auto flags = TableHeaderComponent::defaultFlags & ~TableHeaderComponent::appearsOnColumnMenu;
@@ -163,7 +88,7 @@ void MediaPanel::paint (Graphics& g)
     // what the program has to say appears in the main window, which may lie behind this one
     const auto notice = session.getMessage();
     g.setFont (look::font (10));
-    g.setColour (notice.isNotEmpty() ? look::orange : look::dim);
+    g.setColour (notice.isNotEmpty() ? look::lit : look::dim);
     g.drawFittedText (notice.isNotEmpty() ? notice : under.isVisible() ? String() : totals, margin, getHeight() - 74, getWidth() - 2 * margin, 26, Justification::centredLeft, 1);
 }
 
@@ -232,7 +157,7 @@ void MediaPanel::refresh()
 {
     const auto& d = session.doc();
     all.clear();
-    const bool seconds = session.view.seconds;
+    const bool seconds = session.view.unit() != ViewState::Unit::bars;
     const auto bar = edits::barLength (d);
     const auto placeText = [&] (double beat)
     {
@@ -458,13 +383,13 @@ void MediaPanel::paintCell (Graphics& g, int row, int column, int w, int h, bool
     if (column == trackColumn && r.track.isNotEmpty())
     {
         g.setColour (look::track (r.colour));
-        g.fillRoundedRectangle (7.0f, (float) h / 2 - 4, 8, 8, 2.5f);
+        g.fillRoundedRectangle (7.0f, (float) h / 2 - 4, 8, 8, look::corner);
         x = 21;
     }
     const auto text = column == nameColumn ? r.name : column == trackColumn ? r.track : column == startColumn ? r.start : column == lengthColumn ? r.length
                     : column == fileColumn ? r.place : column == formatColumn ? r.format
                     : column == sizeColumn ? (r.size > 0 ? File::descriptionOfSizeInBytes (r.size) : String()) : r.details;
-    g.setColour (r.playing && column == nameColumn ? look::green : r.missing && (column == nameColumn || column == fileColumn) ? look::red
+    g.setColour (r.playing && column == nameColumn ? look::lit : r.missing && (column == nameColumn || column == fileColumn) ? look::red
                  : column == nameColumn ? look::text : look::dim);
     g.setFont (look::font (11.5f, column == nameColumn));
     g.drawText (text, x, 0, w - x - 4, h, Justification::centredLeft);

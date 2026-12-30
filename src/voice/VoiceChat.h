@@ -1,5 +1,6 @@
 #pragma once
 #include "Cleaner.h"
+#include "DeviceGuard.h"
 #include "Rate.h"
 #include "SteadyDevice.h"
 #include "VoiceLink.h"
@@ -56,7 +57,7 @@ private:
     const ServerAddress address;
     const juce::String name;
     int number = 0;
-    juce::AudioDeviceManager deviceManager;
+    DeviceGuard::Manager deviceManager;
     SteadyDevice steady { deviceManager, 1, 2 };
     void changeListenerCallback (juce::ChangeBroadcaster*) override     { steady.check (false); }
     std::unique_ptr<VoiceLink> link;

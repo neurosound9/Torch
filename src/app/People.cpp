@@ -6,7 +6,7 @@ using namespace nd;
 
 //==============================================================================
 ArmButton::ArmButton (Session& s, String id)
-    : session (s), trackId (std::move (id))
+    : look::RecordButton ({}, look::faint), session (s), trackId (std::move (id))
 {
     onClick = [this]
     {
@@ -80,12 +80,12 @@ void ArmButton::paintButton (Graphics& g, bool over, bool down)
         return look::RecordButton::paintButton (g, over, down);
     const auto r = getLocalBounds().toFloat().reduced (1);
     g.setColour (look::person (owner));
-    g.drawRoundedRectangle (r, 4, 1.2f);
+    g.drawRoundedRectangle (r, look::corner, 1.2f);
     g.fillPath (look::signPath (sign, getLocalBounds().toFloat().withSizeKeepingCentre ((float) getWidth(), 12.0f)));
 }
 
 //==============================================================================
-MonitorButton::MonitorButton (Session& s, String id) : look::Button ("I", look::green), session (s), trackId (std::move (id))
+MonitorButton::MonitorButton (Session& s, String id) : look::Button ("I", look::good), session (s), trackId (std::move (id))
 {
     onClick = [this]
     {
@@ -108,7 +108,7 @@ void MonitorButton::paintButton (Graphics& g, bool over, bool down)
     const auto dot = getLocalBounds().toFloat().removeFromRight (8).removeFromTop (8);
     g.setColour (look::background);
     g.fillEllipse (dot);
-    g.setColour (session.isStreaming (trackId) ? look::orange : look::person (from[0]));
+    g.setColour (session.isStreaming (trackId) ? look::lit : look::person (from[0]));
     g.fillEllipse (dot.reduced (1.2f));
 }
 
@@ -125,7 +125,7 @@ void MonitorButton::refresh()
 }
 
 //==============================================================================
-ListenButton::ListenButton (Session& s, String id) : look::Button ({}, look::green), session (s), trackId (std::move (id))
+ListenButton::ListenButton (Session& s, String id) : look::Button ({}, look::lit), session (s), trackId (std::move (id))
 {
     onClick = [this]
     {
@@ -165,7 +165,7 @@ void ListenButton::paintButton (Graphics& g, bool over, bool down)
     band.addCentredArc (r.getCentreX(), r.getY() + 7, 5.5f, 6.0f, 0, -MathConstants<float>::halfPi, MathConstants<float>::halfPi, true);
     g.strokePath (band, PathStrokeType (1.6f));
     for (auto x : { r.getX() + 0.2f, r.getRight() - 4.2f })
-        g.fillRoundedRectangle (x, r.getY() + 6, 4, 6, 1.4f);
+        g.fillRoundedRectangle (x, r.getY() + 6, 4, 6, look::corner);
 }
 
 void paintOwner (Graphics& g, const Session& s, const String& track, Rectangle<float> r)
@@ -175,13 +175,13 @@ void paintOwner (Graphics& g, const Session& s, const String& track, Rectangle<f
         return;
     const auto colour = look::person (o->name);
     g.setColour (colour);
-    g.drawRoundedRectangle (r.reduced (0.8f), 6, 1.6f);
+    g.drawRoundedRectangle (r.reduced (0.8f), look::corner, 1.6f);
     const auto font = look::font (9);
     const auto text = o->recording.contains (track) ? o->name + " REC" : o->name;
     const auto width = jmin (r.getWidth() - 12, 10.0f + GlyphArrangement::getStringWidth (font, text));
     const auto tag = Rectangle<float> (r.getRight() - width - 6, r.getY(), width, 12);
     g.setColour (o->recording.contains (track) ? look::red : colour);
-    g.fillRoundedRectangle (tag, 3);
+    g.fillRoundedRectangle (tag, look::corner);
     g.setColour (look::background);
     g.setFont (font);
     g.drawText (text, tag, Justification::centred);
@@ -275,8 +275,9 @@ void paintPointer (Graphics& g, const String& name, Point<float> at)
     g.strokePath (arrow, PathStrokeType (1));
     const Rectangle<float> tag (at.x + 11, at.y + 15, 12 + GlyphArrangement::getStringWidth (look::font (10), name), 16);
     g.setColour (colour);
-    g.fillRoundedRectangle (tag, 4);
+    g.fillRect (tag);
     g.setColour (look::background);
+    g.drawRect (tag.expanded (1), 1);       // it can be over a clip of the same colour
     g.setFont (look::font (10));
     g.drawText (name, tag, Justification::centred);
 }
@@ -334,7 +335,7 @@ bool Veil::hitTest (int x, int y)
 }
 
 //==============================================================================
-QuantiseButton::QuantiseButton (Session& s, String id) : look::Button ("Q", look::orange, "What is recorded here goes onto a grid. Right click: which one, and how much"), session (s), trackId (std::move (id))
+QuantiseButton::QuantiseButton (Session& s, String id) : look::Button ("Q", look::lit, "What is recorded here goes onto a grid. Right click: which one, and how much"), session (s), trackId (std::move (id))
 {
     onClick = [this]
     {

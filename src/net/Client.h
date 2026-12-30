@@ -34,6 +34,7 @@ public:
         String track, selected;
         juce::uint32 voice = 0;             ///< the number of their voice in the voice chat, 0 if they are not there
         juce::StringArray recording;        ///< tracks they are recording on at this moment
+        std::optional<double> sounds;       ///< what is heard there: the place in the song less the server's clock, in ms. Only if somebody needs it
         double since = 0;                   ///< the beat where that began
         bool alone = false;                 ///< they do not follow what the others see
         bool weak = false;                  ///< nothing has come from them for a while, or their connection broke. They may be back
@@ -124,7 +125,7 @@ public:
     double beatOf (const Person&) const;
     double serverNow() const                        { return monotonicMs() + clockOffset; }
 
-    void sendPresence (double beat, const String& track, const String& selected, const juce::StringArray& recording, double since = 0, bool alone = false, const var& health = {}, double speed = 0);
+    void sendPresence (double beat, const String& track, const String& selected, const juce::StringArray& recording, double since = 0, bool alone = false, const var& health = {}, double speed = 0, std::optional<double> sounds = {});
     const Person* personCalled (int id) const;
     /** Whoever has this track for recording, if it is not me. */
     const Person* ownerOf (const String& track) const;
@@ -143,6 +144,10 @@ public:
     std::function<void (const String& insert, bool open)> onWindow;
     void sendView (const var&);
     void sendPlace (const var&);
+    /** What the playback line does, for all whose transport is the shared one. */
+    std::function<void()> onModes;
+    void sendModes (const var&);
+    const var& sharedModes() const                  { return seenModes; }
     void sendWindow (const String& insert, bool open);
     const var& sharedView() const                   { return seenView; }
     const var& sharedPlace() const                  { return seenPlace; }
@@ -225,7 +230,7 @@ private:
     int me = 0;
     bool host = false, observer = false;
     double hushedUntil = 0;                         // it ends here too when the host has gone meanwhile
-    var seenView, seenPlace, presence;
+    var seenView, seenPlace, seenModes, presence;
     std::set<String> windows, armed;
     LiveLane lane;
     juce::int64 lastSeq = 0;

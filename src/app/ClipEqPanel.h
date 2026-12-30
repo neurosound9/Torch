@@ -23,7 +23,7 @@ public:
 private:
     static constexpr int titleHeight = 30;
     Session& session;
-    look::Button on { "ON", look::green, "Switches the equaliser of this clip on and off" };
+    look::Button on { "ON", look::lit, "Switches the equaliser of this clip on and off" };
     look::Button reset { "RESET", look::text, "Takes the equaliser away from this clip" };
     look::Button close { "X", look::text, "Closes the equaliser. It keeps working" };
     int over = -1, held = -1;

@@ -7,7 +7,7 @@ using namespace nd;
 
 namespace
 {
-const double rates[] { 44100, 48000, 88200, 96000 };
+const double rates[] { 44100, 48000, 88200, 96000, 192000 };
 const int depths[] { 16, 24, 32 }, sizes[] { 128, 192, 256, 320 };
 constexpr int width = 720, rowHeight = 28, gap = 10, titleWidth = 84;
 
@@ -36,10 +36,10 @@ void RenderPanel::Sources::paint (Graphics& g)
         auto& r = rows[i];
         auto area = Rectangle<int> (0, (int) i * rowHeight, getWidth(), rowHeight).reduced (8, 0);
         const auto box = area.removeFromLeft (14).withSizeKeepingCentre (14, 14).toFloat();
-        g.setColour (r.on ? look::orange : look::outline);
-        g.drawRoundedRectangle (box.reduced (0.5f), 3, 1.2f);
+        g.setColour (r.on ? look::lit : look::outline);
+        g.drawRoundedRectangle (box.reduced (0.5f), look::corner, 1.2f);
         if (r.on)
-            g.fillRoundedRectangle (box.reduced (3.5f), 1.5f);
+            g.fillRoundedRectangle (box.reduced (3.5f), look::corner);
         area.removeFromLeft (8 + r.depth * 12);
         g.setColour (r.colour);
         g.fillEllipse (area.removeFromLeft (6).withSizeKeepingCentre (6, 6).toFloat());
@@ -83,10 +83,10 @@ RenderPanel::RenderPanel (Session& s, std::function<void()> c) : session (s), cl
     format.set (had ("format", 0, 3));
     int card48 = 1;
     if (auto* d = session.engine().devices().getCurrentAudioDevice())
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < (int) std::size (rates); ++i)
             if (std::abs (rates[i] - d->getCurrentSampleRate()) < 1)
                 card48 = i;
-    rate.set (had ("rate", card48, 4));
+    rate.set (had ("rate", card48, (int) std::size (rates)));
     bits.set (had ("bits", 1, 3));
     kbps.set (had ("kbps", 3, 4));
     level.set (had ("level", 0, 3));
@@ -362,7 +362,7 @@ void RenderPanel::paint (Graphics& g)
 {
     g.fillAll (Colours::black.withAlpha (0.6f));
     look::drawPanel (g, card.toFloat());
-    g.setColour (look::orange);
+    g.setColour (look::lit);
     g.setFont (look::font (15));
     auto title = card.reduced (22, 16).removeFromTop (24);
     g.drawText (page == Page::setup ? "RENDER" : page == Page::working ? "RENDERING" : "RENDERED", title, Justification::centredLeft);
@@ -378,7 +378,7 @@ void RenderPanel::paint (Graphics& g)
         for (auto& l : lines)
             g.drawText (l.title, l.area, Justification::centredLeft);
         g.setColour (look::background);
-        g.fillRoundedRectangle (list.getBounds().toFloat(), 5);
+        g.fillRoundedRectangle (list.getBounds().toFloat(), look::corner);
         g.setFont (look::font (11, false));
         g.setColour (problem.isEmpty() ? look::dim : look::red);
         g.drawFittedText (problem.isEmpty() ? "To " + (folder == session.folder().renders() ? String ("Renders in the project") : folder.getFullPathName()) : problem, info, Justification::centredLeft, 2);
@@ -395,9 +395,9 @@ void RenderPanel::paint (Graphics& g)
         r.removeFromTop (6);
         const auto bar = r.removeFromTop (8).toFloat();
         g.setColour (look::control);
-        g.fillRoundedRectangle (bar, 4);
-        g.setColour (look::orange);
-        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, job != nullptr ? job->getProgress() : 0.0f)), 4);
+        g.fillRoundedRectangle (bar, look::corner);
+        g.setColour (look::lit);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * jlimit (0.0f, 1.0f, job != nullptr ? job->getProgress() : 0.0f)), look::corner);
         return;
     }
 

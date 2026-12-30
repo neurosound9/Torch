@@ -66,15 +66,16 @@ private:
     Videos& videos;
     look::Choice pages { { "PEOPLE", "AI" }, "Talk to the others, or to a neural network that can use the program" };
     AiPanel ai;
-    look::Button voice { "JOIN VOICE", look::green, "Voice chat with everybody who has joined it" }, mic { "MIC", look::green, "Your microphone" };
+    look::Button voice { "JOIN VOICE", look::lit, "Voice chat with everybody who has joined it" }, mic { "MIC", look::lit, "Your microphone" };
     look::Button devices { "DEVICES", look::text, "Microphone and speakers of the voice chat. They can be other ones than for the music" };
-    look::Button video { "SHARE VIDEO", look::green, "Show the others your camera or your screen, up to two at a time. It is not recorded, and the voices and edits go first" };
+    look::Button video { "SHARE VIDEO", look::lit, "Show the others your camera or your screen, up to two at a time. It is not recorded, and the voices and edits go first" };
+    look::Button touch { "SEE TOUCH", look::lit, "Everybody in the session sees what TouchDesigner sends from its operator TORCH Video. On another computer: NETWORK in SETTINGS > TouchDesigner" };
     look::Button dock { "WINDOW", look::text };
     look::Button hide { "X", look::text, "Closes the panel. You stay in the voice chat" };
     juce::Viewport viewport;
     std::unique_ptr<Messages> messages;
     Input input;
-    look::Button attach { "+", look::orange, "Send a picture, a video or another file. Dropping it here and pasting work too" }, send { "SEND", look::orange };
+    look::Button attach { "+", look::lit, "Send a picture, a video or another file. Dropping it here and pasting work too" }, send { "SEND", look::lit };
     std::unique_ptr<juce::FileChooser> chooser;
     bool dropping = false;
 
@@ -85,7 +86,7 @@ private:
         std::unique_ptr<juce::Slider> slider;
     };
     std::vector<Loudness> loudness;
-    look::Button clean { "NO NOISE", look::green, "Takes noise out of your voice before it is sent: fans, keys, the street. Only in the voice chat, never on tracks" };
+    look::Button clean { "NO NOISE", look::lit, "Takes noise out of your voice before it is sent: fans, keys, the street. Only in the voice chat, never on tracks" };
     void showLoudness();
     juce::String addressed;             ///< the name at the beginning of what is being written
     void address (const juce::String& name);

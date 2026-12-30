@@ -1,116 +1,18 @@
 #include "PadRack.h"
 #include "../core/Pads.h"
 #include "../core/Routing.h"
+#include "../core/Slices.h"
+#include "../net/RackFile.h"
 
 using namespace juce;
 using namespace nd;
 
 namespace
 {
-constexpr int padWidth = 96, padHeight = 102, gap = 6, margin = 12, overviewWidth = 26, detailWidth = 392;
+constexpr int padWidth = 96, padHeight = 90, gap = 6, margin = 12, overviewWidth = 26, detailWidth = 392, browserWidth = 226, editorHeight = 236, topHeight = 424;
+constexpr int gridLeft = margin * 3 + browserWidth + overviewWidth;
 constexpr int gridWidth = 4 * padWidth + 3 * gap, gridHeight = 4 * padHeight + 3 * gap;
 
-/** The sound of a pad with the part of it that is played. The two edges can be dragged. */
-class SoundView : public Component, public SettableTooltipClient
-{
-public:
-    SoundView (Session& s) : session (s)        { setTooltip ("What the pad plays. Drag the edges to begin later or to end earlier"); }
-    void show (const String& id)
-    {
-        insert = id;
-        auto* e = session.doc().find (insert);
-        const auto now = e != nullptr ? e->str ("sample") : String();
-        if (now != file || shape.empty())
-        {
-            file = now;
-            read();
-        }
-        repaint();
-    }
-    std::function<void()> onClick;
-    String nothing = "DROP A SOUND HERE";
-
-    void paint (Graphics& g) override
-    {
-        const auto r = getLocalBounds().toFloat();
-        g.setColour (look::background);
-        g.fillRoundedRectangle (r, 5);
-        if (shape.empty())
-        {
-            g.setColour (look::dim);
-            g.setFont (look::font (12));
-            return g.drawText (file.isNotEmpty() ? String ("THE SOUND IS ON ITS WAY") : nothing, r, Justification::centred);
-        }
-        const auto [from, to] = part();
-        const auto middle = r.getCentreY(), half = r.getHeight() / 2 - 5;
-        for (int x = 0; x < getWidth(); ++x)
-        {
-            const auto [low, high] = shape[(size_t) jlimit (0, (int) shape.size() - 1, x * (int) shape.size() / jmax (1, getWidth()))];
-            const auto at = (double) x / getWidth();
-            g.setColour (at >= from && at <= to ? look::orange : look::faint);
-            g.drawVerticalLine (x, middle - high * half, jmax (middle - low * half, middle - high * half + 1));
-        }
-        g.setColour (look::text);
-        for (const auto at : { from, to })
-            g.fillRect ((float) jlimit (0.0, (double) getWidth() - 2, at * getWidth() - 1), 0.0f, 2.0f, r.getHeight());
-    }
-
-    void mouseMove (const MouseEvent& e) override       { setMouseCursor (shape.empty() ? MouseCursor::PointingHandCursor : edgeAt (e.x) >= 0 ? MouseCursor::LeftRightResizeCursor : MouseCursor::NormalCursor); }
-    void mouseDown (const MouseEvent& e) override
-    {
-        edge = shape.empty() ? -1 : edgeAt (e.x);
-        gesture = newId();
-    }
-    void mouseDrag (const MouseEvent& e) override
-    {
-        if (edge < 0)
-            return;
-        const auto [from, to] = part();
-        const auto at = jlimit (edge == 0 ? 0.0 : from + 0.002, edge == 0 ? to - 0.002 : 1.0, (double) e.x / jmax (1, getWidth())) * 100;
-        const int knob = edge == 0 ? SamplerKnob::start : SamplerKnob::end;
-        session.perform ({ Change::set (insert, { { "p" + String (knob), Effect::find (pads::sampler)->knobs[(size_t) knob].toProportion (at) } }) }, gesture);
-    }
-    void mouseUp (const MouseEvent& e) override
-    {
-        if (e.mouseWasClicked() && edge < 0 && onClick)
-            onClick();
-    }
-
-private:
-    Session& session;
-    String insert, file, gesture;
-    std::vector<std::pair<float, float>> shape;
-    int edge = -1;
-
-    std::pair<double, double> part() const
-    {
-        auto* e = session.doc().find (insert);
-        const auto at = [&] (int knob) { return Effect::find (pads::sampler)->knobs[(size_t) knob].toValue (e->num (("p" + String (knob)).toRawUTF8())) / 100; };
-        return e != nullptr ? std::pair (at (SamplerKnob::start), at (SamplerKnob::end)) : std::pair (0.0, 1.0);
-    }
-    int edgeAt (int x) const
-    {
-        const auto [from, to] = part();
-        const auto a = std::abs (x - from * getWidth()), b = std::abs (x - to * getWidth());
-        return jmin (a, b) > 7 ? -1 : a < b ? 0 : 1;
-    }
-    void read()
-    {
-        shape.clear();
-        auto* r = file.isNotEmpty() ? session.samplesOf (file) : nullptr;
-        if (r == nullptr || r->lengthInSamples <= 0)
-            return;
-        constexpr int points = 400;
-        for (int i = 0; i < points; ++i)
-        {
-            const auto from = r->lengthInSamples * i / points, to = jmax (from + 1, r->lengthInSamples * (i + 1) / points);
-            Range<float> both[2];
-            r->readMaxLevels (from, to - from, both, jmin (2, (int) r->numChannels));
-            const auto all = r->numChannels > 1 ? both[0].getUnionWith (both[1]) : both[0];
-            shape.push_back ({ jlimit (-1.0f, 1.0f, all.getStart()), jlimit (-1.0f, 1.0f, all.getEnd()) });
-        }
-    }
-};
 }
 
 //==============================================================================
@@ -118,14 +20,13 @@ private:
 class PadRack::Detail : public Component
 {
 public:
-    Detail (PadRack& r, String pad) : rack (r), session (r.session), padId (std::move (pad)), wave (session), inserts (session, padId), sends (session, padId), routing (session, padId),
+    Detail (PadRack& r, String pad) : rack (r), session (r.session), padId (std::move (pad)), inserts (session, padId), sends (session, padId), routing (session, padId),
                                       volume (session, padId, "volume", Slider::LinearHorizontal), pan (session, padId, "pan", Slider::RotaryVerticalDrag), meter (session, padId)
     {
         name.setFont (look::font (15));
         name.setEditable (false, true);
         name.setTooltip ("Double-click to rename");
         name.onTextChange = [this] { session.perform ({ Change::set (padId, { { "name", name.getText().trim() } }) }); };
-        wave.onClick = [this] { rack.load (rack.chosen); };
         loadSound.onClick = [this] { rack.load (rack.chosen); };
         open.onClick = [this]
         {
@@ -158,7 +59,7 @@ public:
         for (int i = 0; i < SamplerKnob::gate; ++i)
         {
             auto& k = all[(size_t) i];
-            auto* knob = knobs.add (new look::LabelledKnob (k.label, look::orange, [&k] (double p) { return k.text (p); }));
+            auto* knob = knobs.add (new look::LabelledKnob (k.label, look::lit, [&k] (double p) { return k.text (p); }));
             knob->slider.setRange (0, 1);
             knob->slider.setDoubleClickReturnValue (true, k.toProportion (k.initial));
             knob->slider.getProperties().set ("centred", k.low == -k.high);
@@ -166,7 +67,7 @@ public:
             knob->slider.onValueChange = [this, i, knob] { setKnob (i, knob->slider.getValue(), gesture); knob->repaint(); };
             addChildComponent (knob);
         }
-        for (auto* c : std::initializer_list<Component*> { &name, &wave, &loadSound, &choke, &key, &inserts, &sends, &routing, &volume, &pan, &meter })
+        for (auto* c : std::initializer_list<Component*> { &name, &loadSound, &choke, &key, &inserts, &sends, &routing, &volume, &pan, &meter })
             addAndMakeVisible (c);
         addChildComponent (gate);
         addChildComponent (open);
@@ -185,8 +86,8 @@ public:
         auto* i = pads::instrumentOf (session.doc(), padId);
         const bool sampler = i != nullptr && i->str ("effect") == pads::sampler, plugin = i != nullptr && ! sampler;
         insert = sampler ? i->id : String();
-        wave.nothing = plugin ? effectName (i->str ("effect")).toUpperCase() : String ("DROP A SOUND HERE, OR CLICK");
-        wave.show (insert);
+        rack.editor.show (insert, plugin ? effectName (i->str ("effect")).toUpperCase() : String ("DROP A SOUND HERE, OR CLICK"));
+        rack.editor.onLoad = plugin ? std::function<void()>() : [this] { rack.load (rack.chosen); };
         open.setVisible (plugin);
         gate.setVisible (sampler);
         for (int k = 0; k < knobs.size(); ++k)
@@ -212,7 +113,7 @@ public:
 
     void paint (Graphics& g) override
     {
-        look::drawPanel (g, getLocalBounds().toFloat(), look::panel, 6);
+        look::drawPanel (g, getLocalBounds().toFloat(), look::panel);
         g.setColour (look::dim);
         g.setFont (look::font (9));
         for (auto& [c, text] : std::initializer_list<std::pair<Component*, const char*>> { { &inserts, "INSERTS" }, { &sends, "SENDS" }, { &routing, "OUTPUT AND MIDI OUT" } })
@@ -235,8 +136,7 @@ public:
             }
         name.setBounds (top);
         r.removeFromTop (4);
-        wave.setBounds (r.removeFromTop (74));
-        r.removeFromTop (6);
+        r.removeFromTop (4);
         auto grid = r.removeFromTop (152);
         for (int i = 0; i < knobs.size(); ++i)
             knobs[i]->setBounds (grid.getX() + i % 5 * (grid.getWidth() / 5), grid.getY() + i / 5 * 76, grid.getWidth() / 5, 74);
@@ -249,7 +149,7 @@ public:
         gate.setBounds (row.removeFromLeft (60));
         r.removeFromTop (6);
         row = r.removeFromTop (50);
-        meter.setBounds (row.removeFromRight (7));
+        meter.setBounds (row.removeFromRight (meter.widthFor (7)));
         row.removeFromRight (8);
         pan.setBounds (row.removeFromRight (40).withHeight (38));
         row.removeFromRight (14);
@@ -269,10 +169,9 @@ private:
     const String padId;
     String insert, gesture;
     Label name;
-    SoundView wave;
-    look::Button loadSound { "LOAD...", look::text, "Another sound for this pad. Files can also be dropped on the pads" }, open { "OPEN", look::orange, "The window of its instrument" };
-    look::Button gate { "GATE", look::orange, "Lit: it sounds only as long as the note. Otherwise to its end" };
-    look::Button choke { {}, look::orange, "Pads of the same group cut each other off, like an open and a closed hi-hat" };
+    look::Button loadSound { "LOAD...", look::text, "Another sound for this pad. Files can also be dropped on the pads" }, open { "OPEN", look::lit, "The window of its instrument" };
+    look::Button gate { "GATE", look::lit, "Lit: it sounds only as long as the note. Otherwise to its end" };
+    look::Button choke { {}, look::lit, "Pads of the same group cut each other off, like an open and a closed hi-hat" };
     look::Button key { {}, look::text, "The note that its instrument and its MIDI out get, whichever pad it lies on" };
     OwnedArray<look::LabelledKnob> knobs;
     InsertSlots inserts;
@@ -293,16 +192,94 @@ private:
     }
 };
 
-//==============================================================================
-PadRack::PadRack (Session& s, String id) : session (s), rackId (std::move (id))
+/** A place without a pad. Its outputs can be chosen all the same: then it only sends its note on, or waits for a sound. */
+class PadRack::Empty : public Component
 {
+public:
+    Empty (PadRack& r, int n) : note (n), rack (r), padId (idFor (r, n)), routing (r.session, padId)
+    {
+        routing.creation = [this]
+        {
+            return edits::addPad (rack.session.doc(), rack.rackId, note, {});
+        };
+        loadSound.onClick = [this] { rack.load (note); };
+        addAndMakeVisible (loadSound);
+        addAndMakeVisible (routing);
+        routing.show (true, false);
+        routing.refresh();
+    }
+    const int note;
+
+    void paint (Graphics& g) override
+    {
+        look::drawPanel (g, getLocalBounds().toFloat(), look::panel);
+        auto r = getLocalBounds().reduced (12, 10);
+        g.setColour (look::text);
+        g.setFont (look::font (15));
+        g.drawText (pads::nameOfNote (note), r.removeFromTop (26), Justification::centredLeft);
+        g.setColour (look::dim);
+        g.setFont (look::font (13, false));
+        g.drawFittedText ("Drop sounds or a preset here, or right-click for an instrument.\n\nSeveral files at once fill the pads from there on. The rack is played by the notes of its track, by a keyboard or by a click on a pad.",
+                          r.withTrimmedBottom (90).reduced (30, 10), Justification::centred, 8);
+        g.setFont (look::font (9));
+        g.drawText ("MIDI OUT AND AUDIO OUTPUT", routing.getX(), routing.getY() - 13, 260, 12, Justification::centredLeft);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12, 10);
+        loadSound.setBounds (r.removeFromTop (26).removeFromRight (62).reduced (0, 2));
+        routing.setBounds (r.removeFromBottom (30).withHeight (RoutingSlots::slotHeight));
+    }
+
+private:
+    PadRack& rack;
+    const String padId;
+    look::Button loadSound { "LOAD...", look::text, "A sound for this pad" };
+    RoutingSlots routing;
+
+    static String idFor (PadRack& r, int n)
+    {
+        String id;
+        edits::addPad (r.session.doc(), r.rackId, n, {}, &id);
+        return id;
+    }
+};
+
+//==============================================================================
+PadRack::PadRack (Session& s, String id) : session (s), rackId (std::move (id)), listen (s), editor (s), browser (s)
+{
+    editor.onListen = [this] (double from, double seconds)
+    {
+        const auto there = pads::of (session.doc(), rackId);
+        const auto* i = there.count (chosen) != 0 ? pads::instrumentOf (session.doc(), there.at (chosen)->id) : nullptr;
+        if (i != nullptr)
+            listen.play ("part", session.placeOfSound (i->str ("sample")), from, seconds);
+    };
+    editor.onSlice = [this] (auto& parts)
+    {
+        const auto there = pads::of (session.doc(), rackId);
+        if (session.mayNot() || there.count (chosen) == 0)
+            return;
+        int made = 0;
+        const auto c = edits::slicePad (session.doc(), there.at (chosen)->id, parts, &made);
+        if (c.empty())
+            return;
+        session.perform (c);
+        session.showMessage (made < (int) parts.size() ? "ONLY " + String (made) + " OF " + String (parts.size()) + " PIECES HAVE A PAD, THERE ARE NO MORE" : String (made) + " PIECES ON THE PADS");
+        choose (chosen);
+    };
+    browser.onListen = [this] (const File& f) { f == File() ? listen.stop() : listen.play ("file", f, 0, 1.0e6); };
+    browser.onPreset = [this] (const File& f) { loadPreset (f); };
+    browser.onSave = [this] { savePreset(); };
+    addAndMakeVisible (editor);
+    addAndMakeVisible (browser);
     if (const auto there = pads::of (session.doc(), rackId); ! there.empty())
     {
         chosen = there.begin()->first;
         first = jlimit (0, 112, chosen / 4 * 4);
     }
     session.addChangeListener (this);
-    setSize (margin * 4 + overviewWidth + gridWidth + detailWidth, margin * 2 + 480);
+    setSize (gridLeft + gridWidth + margin * 2 + detailWidth, margin * 3 + topHeight + editorHeight);
     changeListenerCallback (nullptr);
     startTimerHz (20);
 }
@@ -317,6 +294,16 @@ PadRack::~PadRack()
 void PadRack::changeListenerCallback (ChangeBroadcaster*)
 {
     const auto there = pads::of (session.doc(), rackId);
+    // another preset: its first pad
+    if (loading && ! there.empty() && there.begin()->second->id != firstBefore)
+    {
+        loading = false;
+        if (there.count (chosen) == 0)
+        {
+            chosen = there.begin()->first;
+            first = jlimit (0, 112, chosen / 4 * 4);
+        }
+    }
     const auto pad = there.count (chosen) != 0 ? there.at (chosen)->id : String();
     if (detail != nullptr && detail->getPad() != pad)
         detail.reset();
@@ -326,7 +313,20 @@ void PadRack::changeListenerCallback (ChangeBroadcaster*)
         addAndMakeVisible (*detail);
         resized();
     }
-    if (detail != nullptr)
+    if (detail != nullptr || (empty != nullptr && empty->note != chosen))
+        empty.reset();
+    if (detail == nullptr)
+    {
+        if (empty == nullptr && session.doc().find (rackId) != nullptr)
+        {
+            empty = std::make_unique<Empty> (*this, chosen);
+            addAndMakeVisible (*empty);
+            resized();
+        }
+        editor.show ({}, "DROP A SOUND HERE, OR CLICK");
+        editor.onLoad = [this] { load (chosen); };
+    }
+    else
         detail->refresh();
     repaint();
 }
@@ -344,20 +344,24 @@ void PadRack::timerCallback()
         }
     changed = changed || std::any_of (lit.begin(), lit.end(), [now] (auto& l) { return now - l.second < 400; });
     if (changed)
-        repaint (0, 0, margin * 2 + overviewWidth + gridWidth + margin, getHeight());
+        repaint (margin + browserWidth, 0, gridLeft + gridWidth - browserWidth, margin + topHeight);
+    if (listen.isOver())
+        listen.stop();
 }
 
-Rectangle<int> PadRack::overviewArea() const        { return { margin, margin + 24, overviewWidth, gridHeight }; }
+Rectangle<int> PadRack::overviewArea() const        { return { margin * 2 + browserWidth, margin + 24, overviewWidth, gridHeight }; }
 
 Rectangle<int> PadRack::padArea (int note) const
 {
     const int i = note - first;
     if (! isPositiveAndBelow (i, 16))
         return {};
-    return { margin * 2 + overviewWidth + i % 4 * (padWidth + gap), margin + 24 + (3 - i / 4) * (padHeight + gap), padWidth, padHeight };
+    return { gridLeft + i % 4 * (padWidth + gap), margin + 24 + (3 - i / 4) * (padHeight + gap), padWidth, padHeight };
 }
 Rectangle<int> PadRack::muteArea (int note) const   { const auto r = padArea (note); return { r.getX() + 6, r.getBottom() - 22, 22, 16 }; }
 Rectangle<int> PadRack::soloArea (int note) const   { return muteArea (note).translated (26, 0); }
+
+Rectangle<int> PadRack::detailArea() const          { return { gridLeft + gridWidth + margin, margin, detailWidth, topHeight }; }
 
 int PadRack::noteAt (Point<int> p) const
 {
@@ -369,8 +373,12 @@ int PadRack::noteAt (Point<int> p) const
 
 void PadRack::resized()
 {
+    browser.setBounds (margin, margin, browserWidth, topHeight);
+    editor.setBounds (margin, margin * 2 + topHeight, getWidth() - margin * 2, editorHeight);
     if (detail != nullptr)
-        detail->setBounds (margin * 3 + overviewWidth + gridWidth, margin, detailWidth, getHeight() - margin * 2);
+        detail->setBounds (detailArea());
+    if (empty != nullptr)
+        empty->setBounds (detailArea());
 }
 
 void PadRack::paint (Graphics& g)
@@ -383,10 +391,10 @@ void PadRack::paint (Graphics& g)
     const auto now = Time::getMillisecondCounterHiRes();
     g.setColour (look::text);
     g.setFont (look::font (13));
-    g.drawText (rack->str ("name"), margin, margin - 2, 300, 20, Justification::centredLeft);
+    g.drawText (rack->str ("name"), overviewArea().getX(), margin - 2, 300, 20, Justification::centredLeft);
     g.setColour (look::dim);
     g.setFont (look::font (10));
-    g.drawText (String (there.size()) + (there.size() == 1 ? " PAD" : " PADS"), margin * 2 + overviewWidth, margin - 2, gridWidth, 20, Justification::centredRight);
+    g.drawText (String (there.size()) + (there.size() == 1 ? " PAD" : " PADS"), gridLeft, margin - 2, gridWidth, 20, Justification::centredRight);
 
     // all 128 of them, with a frame around the sixteen that are shown
     const auto all = overviewArea().toFloat();
@@ -409,46 +417,51 @@ void PadRack::paint (Graphics& g)
         const auto colour = full ? look::track ((int) i->second->num ("colour")) : look::outline;
         const auto l = lit.find (n);
         const auto light = held == n ? 1.0f : l != lit.end() ? jlimit (0.0f, 1.0f, 1.0f - (float) (now - l->second) / 300) : 0.0f;
-        g.setColour (full ? look::panel.interpolatedWith (colour, 0.12f + 0.5f * light) : look::panelDark);
-        g.fillRoundedRectangle (r, 6);
-        g.setColour (n == over && carried != n ? look::green : n == chosen ? look::orange : full ? colour.withAlpha (0.8f) : look::outline);
-        g.drawRoundedRectangle (r.reduced (0.75f), 6, n == chosen || n == over ? 2.0f : 1.0f);
-        g.setFont (look::font (9));
-        g.setColour (look::dim);
-        g.drawText (pads::nameOfNote (n), r.reduced (7, 5), Justification::topRight);
+        // as the clips: full of its colour, and the chosen one the other way round. A stroke lights it up
+        const bool frame = n == chosen || (n == over && carried != n);
+        const auto fill = ! full ? look::panel : n == chosen ? look::wave : colour;
+        const auto ink = full && n != chosen ? look::wave : full ? colour : look::faint;
+        g.setColour (fill.interpolatedWith (n == chosen ? colour : look::lit, (n == chosen ? 0.45f : 0.75f) * light));
+        g.fillPath (look::cutPath (r, look::clipCut));
+        if (frame || ! full)
+        {
+            g.setColour (frame ? look::lit : look::outline);
+            g.strokePath (look::cutPath (r.reduced (0.75f), look::clipCut), PathStrokeType (frame ? 1.5f : 1.0f));
+        }
+        g.setFont (look::mono (9));
+        g.setColour (ink);
+        g.drawText (pads::nameOfNote (n), r.reduced (7, 5).withTrimmedRight (5), Justification::topRight);
         if (! full)
             continue;
-        g.setColour (look::text);
         g.setFont (look::font (12));
         g.drawFittedText (i->second->str ("name"), padArea (n).reduced (7, 16).withTrimmedBottom (8), Justification::centredLeft, 2);
         const bool muted = i->second->flag ("mute"), soloed = session.solo.count (i->second->id) != 0;
-        for (auto& [area, text, on, light2] : { std::tuple (muteArea (n), "M", muted, look::red), std::tuple (soloArea (n), "S", soloed, look::yellow) })
+        for (auto& [area, text, on, light2] : { std::tuple (muteArea (n), "M", muted, look::red), std::tuple (soloArea (n), "S", soloed, look::warn) })
         {
-            g.setColour (on ? light2 : look::background.withAlpha (0.6f));
-            g.fillRoundedRectangle (area.toFloat(), 3);
-            g.setColour (on ? look::textOn (light2) : look::dim);
+            if (on)
+            {
+                // a dark edge, as the pad can have the same colour
+                g.setColour (look::wave);
+                g.fillRect (area.expanded (1));
+            }
+            g.setColour (on ? light2 : ink.withAlpha (0.45f));
+            if (on)     g.fillRect (area);
+            else        g.drawRect (area, 1);
+            g.setColour (on ? look::wave : ink);
             g.setFont (look::font (10));
             g.drawText (text, area, Justification::centred);
         }
         if (const int c = roundToInt (i->second->num ("choke")); c > 0)
         {
-            g.setColour (look::dim);
-            g.setFont (look::font (9));
+            g.setColour (ink);
+            g.setFont (look::tech (8.5f));
             g.drawText ("CHOKE " + String (c), padArea (n).reduced (7, 6), Justification::bottomRight);
         }
     }
 
-    if (detail == nullptr)
-    {
-        const Rectangle<int> r (margin * 3 + overviewWidth + gridWidth, margin, detailWidth, getHeight() - margin * 2);
-        look::drawPanel (g, r.toFloat(), look::panel, 6);
-        g.setColour (look::dim);
-        g.setFont (look::font (13, false));
-        g.drawFittedText ("Drop sounds on the pads, or right-click one.\n\nSeveral files at once fill the pads from there on. The rack is played by the notes of its track, by a keyboard or by a click on a pad.", r.reduced (40), Justification::centred, 8);
-    }
     g.setColour (look::faint);
     g.setFont (look::font (10, false));
-    g.drawText ("Drag a pad to move it, with Alt for a copy. The wheel shows other octaves.", margin * 2 + overviewWidth, margin + 24 + gridHeight + 7, gridWidth, 16, Justification::centredLeft);
+    g.drawText ("Drag a pad to move it, with Alt for a copy. The wheel shows other octaves.", gridLeft, margin + 24 + gridHeight + 3, gridWidth, 16, Justification::centredLeft);
 }
 
 void PadRack::showFrom (int note)
@@ -529,7 +542,7 @@ void PadRack::mouseUp (const MouseEvent& e)
 
 void PadRack::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
 {
-    if (e.x < margin * 2 + overviewWidth + gridWidth && std::abs (w.deltaY) > 0.001f)
+    if (Rectangle<int> (overviewArea().getX(), 0, gridLeft + gridWidth - overviewArea().getX(), margin + topHeight).contains (e.getPosition()) && std::abs (w.deltaY) > 0.001f)
         showFrom (first + (w.deltaY > 0 ? 4 : -4));
 }
 
@@ -568,6 +581,14 @@ void PadRack::showMenu (int note)
     for (auto& [maker, menu] : makers)
         instruments.addSubMenu (maker, menu);
     m.addSubMenu ("Instrument", instruments, ! makers.empty());
+    if (editor.canSlice())
+    {
+        PopupMenu cut;
+        cut.addItem ("By its attacks", [this] { editor.slice (PadEditor::byAttacks); });
+        cut.addItem ("By beats", [this] { editor.slice (PadEditor::byBeats); });
+        cut.addItem ("Into equal parts", [this] { editor.slice (PadEditor::equally); });
+        m.addSubMenu ("Slice onto the pads", cut);
+    }
     if (id.isNotEmpty())
     {
         m.addSeparator();
@@ -591,7 +612,7 @@ void PadRack::showMenu (int note)
 void PadRack::load (int note)
 {
     const File last (session.preference ("padFolder"));
-    chooser = std::make_unique<FileChooser> ("Sounds for the pads", last.isDirectory() ? last : File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    chooser = std::make_unique<FileChooser> ("Sounds for the pads", last.isDirectory() ? last : File::getSpecialLocation (File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.mp3");
     chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::canSelectMultipleItems, [this, note] (const FileChooser& c)
     {
         if (const auto files = c.getResults(); ! files.isEmpty())
@@ -608,15 +629,57 @@ void PadRack::addSounds (const Array<File>& files, int note)
     choose (note);
 }
 
+void PadRack::drop (const Array<File>& files, int note)
+{
+    Array<File> sounds;
+    for (auto& f : files)
+        if (Session::isRack (f))
+            return loadPreset (f);
+        else if (Session::isSound (f))
+            sounds.add (f);
+    if (note >= 0 && ! sounds.isEmpty())
+        addSounds (sounds, note);
+}
+
+void PadRack::loadPreset (const File& f)
+{
+    const auto there = pads::of (session.doc(), rackId);
+    firstBefore = there.empty() ? String() : there.begin()->second->id;
+    loading = true;
+    session.loadRack (f, rackId);
+}
+
+void PadRack::savePreset()
+{
+    auto* rack = session.doc().find (rackId);
+    if (rack == nullptr)
+        return;
+    session.rackFolder().createDirectory();
+    chooser = std::make_unique<FileChooser> ("Save the pads as a preset", session.rackFolder().getChildFile (File::createLegalFileName (rack->str ("name")) + rackFile::extension), String ("*") + rackFile::extension);
+    chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles | FileBrowserComponent::warnAboutOverwriting, [this] (const FileChooser& c)
+    {
+        if (const auto f = c.getResult(); f != File())
+        {
+            session.saveRack (rackId, f);
+            browser.show (f.withFileExtension (rackFile::extension));
+        }
+    });
+}
+
+/** The pad under the mouse. The chosen one also over its own page and its sound. */
+int PadRack::targetAt (Point<int> p) const
+{
+    return detailArea().contains (p) || editor.getBounds().contains (p) ? chosen : noteAt (p);
+}
+
 bool PadRack::isInterestedInFileDrag (const StringArray& files)
 {
-    return std::any_of (files.begin(), files.end(), [] (auto& f) { return Session::isSound (File (f)); });
+    return std::any_of (files.begin(), files.end(), [] (auto& f) { return Session::isSound (File (f)) || Session::isRack (File (f)); });
 }
 
 void PadRack::fileDragMove (const StringArray&, int x, int y)
 {
-    const Point<int> p (x, y);
-    if (const int now = detail != nullptr && detail->getBounds().contains (p) ? chosen : noteAt (p); std::exchange (over, now) != now)
+    if (const int now = targetAt ({ x, y }); std::exchange (over, now) != now)
         repaint();
 }
 
@@ -624,13 +687,28 @@ void PadRack::fileDragExit (const StringArray&)     { over = -1; repaint(); }
 
 void PadRack::filesDropped (const StringArray& files, int x, int y)
 {
-    fileDragMove (files, x, y);
-    const int note = std::exchange (over, -1);
-    Array<File> sounds;
-    for (auto& f : files)
-        if (Session::isSound (File (f)))
-            sounds.add (File (f));
+    over = -1;
     repaint();
-    if (note >= 0)
-        addSounds (sounds, note);
+    Array<File> all;
+    for (auto& f : files)
+        all.add (File (f));
+    drop (all, targetAt ({ x, y }));
+}
+
+bool PadRack::isInterestedInDragSource (const SourceDetails& s)     { return ! PadBrowser::carried (s.description).isEmpty(); }
+
+void PadRack::itemDragMove (const SourceDetails& s)
+{
+    if (const int now = targetAt (s.localPosition); std::exchange (over, now) != now)
+        repaint();
+}
+
+void PadRack::itemDragExit (const SourceDetails&)   { over = -1; repaint(); }
+
+void PadRack::itemDropped (const SourceDetails& s)
+{
+    over = -1;
+    repaint();
+    if (! browser.getBounds().contains (s.localPosition))
+        drop (PadBrowser::carried (s.description), targetAt (s.localPosition));
 }

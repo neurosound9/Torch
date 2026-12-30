@@ -45,7 +45,7 @@ private:
     int leader = -1;
     double lastHeard = -1.0e9;
     State::Kind kind = State::Kind::none;
-    bool running = false;
+    bool running = false, ticked = false;       ///< ticked: it sends a clock at all. Some only say start and stop
     int starts = 0;
 
     std::deque<double> ticks;           ///< when the last ones came

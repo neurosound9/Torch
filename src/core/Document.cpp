@@ -41,6 +41,8 @@ const std::vector<Schema>& schemas()
             { "name",     K::text, 0, 0, 0 },
             { "scale",    K::number, 0, 32, 0 },             // Midi.h: 0 is none
             { "root",     K::number, 0, 11, 0 },
+            { "listenAt", K::text, 0, 0, 0 },                // LATENCY SHIFT LOCAL: whose computer everybody hears in one room
+            { "tracksMade", K::number, -1, 1.0e6, -1 },      // how many there have been, for the colour of the next one. -1: nobody has counted yet
             { "multiRec", K::boolean, 0, 0, 0 } } },         // any record button is for the armed tracks of everybody
 
         { "track", nullptr,
@@ -642,6 +644,9 @@ std::set<String> Document::apply (const Transaction& t)
             {
                 if (! juce::StringArray { "midi", "aux", "folder", "remote" }.contains (e.str ("kind")))
                     e.props["kind"] = "audio";
+                // a number is used up by the track that takes its colour; one that comes back or is a copy has its colour already
+                if (const auto number = nextTrackNumber (*this); e.num ("colour") == trackColour (number))
+                    entities.at (projectId).props["tracksMade"] = (double) (number + 1);
             }
             else if (hasParent (e.type) && ! parentIsValid (e.type, e.parent()))
             {
@@ -865,5 +870,32 @@ String Document::fingerprint (const std::set<String>& without) const
         out << '\n';
     }
     return out.toUTF8();
+}
+
+int trackShade (int base, int shade)
+{
+    const auto c = trackPalette[(size_t) (juce::jmax (0, base) % numTrackColours)];
+    // the wave in a clip is nearly black: even the darkest one has to stand out from it
+    constexpr double light[] { 0, 0.5, 0.26, 0, 0, 0, 0 }, part[] { 1, 1, 1, 0.87, 0.75, 0.64, 0.54 };
+    const auto n = (size_t) juce::jlimit (0, numTrackShades, shade);
+    int out = 0;
+    for (int at : { 16, 8, 0 })
+    {
+        const auto v = ((c >> at) & 255) * part[n];
+        out |= juce::roundToInt (v + (255 - v) * light[n]) << at;
+    }
+    return out;
+}
+
+double trackColour (int number)
+{
+    const auto n = juce::jmax (0, number) % (numTrackColours * (1 + numTrackShades));
+    return anyColour + trackShade (n % numTrackColours, n / numTrackColours);
+}
+
+int nextTrackNumber (const Document& d)
+{
+    const auto made = (int) d.project().num ("tracksMade");
+    return made >= 0 ? made : (int) d.tracks().size();
 }
 } // namespace nd

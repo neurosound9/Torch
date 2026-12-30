@@ -91,6 +91,12 @@ float InputShare::takeLevel (const juce::String& track)
     return 0;
 }
 
+float InputShare::getRms (const juce::String& track) const
+{
+    auto* l = find (sending, track);
+    return l != nullptr ? l->loudness.dB() : -100.0f;
+}
+
 double InputShare::getDelay (const juce::String& track) const
 {
     auto* l = find (hearing, track);
@@ -110,6 +116,7 @@ void InputShare::Lane::write (const float* left, const float* right, int numSamp
     if (std::abs (rate - at) > 0.5)
         prepare (at, VoiceLink::sampleRate, at);
     const float* both[] { left, right };
+    loudness.add (both, 2, 0, numSamples, at);
     for (int start = 0; start < numSamples; start += piece)
     {
         const auto n = juce::jmin (piece, numSamples - start);

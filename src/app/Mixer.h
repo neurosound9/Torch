@@ -48,7 +48,7 @@ private:
 class PhaseButton : public look::Button
 {
 public:
-    PhaseButton() : look::Button ({}, look::cyan, "Turns the phase of this track over, for everybody") {}
+    PhaseButton() : look::Button ({}, look::lit, "Turns the phase of this track over, for everybody") {}
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
@@ -84,15 +84,24 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    /** 0 to 1: how far up a level is shown. */
+    /** 0 to 1: how far up a level is shown, in dBFS. 0 dBFS is the top, as on the scale of IEC 60268-18. */
     static double placeOf (double db);
+    /** Where a level is inside of it. The light for what was too loud has its own place above. */
+    float yOf (double db) const                 { return light + (float) (1 - placeOf (db)) * ((float) getHeight() - light); }
+
+    /** Notes have a narrow one of their own beside the sound, so it is wider there. */
+    int widthFor (int usual) const              { return hasNotes() && hasSound() ? usual + 5 : usual; }
 
 private:
     Session& session;
     const juce::String trackId;
-    float shown = -60, peak = -60;
+    float note = 0;
+    bool hasNotes() const;
+    bool hasSound() const;
+    float shown = -60, peak = -60, rms = -60;
     double peakAt = 0;
-    bool clipped = false;
+    bool clipped = false, withPeak = true, withRms = true;
+    static constexpr float light = 6;
     void timerCallback() override;
 };
 

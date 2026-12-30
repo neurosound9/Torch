@@ -18,7 +18,7 @@ DLLEXPORT void FillCHOPPluginInfo (CHOP_PluginInfo* info)
     c.authorName->setString ("neurosound");
     c.authorEmail->setString ("");
     c.majorVersion = 1;
-    c.minorVersion = 0;
+    c.minorVersion = 1;
     c.minInputs = 0;
     c.maxInputs = 0;
 }
@@ -78,6 +78,13 @@ void TorchCHOP::setupParameters (OP_ParameterManager* m, void*)
         p.clampMins[0] = p.clampMaxes[0] = true;
         m->appendFloat (p);
     }
+    {
+        OP_StringParameter p ("Address");
+        p.label = "Address (empty: here)";
+        p.page = "TORCH";
+        p.defaultValue = "";
+        m->appendString (p);
+    }
 }
 
 void TorchCHOP::getGeneralInfo (CHOP_GeneralInfo* g, const OP_Inputs*, void*)
@@ -132,6 +139,25 @@ void TorchCHOP::choose (const OP_Inputs* in)
     in->enablePar ("Tracks", show != Show::clock);
     in->enablePar ("Controllers", show == Show::notes);
     in->enablePar ("Everynote", show == Show::notes);
+    const char* at = in->getParString ("Address");
+    if (const auto address = torchnet::plainAddress (at != nullptr ? at : ""); address != (link != nullptr ? link->address : std::string()))
+    {
+        leave();
+        link = address.empty() ? nullptr : torchnet::Link::readerFor (address);
+        torch.use (link != nullptr ? link->shown() : nullptr);
+    }
+    if (link != nullptr && show != Show::sound)
+        leave();
+    if (link != nullptr && link->state() == torchnet::Link::State::refused)
+    {
+        warning = "TORCH there is of another version. Install the plugin again.";
+        return;
+    }
+    if (link != nullptr && link->state() != torchnet::Link::State::connected)
+    {
+        warning = torchnet::notFound (link->address, "SEND TO TOUCHDESIGNER");
+        return;
+    }
     if (! torch.isThere())
     {
         warning = "TORCH does not send anything. Switch it on there: SETTINGS > TouchDesigner.";
@@ -201,6 +227,14 @@ void TorchCHOP::choose (const OP_Inputs* in)
                 for (int n = 0; n < 128; ++n)
                     add ("n" + std::to_string (n), firstNote + n);
         }
+    }
+    if (link != nullptr && show == Show::sound)
+    {
+        std::vector<int> slots;
+        for (auto& c : channels)
+            if (c.what == 0)
+                slots.push_back (c.slot);
+        link->setWanted (this, slots);
     }
     if (channels.empty())
         warning = any ? "No track in TORCH has such a name." : "TORCH does not send this. Switch it on there: SETTINGS > TouchDesigner.";

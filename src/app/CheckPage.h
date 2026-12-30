@@ -11,7 +11,7 @@ public:
 
 private:
     Session& session;
-    look::Button measure { "MEASURE THE SPEED", look::cyan, "Loads the line of one person after the other for about 15 seconds each. Better not during a recording" };
+    look::Button measure { "MEASURE THE SPEED", look::lit, "Loads the line of one person after the other for about 15 seconds each. Better not during a recording" };
     int turns = 0;
 
     /** 0, which is me, and then the others. */

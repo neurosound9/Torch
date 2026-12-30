@@ -29,7 +29,7 @@ public:
             if (i == over && usable)
             {
                 g.setColour (look::text.withAlpha (0.07f));
-                g.fillRoundedRectangle (area.toFloat(), 4);
+                g.fillRoundedRectangle (area.toFloat(), look::corner);
             }
             area.reduce (12, 6);
             const auto when = Time (r.opened);
@@ -37,7 +37,7 @@ public:
             if (r.invite.isNotEmpty())
             {
                 // somebody else's: with them, or without
-                button (g, joinIn (i), "JOIN", look::green, i == over && overPart == Part::join);
+                button (g, joinIn (i), "JOIN", look::lit, i == over && overPart == Part::join);
                 if (here)
                     button (g, copyIn (i), "MY COPY", look::text, i == over && overPart == Part::copy);
                 area.setRight (copyIn (i).getX() - 8);
@@ -113,9 +113,9 @@ private:
     static void button (Graphics& g, Rectangle<int> r, const String& text, Colour c, bool lit)
     {
         g.setColour (c.withAlpha (lit ? 0.2f : 0.06f));
-        g.fillRoundedRectangle (r.toFloat(), 3);
+        g.fillRoundedRectangle (r.toFloat(), look::corner);
         g.setColour (c.withAlpha (lit ? 1.0f : 0.8f));
-        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 3, 1);
+        g.drawRoundedRectangle (r.toFloat().reduced (0.5f), look::corner, 1);
         g.setFont (look::font (11.0f));
         g.drawText (text, r, Justification::centred);
     }
@@ -170,19 +170,19 @@ public:
         {
             auto& r = rows[(size_t) i];
             auto area = Rectangle<int> (0, i * rowHeight, getWidth(), rowHeight - 4);
-            g.setColour ((i == over ? look::text : look::green).withAlpha (0.07f));
-            g.fillRoundedRectangle (area.toFloat(), 4);
+            g.setColour ((i == over ? look::text : look::lit).withAlpha (0.07f));
+            g.fillRoundedRectangle (area.toFloat(), look::corner);
             area.reduce (12, 6);
             auto top = area.removeFromTop (18);
             const auto button = buttonIn (area.withTop (top.getY())).toFloat();
-            g.setColour (r.id == asking ? look::orange : look::green);
-            g.drawRoundedRectangle (button, 3, 1);
+            g.setColour (look::lit);
+            g.drawRoundedRectangle (button, look::corner, 1);
             g.setFont (look::font (11.0f));
             g.drawText (r.id == asking ? "CANCEL" : "JOIN", button, Justification::centred);
             g.setColour (look::text);
             g.setFont (look::font (14.0f));
             g.drawText (r.title, top.withTrimmedRight (84), Justification::centredLeft);
-            g.setColour (r.id == asking ? look::orange : look::dim);
+            g.setColour (r.id == asking ? look::lit : look::dim);
             g.setFont (look::font (11.0f, false));
             g.drawText (r.id == asking ? "Waiting until " + r.person + " presses LET IN on " + r.computer
                                        : r.person + ", on the computer " + r.computer + (r.computer == nd::thisComputer() ? " (this one)" : ""),
@@ -252,7 +252,6 @@ StartScreen::StartScreen (PropertiesFile& p) : settings (p)
     networkView.setScrollBarThickness (8);
     addAndMakeVisible (networkView);
     startTimer (250);
-    torch.set (true);
 }
 
 String StartScreen::hostPassword (PropertiesFile& p)

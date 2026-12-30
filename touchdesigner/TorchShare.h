@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #if defined (_WIN32)
  #ifndef NOMINMAX
@@ -153,8 +154,19 @@ public:
         return m->memory != nullptr ? std::move (m) : nullptr;
     }
 
+    /** Not shared with anybody: for what comes from another computer. */
+    static std::shared_ptr<Mapping> own()
+    {
+        std::shared_ptr<Mapping> m (new Mapping());
+        m->mine.reset (new Memory());
+        m->memory = m->mine.get();
+        return m;
+    }
+
     ~Mapping()
     {
+        if (mine != nullptr)
+            return;
        #if defined (_WIN32)
         if (memory != nullptr)
             UnmapViewOfFile (memory);
@@ -174,6 +186,7 @@ public:
 private:
     Mapping() = default;
     Memory* memory = nullptr;
+    std::unique_ptr<Memory> mine;
    #if defined (_WIN32)
     HANDLE handle = nullptr;
    #endif
@@ -188,6 +201,17 @@ class Reader
 {
 public:
     explicit Reader (std::string nameSuffix = {}) : suffix (std::move (nameSuffix)) {}
+
+    /** Reads this one, which stays: from another computer. nullptr: what TORCH on this computer shows. */
+    void use (std::shared_ptr<Mapping> m)
+    {
+        if (m == given)
+            return;
+        given = m;
+        memory = std::move (m);
+        looked = -1.0e9;
+        writer = 0;
+    }
 
     /** Looks for TORCH again now and then. False while there is none. */
     bool isThere()
@@ -204,7 +228,7 @@ public:
         if (t - (*memory)->alive.load() > goneAfter)
         {
             // it was closed, or it has crashed. The next one may use a new piece of memory
-            if (t - looked > 500)
+            if (t - looked > 500 && given == nullptr)
                 memory.reset();
             return false;
         }
@@ -276,19 +300,39 @@ public:
         if (written == 0 || ! s.heard.read (h) || h.rate <= 0)
             return;
         auto& p = places[slot];
-        const auto wanted = (int64_t) h.sample + (int64_t) std::llround ((now() - delay - h.due) * h.rate / 1000) - n;
-        if (! p.running || std::llabs (p.next - wanted) > (int64_t) (h.rate * 0.08))
-            p.next = wanted;
+        const auto wanted = (double) h.sample + (now() - delay - h.due) * h.rate / 1000 - n;
+        if (! p.running || std::fabs (p.next - wanted) > h.rate * 0.08)
+        {
+            p.next = std::floor (wanted);
+            p.off = 0;
+        }
         p.running = true;
+        // The clock of the sound card and the one of TouchDesigner never run quite alike. Pictures do not come evenly either, so
+        // only what stays counts, and then the sound runs a little faster or slower until it fits
+        p.off += (wanted - p.next - p.off) * std::fmin (1.0, n / (h.rate * 0.7));
+        const auto close = h.rate * 0.004;
+        p.correcting = std::fabs (p.off) > (p.correcting ? close / 4 : close);
+        const auto speed = 1 + (p.correcting ? std::fmax (-0.005, std::fmin (0.005, p.off / h.rate)) : 0.0);
+        const auto at = [&] (int c, int64_t i) { return i < 0 || i >= written || i < written - ringSize + 4096 ? 0.0f : s.ring[c][i & (ringSize - 1)]; };
         for (int i = 0; i < n; ++i)
         {
-            const auto at = p.next + i;
-            if (at < 0 || at >= written || at < written - ringSize + 4096)
-                continue;
-            left[i]  = s.ring[0][at & (ringSize - 1)];
-            right[i] = s.ring[1][at & (ringSize - 1)];
+            const auto place = p.next + i * speed;
+            const auto k = (int64_t) std::floor (place);
+            const auto f = (float) (place - (double) k);
+            for (auto [c, to] : { std::pair<int, float*> (0, left), std::pair<int, float*> (1, right) })
+            {
+                if (f == 0)
+                {
+                    to[i] = at (c, k);
+                    continue;
+                }
+                // through four neighbours
+                const auto a = at (c, k - 1), b = at (c, k), d = at (c, k + 1), e = at (c, k + 2);
+                to[i] = b + 0.5f * f * (d - a + f * (2 * a - 5 * b + 4 * d - e + f * (3 * (b - d) + e - a)));
+            }
         }
-        p.next += n;
+        p.next += n * speed;
+        p.off -= n * (speed - 1);
     }
 
     struct Keys
@@ -328,10 +372,10 @@ public:
 
 private:
     const std::string suffix;
-    std::unique_ptr<Mapping> memory;
+    std::shared_ptr<Mapping> memory, given;
     double looked = -1.0e9;
     uint64_t writer = 0, seen = 0;
-    struct Place { int64_t next = 0; bool running = false; };
+    struct Place { double next = 0, off = 0; bool running = false, correcting = false; };
     Place places[maxSlots];
     Keys notes[maxSlots];
 

@@ -85,7 +85,8 @@ public:
     /** What each MIDI device may say, whether its clock counts, and which of them are led. By the id of the device. */
     struct MidiDevice { String id, name; };
     std::vector<MidiDevice> getMidiDevices (bool outputs) const;
-    void setMidiRules (std::map<String, MidiRules> inputs, std::map<String, MidiRules> outputs);
+    /** "anyLeads": the clock of every input counts, whichever comes first. */
+    void setMidiRules (std::map<String, MidiRules> inputs, std::map<String, MidiRules> outputs, bool anyLeads = false);
 
     /** What this person does with the input of a track. Everybody records with their own sound card. */
     struct TrackInput
@@ -199,10 +200,17 @@ public:
 
     /** Peak level of a track or the master since the last call, in dB. */
     float getTrackLevel (const String& trackId);
+    /** RMS level over about 300 ms, in dB: of a track or the master, and at the input of an armed track. */
+    float getTrackRms (const String& trackId) const;
+    float getInputRms (const String& trackId) const;
+    /** The velocity of the hardest note on a MIDI track since the last call, 0 to 1. */
+    float takeHardestNote (const String& trackId);
 
     /** Ableton Link with other programs on the local network. Switching it on gives them this
         project's tempo; after that a tempo change on either side reaches the other. */
     void setLink (bool on);
+    /** Where the song is that leaves the loudspeakers, in ms, less monotonicMs(). It stays the same while the song runs straight on. */
+    std::optional<double> songAhead() const;
     bool isLinkOn() const;
     int getNumLinkPeers() const;
     std::function<void (double bpm)> onLinkTempo;
@@ -212,6 +220,10 @@ public:
 
     /** Another machine that leads over MIDI. It always listens; what comes of it is up to the caller. */
     ExternalClock& externalClock();
+    /** The same for the devices that start and stop the song. They may be others. */
+    ExternalClock& externalStarter();
+    /** Seconds from the place where the engine is to what is heard: plugins and sound card. */
+    double soundDelay() const;
     /** Plays faster or slower by some percent, tape-like, to keep up with it. */
     void setSpeed (double percent);
 
@@ -266,7 +278,7 @@ public:
     std::unique_ptr<juce::AudioIODeviceType> wrapped (std::unique_ptr<juce::AudioIODeviceType>);
 
     /** Stands in for a sound card: hands over the input and gets the output back in the same buffer. For the tests. */
-    void process (juce::AudioBuffer<float>&, juce::MidiBuffer&, double sampleRate);
+    void process (juce::AudioBuffer<float>&, juce::MidiBuffer&, double sampleRate, int outputLatency = 0);
 
     // ---- plugins
 

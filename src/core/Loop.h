@@ -48,6 +48,24 @@ struct Take
     bool whole = true;      ///< false: the last time round, which was stopped before the end of the loop
 };
 
+/** The same places in the song get what was recorded "by" seconds later in the file, as far as there is something. */
+inline std::vector<Take> shifted (std::vector<Take> all, double by, double recorded)
+{
+    for (auto& t : all)
+    {
+        t.offset += by;
+        if (t.offset < 0)
+        {
+            t.start -= t.offset;
+            t.length += t.offset;
+            t.offset = 0;
+        }
+        t.length = std::min (t.length, recorded - t.offset);
+    }
+    std::erase_if (all, [] (auto& t) { return t.length < 0.001; });
+    return all;
+}
+
 /** Cuts a recording that ran without a break into what goes into the song.
     "began": where it began, in a time that runs on without the loop. "wanted": the pieces between punching in and out,
     in the same time. Without any, all of it is wanted. */

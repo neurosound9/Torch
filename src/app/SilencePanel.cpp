@@ -161,7 +161,7 @@ bool SilencePanel::keyPressed (const KeyPress& k)
 
 void SilencePanel::paint (Graphics& g)
 {
-    look::drawPanel (g, getLocalBounds().toFloat().reduced (1), look::panel, 8);
+    look::drawPanel (g, getLocalBounds().toFloat().reduced (1), look::panel);
     g.setColour (look::text);
     g.setFont (look::font (12));
     g.drawText (clips.size() > 1 ? "CUT THE SILENCE OUT OF " + String ((int) clips.size()) + " CLIPS" : String ("CUT THE SILENCE OUT"), left, 12, 240, 18, Justification::centredLeft);

@@ -145,4 +145,17 @@ private:
 String newId();
 /** A "colour" below this is one of the usual ones, otherwise it is this plus 0xRRGGBB. */
 constexpr int anyColour = 16;
+/** The colours that new tracks get one after the other, as 0xRRGGBB. */
+constexpr int numTrackColours = 24, numTrackShades = 6;
+constexpr int trackPalette[numTrackColours]
+{
+    0xd2f45b, 0xa4ea82, 0x66e5b6, 0x5bdbe2, 0x8ea6f7, 0xb790f1, 0xef87cb, 0xff879b, 0xff9973, 0xffba67, 0xf9d673, 0xe9e87a,
+    0xbbdd75, 0x95d493, 0x78cdb2, 0x75c5d6, 0x97a6dd, 0xae98d8, 0xd893bd, 0xe7909d, 0xeb9f86, 0xe9b580, 0xe5c981, 0xd5da89
+};
+/** One of them (0 to 23) as it is, with shade 0, or in one of its six other brightnesses, 1 (lightest) to 6 (darkest). 0xRRGGBB */
+int trackShade (int base, int shade);
+/** The "colour" of the track that was made as number 0, 1, ...: the palette, then all of it in the next brightness, and after all seven from the beginning. */
+double trackColour (int number);
+/** The number that the next track gets. It is counted on in the project, also when tracks are deleted. */
+int nextTrackNumber (const Document&);
 } // namespace nd

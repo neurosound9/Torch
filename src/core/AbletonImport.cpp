@@ -294,6 +294,14 @@ struct Reader
         return true;
     }
 
+    /** What the racks of a track had besides their first chain, and what belongs to that one. */
+    struct Layers
+    {
+        std::vector<ImportedProject::Layer> all;
+        double volumeDb = 0, pan = 0;
+        ImportedProject::Zone zone;
+    };
+
     void readPads (const XmlElement& rack, const String& where, std::vector<ImportedProject::Pad>& out)
     {
         std::set<int> taken;
@@ -335,11 +343,21 @@ struct Reader
     }
 
     /** With "rack", a drum rack among them gives its pads there. */
-    void readDevices (const XmlElement* e, const String& where, bool midi, std::vector<ImportedProject::Plugin>& out, bool on = true, std::vector<ImportedProject::Pad>* rack = nullptr, double* pan = nullptr)
+    void readDevices (const XmlElement* e, const String& where, bool midi, std::vector<ImportedProject::Plugin>& out, bool on = true, std::vector<ImportedProject::Pad>* rack = nullptr, double* pan = nullptr,
+                      Layers* layers = nullptr)
     {
         const auto* devices = below (e, "Devices");
         if (devices == nullptr)
             return;
+        const auto layersBefore = layers != nullptr ? layers->all.size() : 0;
+        size_t heardByAll = 0;              // what comes after a rack with several chains works on all of them
+        const auto passOn = [&]
+        {
+            if (layers != nullptr)
+                for (auto i = layersBefore; i < layers->all.size(); ++i)
+                    for (auto k = heardByAll; k < out.size(); ++k)
+                        layers->all[i].plugins.push_back (out[k]);
+        };
         for (auto* d : devices->getChildIterator())
         {
             // older formats do not say what they are. On a MIDI track the first one makes the sound
@@ -356,6 +374,13 @@ struct Reader
                     continue;
                 }
                 const bool instrument = d->hasTagName ("InstrumentGroupDevice");
+                if (instrument && layers != nullptr && midi && ! played && (rack == nullptr || rack->empty()))
+                {
+                    readChains (*branches, where, out, plugin.on, rack, *layers);
+                    midi = midi && (rack == nullptr || rack->empty());
+                    heardByAll = out.size();
+                    continue;
+                }
                 if (branches->getNumChildElements() > 1)
                     p.skipped.add ((d->hasTagName ("DrumGroupDevice") ? "Drum rack" : "Rack") + String (" with ") + String (branches->getNumChildElements()) + " chains on \"" + where + "\""
                                    + (instrument ? ": only its first chain is there" : ": left out"));
@@ -419,6 +444,70 @@ struct Reader
             if (plugin.name.isNotEmpty())
                 out.push_back (std::move (plugin));
         }
+        passOn();
+    }
+
+    /** An instrument rack: its first chain goes on in "out" and "rack", and every other one is a layer. */
+    void readChains (const XmlElement& branches, const String& where, std::vector<ImportedProject::Plugin>& out, bool on, std::vector<ImportedProject::Pad>* rack, Layers& layers)
+    {
+        std::vector<const XmlElement*> chains;
+        for (auto* b : branches.getChildIterator())
+            if (flag (b, "MixerDevice/Speaker/Manual", true))
+                chains.push_back (b);
+        if (const int silent = branches.getNumChildElements() - (int) chains.size(); silent > 0)
+            p.skipped.add (String (silent) + (silent == 1 ? " chain" : " chains") + " of the rack on \"" + where + "\": switched off there, left out");
+
+        const auto began = layers.all.size();
+        for (size_t i = 0; i < chains.size(); ++i)
+        {
+            const auto* b = chains[i];
+            const auto volume = importing::toDb (manual (b, "MixerDevice/Volume", 1));
+            const auto pan = manual (b, "MixerDevice/Panorama");
+            const auto range = [b] (const char* what, const char* end, int usual) { return (int) number (b, String ("ZoneSettings/") + what + "/" + end, usual); };
+            const ImportedProject::Zone zone { range ("KeyRange", "Min", 0), range ("KeyRange", "Max", 127), range ("VelocityRange", "Min", 1), range ("VelocityRange", "Max", 127) };
+            const auto inside = layers.all.size();
+            double aside = 0;
+            if (i == 0)
+            {
+                readDevices (b, where, true, out, on, rack, &aside, &layers);
+                // the first of the chains further in may have been changed by them already
+                layers.volumeDb += volume;
+                layers.pan += pan + aside;
+                layers.zone = layers.zone.within (zone);
+            }
+            else
+            {
+                ImportedProject::Layer l;
+                Layers further;
+                readDevices (b, where, true, l.plugins, on, &l.pads, &aside, &further);
+                l.volumeDb = volume + further.volumeDb;
+                l.pan = pan + aside + further.pan;
+                l.zone = zone.within (further.zone);
+                if (l.pads.empty() && std::none_of (l.plugins.begin(), l.plugins.end(), [] (auto& x) { return x.instrument; }))
+                {
+                    p.skipped.add ("Chain " + String ((int) i + 1) + " of the rack on \"" + where + "\": has no instrument, left out");
+                    continue;
+                }
+                layers.all.push_back (std::move (l));
+                for (auto& x : further.all)
+                    layers.all.push_back (std::move (x));
+                // those that were found further in are below this chain's fader as well
+                for (auto k = inside + 1; k < layers.all.size(); ++k)
+                    lower (layers.all[k], volume, pan, zone);
+                continue;
+            }
+            for (auto k = inside; k < layers.all.size(); ++k)
+                lower (layers.all[k], volume, pan, zone);
+        }
+        if (const auto more = (int) (layers.all.size() - began); more > 0 && chains.size() > 1)
+            p.skipped.add ("Rack with " + String ((int) chains.size()) + " chains on \"" + where + "\": every chain is a track of its own here, with the same notes");
+    }
+
+    static void lower (ImportedProject::Layer& l, double volumeDb, double pan, const ImportedProject::Zone& zone)
+    {
+        l.volumeDb += volumeDb;
+        l.pan += pan;
+        l.zone = l.zone.within (zone);
     }
 
     //==========================================================================
@@ -448,6 +537,11 @@ struct Reader
         for (auto& path : { absolute, relative })
             if (const auto f = finder.find (path); f != File())
                 return f;
+        // a preset counts from the library that it lies in, which is some folders up
+        if (file.hasFileExtension ("adg") && relative.isNotEmpty() && ! relative.contains (".."))
+            for (auto up = file.getParentDirectory(); up != up.getParentDirectory(); up = up.getParentDirectory())
+                if (const auto f = up.getChildFile (relative); f.existsAsFile())
+                    return f;
         if (auto parts = folders (at (ref, "SearchHint/PathHint")); ! parts.isEmpty())
         {
             parts.add (name);
@@ -598,6 +692,87 @@ struct Reader
                     onTakeLanes += events->getNumChildElements();
     }
 
+    void readInstruments (const XmlElement* chain, ImportedProject::Track& t)
+    {
+        Layers layers;
+        double aside = 0;
+        readDevices (chain, t.name, t.isMidi, t.plugins, true, &t.pads, &aside, &layers);
+        t.volumeDb += layers.volumeDb;
+        t.pan = juce::jlimit (-1.0, 1.0, t.pan + layers.pan + aside);
+        t.zone = layers.zone;
+        t.layers = std::move (layers.all);
+        for (auto& l : t.layers)            // they count from the fader of the track, and that one has the first chain in it now
+        {
+            l.volumeDb -= layers.volumeDb;
+            l.pan -= layers.pan + aside;
+        }
+    }
+
+    /** "S3" is the fourth pair of the sound card, "M4" its fifth channel. */
+    static String portOf (const String& target, const char* prefix, bool pairsOnly, int* oneSide = nullptr)
+    {
+        const auto what = target.fromFirstOccurrenceOf ("/External/", false, false);
+        const int n = what.substring (1).getIntValue();
+        if (what.length() < 2 || ! what.substring (1).containsOnly ("0123456789") || n > 500)
+            return {};
+        if (what[0] == 'S')
+            return prefix + String (n * 2 + 1) + "+" + String (n * 2 + 2);
+        if (what[0] != 'M')
+            return {};
+        if (! pairsOnly)
+            return prefix + String (n + 1);
+        if (oneSide != nullptr)
+            *oneSide = n % 2 == 0 ? -1 : 1;
+        return prefix + String (n / 2 * 2 + 1) + "+" + String (n / 2 * 2 + 2);
+    }
+
+    /** "MidiIn/External.Dev:UCX II Midi Port 1{2A39-3F82-0-in-0}/4", the channel from 0, -1: all. */
+    static String deviceOf (const String& target, int& channel)
+    {
+        if (! target.contains ("/External.Dev:"))
+            return {};
+        const auto rest = target.fromFirstOccurrenceOf ("/External.Dev:", false, false);
+        channel = juce::jlimit (0, 16, rest.fromLastOccurrenceOf ("/", false, false).getIntValue() + 1);
+        const auto name = rest.upToLastOccurrenceOf ("/", false, false);
+        return (name.endsWithChar ('}') ? name.upToLastOccurrenceOf ("{", false, false) : name).trim();
+    }
+
+    void readPorts (const XmlElement& chain, ImportedProject::Track& t)
+    {
+        if (t.isFolder || t.isBus)
+        {
+            if (const auto to = portOf (text (&chain, "AudioOutputRouting/Target"), "OUT ", true); to.isNotEmpty() && to != "OUT 1+2")
+                p.skipped.add ("\"" + t.name + "\": went to " + to + " of the sound card, choose that at AUDIO OUT");
+            return;
+        }
+        auto& ports = t.ports;
+        ports.monitored = (int) number (&chain, "MainSequencer/MonitoringEnum", 1) == 0;
+        if (t.isMidi)
+        {
+            ports.midiIn = deviceOf (text (&chain, "MidiInputRouting/Target"), ports.channelIn);
+            ports.midiOut = deviceOf (text (&chain, "MidiOutputRouting/Target"), ports.channelOut);
+            ports.channelOut = juce::jmax (1, ports.channelOut);
+        }
+        else
+        {
+            const auto from = text (&chain, "AudioInputRouting/Target");
+            ports.audioIn = portOf (from, "IN ", false);
+            if (from.startsWith ("AudioIn/Track.") || from.startsWith ("AudioIn/GroupTrack"))
+                p.skipped.add ("\"" + t.name + "\": listened to another track, here it has an input of the sound card");
+        }
+        int side = 0;
+        ports.audioOut = portOf (text (&chain, "AudioOutputRouting/Target"), "OUT ", true, &side);
+        if (side != 0)
+        {
+            t.pan = side;
+            for (auto& l : t.layers)
+                l.pan = 0;
+            t.automation.erase ("pan");
+            p.skipped.add ("\"" + t.name + "\": went to output " + String (ports.audioOut.substring (4).getIntValue() + (side > 0 ? 1 : 0)) + " alone, here it is " + ports.audioOut
+                           + " with the pan fully to the " + (side < 0 ? "left" : "right"));
+        }
+    }
+
     //==========================================================================
     void readTracks (const XmlElement* set)
     {
@@ -675,7 +850,8 @@ struct Reader
             if (auto* midiOut = at (chain, "MidiOutputRouting"); t.isMidi && midiOut != nullptr && text (midiOut, "Target").startsWith ("MidiOut/Track."))
                 p.skipped.add ("\"" + t.name + "\": played the instrument of another track");
 
-            readDevices (chain->getChildByName ("DeviceChain"), t.name, t.isMidi, t.plugins, true, &t.pads);
+            readInstruments (chain->getChildByName ("DeviceChain"), t);
+            readPorts (*chain, t);
             readClips (x, t);
         }
 
@@ -696,11 +872,12 @@ struct Reader
 };
 } // namespace
 
-bool importing::readAbleton (const File& als, ImportedProject& p)
+/** The XML of a set or a preset. */
+static std::unique_ptr<XmlElement> unpackAbleton (const File& als)
 {
     juce::FileInputStream in (als);
     if (! in.openedOk())
-        return false;
+        return {};
     String text;
     if (in.readByte() == 0x1f)
     {
@@ -712,7 +889,89 @@ bool importing::readAbleton (const File& als, ImportedProject& p)
     {
         text = als.loadFileAsString();      // some tools leave it unpacked
     }
-    const auto xml = juce::parseXML (text);
+    return juce::parseXML (text);
+}
+
+/** In a preset the chains of a rack stand beside it, each in a wrapping of its own. This gives the device as it stands in a set. */
+static std::unique_ptr<XmlElement> deviceOfPreset (const XmlElement& preset, int depth = 0)
+{
+    const auto* device = preset.getChildByName ("Device");
+    device = device != nullptr ? device->getFirstChildElement() : nullptr;
+    if (device == nullptr || depth > 8)
+        return {};
+    auto out = std::make_unique<XmlElement> (*device);
+    const auto* chains = preset.getChildByName ("BranchPresets");
+    if (chains == nullptr)
+        return out;
+
+    // an instrument rack in which every chain has one key of its own is a rack of drums as well
+    std::set<int> keys;
+    bool single = out->hasTagName ("InstrumentGroupDevice");
+    for (auto* c : chains->getChildIterator())
+    {
+        const auto low = (int) number (c, "ZoneSettings/KeyRange/Min", -1), high = (int) number (c, "ZoneSettings/KeyRange/Max", -2);
+        single = single && low == high && low >= 0 && low < 128;
+        keys.insert (low);
+    }
+    single = single && keys.size() > 1;
+    const bool drums = single || out->hasTagName ("DrumGroupDevice");
+    if (single)
+        out->setTagName ("DrumGroupDevice");
+
+    if (auto* old = out->getChildByName ("Branches"))
+        out->removeChildElement (old, true);
+    auto* branches = out->createNewChildElement ("Branches");
+    const auto put = [] (XmlElement* into, const char* name, const String& value) { into->createNewChildElement (name)->setAttribute ("Value", value); };
+    for (auto* c : chains->getChildIterator())
+    {
+        auto* b = branches->createNewChildElement (drums ? "DrumBranch" : "InstrumentBranch");
+        put (b->createNewChildElement ("Name"), "EffectiveName", text (c, "Name"));
+        put (b, "Color", text (c, "DocumentColorIndex", text (c, "Color", "-1")));
+        auto* info = b->createNewChildElement ("BranchInfo");
+        const auto key = (int) number (c, "ZoneSettings/KeyRange/Min");
+        put (info, "ReceivingNote", single ? String (128 - key) : text (c, "ZoneSettings/ReceivingNote", "0"));
+        put (info, "SendingNote", single ? String (key) : text (c, "ZoneSettings/SendingNote", "60"));
+        put (info, "ChokeGroup", text (c, "ZoneSettings/ChokeGroup", "0"));
+        auto* mixer = b->createNewChildElement ("MixerDevice");
+        if (auto* wrapped = c->getChildByName ("MixerPreset"); wrapped != nullptr && wrapped->getFirstChildElement() != nullptr)
+            if (const auto m = deviceOfPreset (*wrapped->getFirstChildElement(), depth + 1))
+                for (auto* e : m->getChildIterator())
+                    mixer->addChildElement (new XmlElement (*e));
+        auto* devices = b->createNewChildElement ("DeviceChain")->createNewChildElement ("Devices");
+        if (auto* inside = c->getChildByName ("DevicePresets"))
+            for (auto* d : inside->getChildIterator())
+                if (auto made = deviceOfPreset (*d, depth + 1))
+                    devices->addChildElement (made.release());
+    }
+    return out;
+}
+
+bool importing::readAbletonRack (const File& adg, ImportedProject& p)
+{
+    p = {};
+    p.program = "Ableton Live";
+    const auto xml = unpackAbleton (adg);
+    const auto* preset = xml != nullptr && xml->hasTagName ("Ableton") ? xml->getFirstChildElement() : nullptr;
+    auto device = preset != nullptr ? deviceOfPreset (*preset) : nullptr;
+    if (device == nullptr)
+        return false;
+    XmlElement chain ("DeviceChain");
+    chain.createNewChildElement ("Devices")->addChildElement (device.release());
+
+    Reader r (adg, p);
+    ImportedProject::Track t;
+    t.name = adg.getFileNameWithoutExtension();
+    t.isMidi = true;
+    r.readInstruments (&chain, t);
+    if (t.pads.empty() && t.plugins.empty())
+        return false;
+    p.tracks.push_back (std::move (t));
+    return true;
+}
+
+bool importing::readAbleton (const File& als, ImportedProject& p)
+{
+    const auto xml = unpackAbleton (als);
     const auto* set = xml != nullptr && xml->hasTagName ("Ableton") ? xml->getChildByName ("LiveSet") : nullptr;
     if (set == nullptr)
         return false;

@@ -34,6 +34,8 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - **Remote tracks** stream live playing or a full mix, in a low-latency or a high-quality mode
 - **Live MIDI:** play a keyboard for everyone in the session; the notes run through the track's plugin on each person's own computer
 - **MULTI REC:** one REC button starts recording for everyone at once
+- **OFFER MY VIEW:** hand your own view to those working in FULL COOP, each accepts or declines
+- **LATENCY SHIFT LOCAL:** when several computers in one room record and one is heard, takes are put where they sounded to the player
 - Change the inputs and outputs of a colleague's sound card, after they allow it, and run a connection check before the session
 - Take tracks, clips and plugins from your own variant of the project into the shared one
 - Built-in voice chat with neural noise removal, text chat with files, camera and screen sharing
@@ -48,8 +50,9 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - Pencil for automation, tempo and the waveform itself, down to single samples; source files are never altered
 - Warp with tempo detection, hits to grid, markers and three stretch modes, plus transposition
 - Six-band EQ on every clip, silence removal, consolidate
-- **Pad Rack:** drum pads with a sampler, choke groups and a mixer channel per pad
+- **NeuroRack:** drum pads with a sampler, slicing, choke groups, saved rack presets and a mixer channel per pad
 - Computer keyboard as a MIDI input, `.mid` export
+- Bars, time and samples rulers, a selection length field
 - MIDI editor with velocity and controller lanes, quantise with swing, scale view and note retrigger
 - Tempo curve, markers, grid down to 1/64 with triplets and dotted values
 - Key layouts modelled on Pro Tools, Reaper, Studio One, FL Studio and Ableton Live, all remappable
@@ -61,21 +64,25 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - ARA 2 for plugins such as Melodyne
 - Folders that act as buses, aux tracks, pre and post fader sends, groups, routing matrix, multiple hardware outputs
 - Automation of volume, pan, sends and plugin parameters, with live writing
+- Level meters in dBFS with PEAK, RMS or both; 24 track colours in six brightnesses, track numbers
+- Routing of audio, MIDI and OSC in one window; inputs, outputs and monitoring are saved with the project per computer
 - Sidechain for plugins that have the input
-- MIDI Clock output per device, OSC in and out, and a TouchDesigner plugin that receives sound, notes and mixer state
+- MIDI Clock and start/stop per device, OSC in and out with learn and THRU, and TouchDesigner plugins for sound, data and video
 - Track freeze, MIDI mapping, Ableton Link, and following external MIDI Clock and MTC
 - Rendering of mix, tracks and buses to WAV, FLAC or MP3, with LUFS or peak targets and a true-peak report
 
 ## TouchDesigner
 
-TORCH feeds TouchDesigner on the same computer directly, so visuals can follow the session without OSC setup or virtual sound cards:
+TORCH feeds TouchDesigner on the same computer or on another one in the same network, without OSC setup, NDI or virtual sound cards:
 
 - the sound of every track and the master, up to 64 tracks
 - notes and controllers
 - bar and position
 - volume, pan, mute and solo
 
-Open **SETTINGS > TouchDesigner...**, press **INSTALL PLUGIN**, restart TouchDesigner, press **SEND TO TOUCHDESIGNER** in TORCH and add the **Torch** CHOP. Details are in the [manual](docs/MANUAL.md#touchdesigner). The plugin's source is in [touchdesigner/](touchdesigner/).
+In the other direction, the **TORCH Video** TOP sends a picture from TouchDesigner into the video chat of the session, up to 1280 by 720 at 30 frames per second.
+
+Open **SETTINGS > TouchDesigner...**, press **INSTALL PLUGIN**, restart TouchDesigner, press **SEND TO TOUCHDESIGNER** in TORCH and add the **TORCH** CHOP. For another computer switch on **NETWORK**; the connection has no password, so use it only in your own network. Details are in the [manual](docs/MANUAL.md#touchdesigner). The plugins' source is in [touchdesigner/](touchdesigner/).
 
 ## Moving projects
 
@@ -101,7 +108,7 @@ The source also contains a build script for macOS 11 and newer. Ready-made build
 
 ## Installation
 
-1. Download `TORCH-0.34.0-Windows.zip` from [Releases](../../releases).
+1. Download `TORCH-0.36.0-Windows.zip` from [Releases](../../releases).
 2. Unpack it and start `TORCH.exe`. There is no installer.
 3. If Windows Firewall asks, allow TORCH on your private network so that others can find your project.
 
@@ -112,7 +119,7 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 | `TORCH.exe` | The DAW |
 | `TORCHLink.exe` | The internet connection, started by TORCH when needed |
 | `TORCHServer.exe` | Optional: keeps a project available on an always-on computer |
-| `TORCH-TouchDesigner.dll` | Optional: the plugin for TouchDesigner |
+| `TORCH-TouchDesigner.dll`, `TORCH-TouchDesigner-Video.dll` | Optional: the plugins for TouchDesigner |
 
 ## First session
 
@@ -120,13 +127,13 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 2. Click the torch at the top right and choose **Copy the invite**.
 3. Your partner pastes it on the start screen and presses **JOIN**.
 
-An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; 0.34 does not share a session with older versions. Projects from 0.30 and newer open.
+An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version; One session can have 0.35 and 0.36; older versions need to be updated. Projects from 0.30 and newer open.
 
 **Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md)
 
 ## Good to know
 
-- TORCH is at version 0.34 and under active development. Keep backups of important work.
+- TORCH is at version 0.36 and under active development. Keep backups of important work.
 - The project is reachable while the host has it open, or permanently through `TORCHServer`.
 - Audio is computed 150 ms ahead so that heavy plugins do not interrupt playback. The buffer is bypassed on record-ready tracks.
 - Direct connections depend on both networks. Through a relay, edits work normally but large files are slow.
@@ -144,6 +151,6 @@ Copyright © 2026 Vladyslav Rybalkin (neurosound).
 
 TORCH is licensed under the [GNU General Public License, version 3 or later](LICENSE). It comes **without any warranty**, and the author is not liable for damages arising from its use, to the extent permitted by applicable law; see sections 15 to 17 of the licence. The components it is built on are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-The TouchDesigner plugin in [touchdesigner/](touchdesigner/) is a separate program that shares no code with TORCH. It is under the MIT licence, except the files in `touchdesigner/derivative`, which belong to Derivative Inc. and are under their Shared Use License; see [touchdesigner/LICENSE.txt](touchdesigner/LICENSE.txt).
+The TouchDesigner plugins in [touchdesigner/](touchdesigner/) are separate programs that share no code with TORCH. They are under the MIT licence, except the files in `touchdesigner/derivative` (Derivative Inc., Shared Use License) and `touchdesigner/stb` (Sean Barrett, public domain or MIT); see [touchdesigner/LICENSE.txt](touchdesigner/LICENSE.txt). The interface fonts Space Grotesk, Geist Mono and IBM Plex Mono are under the SIL Open Font License 1.1, see [resources/fonts](resources/fonts).
 
 Pro Tools, Reaper, Ableton Live, Studio One, FL Studio, Cubase, TouchDesigner, ChatGPT, Claude, Melodyne and other product names are trademarks of their owners. They are mentioned only to describe compatibility; TORCH is not affiliated with or endorsed by them. VST and ASIO are trademarks of Steinberg Media Technologies GmbH.

@@ -8,7 +8,8 @@ struct MidiRules
 {
     enum Kind { notes = 1, controls = 2, bend = 4, aftertouch = 8, programs = 16, everything = 31 };
 
-    bool sync = false;              ///< an input: only its clock leads. An output: it gets the clock of the song
+    bool sync = false;              ///< an input: its clock leads. An output: it gets the clock of the song
+    bool start = false;             ///< an input: it starts and stops the song. An output: the song starts and stops it
     double offset = 0;              ///< ms, later if positive
     int passes = everything;        ///< Kinds
     static constexpr double farthest = 500;
@@ -34,6 +35,7 @@ struct MidiRules
     {
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty ("sync", sync);
+        o->setProperty ("start", start);
         o->setProperty ("offset", offset);
         o->setProperty ("passes", passes);
         return juce::var (o.get());
@@ -42,6 +44,7 @@ struct MidiRules
     {
         MidiRules r;
         r.sync = v["sync"];
+        r.start = v.hasProperty ("start") ? (bool) v["start"] : r.sync;     // up to 0.34 one tick meant both
         r.offset = juce::jlimit (-farthest, farthest, (double) v["offset"]);
         r.passes = v.hasProperty ("passes") ? (int) v["passes"] & everything : (int) everything;
         return r;

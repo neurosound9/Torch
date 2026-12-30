@@ -2,6 +2,7 @@
 #include "../core/Pads.h"
 #include "../engine/PluginState.h"
 #include "../core/Freeze.h"
+#include "../net/RackFile.h"
 #include "../core/Routing.h"
 #include "../aaf/AafExport.h"
 
@@ -24,6 +25,13 @@ File Session::projectsFolder (PropertiesFile& p)
     return File::isAbsolutePath (chosen) ? File (chosen) : usualProjectsFolder();
 }
 
+void ViewState::toggle (Unit u)
+{
+    auto& on = u == Unit::bars ? bars : u == Unit::time ? seconds : samples;
+    if (! on || numRulers() > 1)
+        on = ! on;
+}
+
 var ViewState::toVar() const
 {
     const auto list = [] (const std::set<String>& ids) { Array<var> a; for (auto& id : ids) a.add (id); return var (a); };
@@ -33,8 +41,8 @@ var ViewState::toVar() const
             heights->setProperty (id, h);
     return message ("v", { { "heights", var (heights) }, { "zoom", pixelsPerBeat }, { "first", firstBeat }, { "waves", waveZoom }, { "inserts", showInserts }, { "sends", showSends }, { "routing", showOutput }, { "group", showGroup },
                            { "levels", showLevels }, { "comments", showComments }, { "phase", showPhase }, { "master", showMaster },
-                           { "rec", showArm }, { "monitor", showMonitor }, { "input", showInput }, { "mixInput", mixInput }, { "mixRec", mixArm }, { "mixMonitor", mixMonitor }, { "mixInserts", mixInserts }, { "mixSends", mixSends }, { "mixRouting", mixOutput }, { "mixGroup", mixGroup }, { "mixComments", mixComments }, { "mixPhase", mixPhase }, { "mixDelay", mixDelay }, { "size", trackSize },
-                           { "seconds", seconds }, { "closed", list (closedFolders) }, { "hidden", list (hiddenTracks) } });
+                           { "rec", showArm }, { "monitor", showMonitor }, { "input", showInput }, { "mixInput", mixInput }, { "mixRec", mixArm }, { "mixMonitor", mixMonitor }, { "mixInserts", mixInserts }, { "mixSends", mixSends }, { "mixRouting", mixOutput }, { "mixGroup", mixGroup }, { "mixComments", mixComments }, { "mixPhase", mixPhase }, { "mixDelay", mixDelay }, { "mixPeak", mixPeak }, { "mixRms", mixRms }, { "size", trackSize },
+                           { "seconds", seconds && ! bars }, { "bars", bars }, { "time", seconds }, { "samples", samples }, { "closed", list (closedFolders) }, { "hidden", list (hiddenTracks) } });
 }
 
 ViewState ViewState::fromVar (const var& v)
@@ -65,8 +73,13 @@ ViewState ViewState::fromVar (const var& v)
     s.mixComments = v["mixComments"];
     s.mixPhase = v["mixPhase"];
     s.mixDelay = v.getProperty ("mixDelay", true);
+    s.mixPeak = v.getProperty ("mixPeak", true);
+    s.mixRms = v.getProperty ("mixRms", true) || ! s.mixPeak;
     s.trackSize = jlimit (0, 2, (int) v["size"]);
-    s.seconds = v["seconds"];
+    // up to 0.35.1 it was one of two
+    s.seconds = v.getProperty ("time", v["seconds"]);
+    s.samples = v["samples"];
+    s.bars = v.getProperty ("bars", ! s.seconds) || (! s.seconds && ! s.samples);
     if (auto* h = v["heights"].getDynamicObject())
         for (auto& p : h->getProperties())
             s.trackHeights[p.name.toString()] = jlimit (40, 700, (int) p.value);
@@ -159,6 +172,13 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
         session->setInternet (true);
 
     step ("Starting the sound card");
+    if (const auto fresh = DeviceGuard::get().remember (props.getFile().getSiblingFile (props.getFile().getFileNameWithoutExtension() + " devices.json")); ! fresh.empty())
+    {
+        StringArray names;
+        for (auto& d : fresh)
+            names.addIfNotAlreadyThere (d.name.isNotEmpty() ? d.name : d.type);
+        session->showMessage ("THE LAST TIME TORCH DID NOT GET PAST THE DRIVER OF " + names.joinIntoString (", ").toUpperCase() + ", SO IT IS LEFT OUT NOW. SETTINGS > AUDIO DEVICES > RETRY", 15000);
+    }
     if (auto xml = props.getXmlValue ("dawDevice"))
         session->audio->devices().initialise (256, 2, xml.get(), true);
 
@@ -173,6 +193,7 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
     session->shared->onOverruled  = [raw] { raw->showMessage ("HOST CHANGED THIS AT THE SAME TIME. YOUR EDIT WAS CANCELLED"); };
     session->shared->onView       = [raw] { raw->viewCame(); };
     session->shared->onPlace      = [raw] { raw->placeCame(); };
+    session->shared->onModes      = [raw] { raw->modesCame(); };
     session->shared->onLive       = [raw] (int from, auto& key, auto& data) { raw->liveCame (from, key, data); };
     session->shared->onTrackLost  = [raw] (auto& track, auto& by) { raw->trackLost (track, by); };
     session->shared->onProject    = [raw] { raw->projectCame(); };
@@ -185,10 +206,6 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
     session->audio->onLinkPlay    = [raw] (bool p) { if (p != raw->isPlaying()) { if (p) raw->play(); else raw->stop(); } };
 
     session->audio->setClickSettings (ClickSettings::fromVar (JSON::parse (props.getValue ("click"))));
-    if (const auto outputs = JSON::parse (props.getValue ("outputs")); auto* o = outputs.getDynamicObject())
-        for (auto& p : o->getProperties())
-            session->chosenOutputs[p.name.toString()] = p.value.toString();
-    session->audio->setOutputs (session->chosenOutputs);
     session->readRecordModes();
     session->readLiveSettings();
     if (const auto v = JSON::parse (props.getValue ("view")); v.hasProperty ("mixPhase"))
@@ -196,8 +213,9 @@ std::unique_ptr<Session> Session::open (Settings s, PropertiesFile& props, Strin
     if (folder->isOpen())
         session->folderChanged();
     session->grid = props.getDoubleValue ("grid", 1.0);
-    session->place.returns = session->preference ("onStop") == "return";
-    session->place.scroll = session->preference ("scroll").isEmpty() ? 1 : jlimit (0, 2, session->preference ("scroll").getIntValue());
+    session->modes.returns = session->preference ("onStop") == "return";
+    session->modes.pointer = session->preference ("pointer") == "on";
+    session->modes.scroll = session->preference ("scroll").isEmpty() ? 1 : jlimit (0, 2, session->preference ("scroll").getIntValue());
     for (auto [key, pencil] : { std::pair ("pencil", &session->lastPencil), std::pair ("lanePencil", &session->lanePencil) })
         if (const auto shape = session->preference (key).getIntValue(); shape > 0 && shape <= (int) Pencil::triangle)
             *pencil = (Pencil) shape;
@@ -241,6 +259,8 @@ void Session::folderChanged()
     readers.clear();
     strokes.clear();
 
+    setupRead = false;
+
     // how this project looked here the last time
     if (const auto v = JSON::parse (viewFile()); v.hasProperty ("mixPhase"))
         view = ViewState::fromVar (v);
@@ -261,6 +281,7 @@ void Session::projectCame()
 
     keepCopy (true);                    // of the project that was open until now
     keepView();
+    keepSetup();
     copyFile = File();
     toldMissing = -1;
     lookedAt = -1;
@@ -463,6 +484,7 @@ Session::~Session()
     importers.removeAllJobs (true, 60000);
     keepCopy (true);
     keepView();
+    keepSetup();
     keepHistory();
     if (server != nullptr)
         openMark().deleteFile();
@@ -556,13 +578,11 @@ void Session::play()
 
 void Session::setPointer (bool on)
 {
-    setPreference ("pointer", on ? "on" : "");
-    if (! on)
-    {
-        pointerAt.reset();
-        if (const auto l = std::exchange (loopLater, std::nullopt))
-            setLoop (*l);
-    }
+    if (mayNot())
+        return;
+    auto now = modes;
+    now.pointer = on;
+    changeModes (now);
     showMessage (on ? "WHILE IT PLAYS, A CLICK ONLY MOVES THE POINTER. THE NEXT START BEGINS THERE" : "WHILE IT PLAYS, A CLICK GOES THERE AT ONCE", 3000);
     sendChangeMessage();
 }
@@ -626,7 +646,7 @@ void Session::playFrom (double beat)
 
 void Session::stop()
 {
-    if (! place.returns || ! isPlaying() || counting.on)
+    if (! modes.returns || ! isPlaying() || counting.on)
         return stopAt (getBeat());
     if (recordWanted || audio->isRecording())
     {
@@ -645,7 +665,7 @@ void Session::followSelectionEnd()
     else if (playUntil && getBeat() >= *playUntil)
     {
         const auto end = *std::exchange (playUntil, std::nullopt);
-        stopAt (place.returns ? playedFrom : end);
+        stopAt (modes.returns ? playedFrom : end);
     }
     if (returnTo && ! isPlaying() && ! recordWanted && ! audio->isRecording())
         locate (*std::exchange (returnTo, std::nullopt));
@@ -670,10 +690,10 @@ void Session::setReturning (bool on)
 {
     if (mayNot())
         return;
-    place.returns = on;
-    setPreference ("onStop", on ? "return" : "");
+    auto now = modes;
+    now.returns = on;
+    changeModes (now);
     showMessage (on ? "WHEN IT STOPS, THE LINE GOES BACK TO WHERE PLAYING BEGAN" : "WHEN IT STOPS, THE LINE STAYS THERE", 2500);
-    placeChanged();
     sendChangeMessage();
 }
 
@@ -681,10 +701,10 @@ void Session::setScrolling (int how)
 {
     if (mayNot())
         return;
-    place.scroll = how;
-    setPreference ("scroll", String (how));
+    auto now = modes;
+    now.scroll = how;
+    changeModes (now);
     showMessage (how == 0 ? "THE VIEW STAYS WHILE IT PLAYS" : how == 1 ? "THE VIEW TURNS THE PAGE WHILE IT PLAYS" : "THE LINE STAYS IN ITS PLACE, THE SONG MOVES", 2500);
-    placeChanged();
     sendChangeMessage();
 }
 
@@ -918,6 +938,8 @@ void Session::documentChanged (const std::set<String>& ids)
         knownTempo = doc().tempo();
         lastCheck = 0;
     }
+    if (std::erase_if (solo, [this] (auto& t) { return doc().find (t) == nullptr; }) > 0 && rendering == nullptr)
+        audio->setSolo (solo);          // a solo that nobody sees would silence everything
     fetchFrozen();
     sync();
     sendChangeMessage();
@@ -925,34 +947,105 @@ void Session::documentChanged (const std::set<String>& ids)
 
 void Session::setLink (bool on)
 {
-    if (on)
-        setExternal (false);            // only one can lead
+    if (on && external)
+        return showMessage ("ONLY ONE CAN LEAD. SWITCH EXT > MIDI OFF FIRST", 7000);
     audio->setLink (on);
     sendChangeMessage();
 }
 
-void Session::setExternal (bool on)
+/** From the ticks in MIDI DEVICES. */
+void Session::lookWhoLeads()
 {
-    if (on == external)
+    String tempo, start;
+    for (auto& [id, r] : midiIn)
+    {
+        if (r.sync)     tempo = id;
+        if (r.start)    start = id;
+    }
+    if (tempo.isNotEmpty() || start.isNotEmpty())
+        anyMidi = false;
+    else if (anyMidi)
+        tempo = start = byAnyMidi;
+    if (tempo.isEmpty() && start.isEmpty() && osc != nullptr && osc->isOn())
+        for (auto& r : osc->rows())
+            if (r.in && r.kind == OscRow::clock)
+                tempo = start = byOsc;
+    if (tempo == leadsTempo && start == leadsStart)
         return;
-    if (on && audio->isLinkOn())
-        audio->setLink (false);
-    external = on;
-    lead = {};
+    leadsTempo = tempo;
+    leadsStart = start;
+    external = tempo.isNotEmpty() || start.isNotEmpty();
+    if (external && audio->isLinkOn())
+        audio->setLink (false);         // only one can lead
+    lead = starter = {};
     leadStarts = -1;
     leadTempo = leadTempoSince = 0;
     audio->setSpeed (leadSpeed = 0);
-    if (on)
-        showMessage ("TORCH FOLLOWS MIDI CLOCK OR TIMECODE FROM ANY MIDI INPUT", 5000);
+    sendChangeMessage();
+}
+
+/** The button: the same as SYNC and START/STOP at the input that had them last, or at any. */
+void Session::setMidiSync (bool on)
+{
+    if (on == isMidiSync())
+        return;
+    if (on && externalTakenBy().isNotEmpty())
+        return showMessage (externalTakenBy().toUpperCase() + " HAS EXTERNAL SYNC ON", 5000);
+    if (! on)
+    {
+        // what was ticked comes back with the next click
+        DynamicObject::Ptr was = new DynamicObject();
+        auto rules = midiIn;
+        for (auto& [id, r] : rules)
+            if (r.sync || r.start)
+            {
+                was->setProperty (id, String (r.sync ? "s" : "") + (r.start ? "t" : ""));
+                r.sync = r.start = false;
+                setMidiRules (false, id, r);
+            }
+        setPreference ("midiSyncWas", JSON::toString (var (was.get()), true));
+        anyMidi = false;
+    }
+    else
+    {
+        bool found = false;
+        const auto was = JSON::parse (preference ("midiSyncWas"));
+        const auto here = audio->getMidiDevices (false);
+        for (auto& d : here)
+            if (const auto what = was[Identifier (d.id.isEmpty() ? "-" : d.id)].toString(); what.isNotEmpty())
+            {
+                auto r = midiRules (false, d.id);
+                r.sync = r.sync || what.contains ("s");
+                r.start = r.start || what.contains ("t");
+                setMidiRules (false, d.id, r);
+                found = true;
+            }
+        if (! found)
+        {
+            anyMidi = true;
+            showMessage ("TORCH FOLLOWS MIDI CLOCK OR TIMECODE FROM ANY MIDI INPUT", 5000);
+        }
+    }
+    audio->setMidiRules (midiIn, midiOut, anyMidi);
+    lookWhoLeads();
     sendChangeMessage();
 }
 
 String Session::externalText() const
 {
     using Kind = ExternalClock::State::Kind;
-    if (! external || lead.kind == Kind::none)      return "MIDI";
-    if (lead.kind == Kind::timecode)                return "MIDI MTC";
-    return lead.bpm > 0 ? "MIDI " + String (ExternalClock::tidy (lead.bpm), 1) : String ("MIDI ...");
+    if (lead.kind == Kind::timecode)                return "MTC";
+    if (leadsTempo.isEmpty())                       return "START/STOP";
+    return lead.bpm > 0 ? String (ExternalClock::tidy (lead.bpm), 1) + " BPM" : String ("... BPM");
+}
+
+String Session::externalTakenBy() const
+{
+    if (follows())
+        for (auto& o : shared->getOthers())
+            if (o.beat < 0 && (! external || o.id < shared->myId()) && healthOf (o.id).leads)
+                return o.name;
+    return {};
 }
 
 double Session::leadBeat() const
@@ -964,16 +1057,38 @@ void Session::followExternal()
 {
     if (! external || rendering != nullptr)
         return;
+    if (externalTakenBy().isNotEmpty())
+    {
+        if (isExternalHeard())
+        {
+            lead = starter = {};
+            audio->setSpeed (leadSpeed = 0);
+            sendChangeMessage();
+        }
+        return;
+    }
     const auto now = monotonicMs();
-    const auto before = lead;
-    lead = audio->externalClock().at (now);
-    if (const auto by = std::find_if (midiIn.begin(), midiIn.end(), [] (auto& r) { return r.second.sync; }); by != midiIn.end() && lead.running)
-        lead.at -= by->second.offset / 1000 * (lead.kind == ExternalClock::State::Kind::clock ? jmax (0.0, lead.bpm) / 60 : 1.0);
+    const auto before = lead, startedBefore = starter;
+    const bool byNet = leadsTempo == byOsc;
+    const auto program = byNet ? osc->leader (now, leadHasPlace) : ExternalClock::State();
+    const bool whole = isExternalWhole();
+    starter = whole || leadsStart.isEmpty() ? ExternalClock::State() : byNet ? program : audio->externalStarter().at (now);
+    lead = leadsTempo.isEmpty() ? ExternalClock::State() : byNet ? program : audio->externalClock().at (now);
+    if (whole && lead.running)          // what is heard here belongs to what is heard there
+        lead.at += (audio->soundDelay() - (byNet ? 0.0 : midiRules (false, leadsTempo).offset / 1000)) * (lead.kind == ExternalClock::State::Kind::clock ? (lead.bpm > 0 ? lead.bpm : doc().tempo().bpmAt (lead.at)) / 60 : 1.0);
     if (before.kind != lead.kind || before.running != lead.running || std::abs (before.bpm - lead.bpm) > 0.04)
         sendChangeMessage();
+    if (starter.starts != startedBefore.starts || starter.running != startedBefore.running)
+    {
+        // it only starts and stops: from where the line stands
+        if (starter.running && ! startedBefore.running && ! isPlaying())
+            play();
+        else if (! starter.running && startedBefore.running && isPlaying())
+            stop();
+    }
     if (lead.kind == ExternalClock::State::Kind::none)
     {
-        if (before.running && isPlaying())
+        if (whole && before.running && isPlaying())
             stop();                                 // the cable was pulled out
         return;
     }
@@ -992,6 +1107,12 @@ void Session::followExternal()
             setBpm (bpm);
     }
 
+    if (! whole)
+    {
+        if (lead.kind == ExternalClock::State::Kind::timecode && std::exchange (leadStarts, lead.starts) != lead.starts && ! isPlaying())
+            locate (leadBeat());
+        return;
+    }
     if (leadStarts != lead.starts || before.running != lead.running)
     {
         leadStarts = lead.starts;
@@ -1077,6 +1198,18 @@ void Session::updateEngineTransport()
     {
         audio->setLoop (engineLoop = loop);
         punches.clear();
+        // Nobody has to be kept in time with: it begins exactly there, not some ms later
+        if (follows() ? shared->getOthers().empty() && ! recordWanted : true)
+            if (const auto passed = follows() ? shared->serverNow() - shared->transport().at : now - localSince; passed >= 0 && passed < 60)
+            {
+                if (follows())
+                {
+                    lateBy = passed;
+                    lateSince = { shared->transport().at, shared->transport().beat };
+                }
+                else
+                    localSince = now;
+            }
         const bool atStart = ! loop.isActive() || std::abs (getBeat() - loop.from) < 0.25;
         if (recordWanted)
             beginRecording();
@@ -1288,7 +1421,7 @@ void Session::midiCame (const MidiMessage& m)
         return;
     if (isObserver())
         return;
-    if (mapping)
+    if (mapping && picked == nullptr)
     {
         const auto source = ControlMap::sourceOf (m);
         if (nextToMap.key.isEmpty() || ! source)
@@ -1368,13 +1501,28 @@ void Session::setMapping (bool on)
     if (mapping == on)
         return;
     mapping = on;
+    picked = nullptr;
     nextToMap = {};
     showMessage (on ? "MIDI MAPPING: CLICK A CONTROL, THEN MOVE A KNOB OR PRESS A KEY" : "", on ? 1.0e9 : 0);
     sendChangeMessage();
 }
 
+void Session::pickControl (std::function<void (const automation::Target&)> chosen)
+{
+    setMapping (true);
+    picked = std::move (chosen);
+    showMessage ("CLICK A FADER, A KNOB OR A BUTTON, OR TURN A KNOB IN A PLUGIN. ESC: NOTHING", 1.0e9);
+    sendChangeMessage();
+}
+
 void Session::chooseToMap (const automation::Target& t)
 {
+    if (picked != nullptr)
+    {
+        const auto tell = picked;
+        setMapping (false);
+        return tell (t);
+    }
     if (! mapping || nextToMap == t)
         return;
     nextToMap = t;
@@ -1456,6 +1604,8 @@ void Session::followHands()
 void Session::timerCallback()
 {
     shared->pump();
+    followSetup();
+    followOffers();
     loaded = loaded || shared->getState() != Client::State::connecting;
     updateEngineTransport();
     if (wasObserver != isObserver())
@@ -1463,6 +1613,7 @@ void Session::timerCallback()
     followHanding();
     followConsolidating();
     followMultiRec();
+    followRoom();
     followHands();
     followTurned();
     followVoices();
@@ -1493,6 +1644,7 @@ void Session::timerCallback()
         lastCopy = now;
         keepCopy (false);
         keepView();
+    keepSetup();
         keepHistory();
     }
     readHistory();
@@ -1517,23 +1669,38 @@ void Session::timerCallback()
     {
         lastLevels = now;
         auto& fresh = comingLevels.emplace_back();
-        fresh.first = now + audio->getStock() * 1000;       // the engine is ahead of what is heard
+        fresh.at = now + audio->getStock() * 1000;       // the engine is ahead of what is heard
         for (auto* t : doc().tracksAndMaster())
         {
-            auto level = audio->getTrackLevel (t->id);
+            auto level = audio->getTrackLevel (t->id), rms = audio->getTrackRms (t->id);
             // an armed track shows what is recorded, also if it is not heard here
             if (isArmed (t->id) && t->str ("kind") == "audio")
+            {
                 level = jmax (level, Decibels::gainToDecibels (audio->takeInputLevel (t->id), -100.0f));
+                rms = jmax (rms, audio->getInputRms (t->id));
+            }
             if (isMyRemote (t->id))
+            {
                 level = Decibels::gainToDecibels (inputShare->takeLevel (t->id), -100.0f);
-            fresh.second[t->id] = level;
+                rms = inputShare->getRms (t->id);
+            }
+            fresh.sounds[t->id] = level;
+            fresh.rms[t->id] = rms;
+            if (routing::playsNotes (*t))
+                fresh.notes[t->id] = audio->takeHardestNote (t->id);
         }
-        while (! comingLevels.empty() && comingLevels.front().first <= now)
+        while (! comingLevels.empty() && comingLevels.front().at <= now)
         {
-            levels = std::move (comingLevels.front().second);
+            levels = std::move (comingLevels.front().sounds);
+            rmsLevels = std::move (comingLevels.front().rms);
+            noteLevels = std::move (comingLevels.front().notes);
             for (auto& [track, level] : levels)
+            {
                 if (level > -0.0001f)       // as far as 24 bits go
                     clipped.insert (track);
+                if (auto& highest = peaks.try_emplace (track, -100.0f).first->second; level > highest)
+                    highest = level;
+            }
             comingLevels.pop_front();
         }
     }
@@ -1553,12 +1720,13 @@ void Session::sendPresence()
         for (auto& t : armed)
             recording.add (t);
     const auto beat = follows() ? -1.0 : getBeat(), speed = follows() || ! isPlaying() ? 0.0 : slow ? 0.5 : 1.0;
+    const auto sounds = listensAt().isNotEmpty() && listensAt() == shared->userName() ? heardHere() : std::nullopt;
     const auto text = String (beat, 2) + String (speed, 1) + selectedTrack + selectedClip + recording.joinIntoString (" ") + String (recording.isEmpty() ? 0.0 : recordedFrom, 3) + (joined ? "" : "alone")
-                      + JSON::toString (health.toVar(), true);
+                      + JSON::toString (health.toVar(), true) + (sounds ? String (roundToInt (*sounds * 2)) : String());
     if (text == lastPresenceText)
         return;
     lastPresenceText = text;
-    shared->sendPresence (beat, selectedTrack, selectedClip, recording, recordedFrom, ! joined, health.toVar(), speed);
+    shared->sendPresence (beat, selectedTrack, selectedClip, recording, recordedFrom, ! joined, health.toVar(), speed, sounds);
 }
 
 void Session::select (const String& track, const String& clip)
@@ -1681,6 +1849,15 @@ std::vector<String> Session::meant (const String& id) const
     return out;
 }
 
+std::map<String, int> Session::trackNumbers() const
+{
+    std::map<String, int> out;
+    for (auto& p : routing::tree (doc()))
+        if (! pads::isPad (doc(), p.track->id))
+            out.emplace (p.track->id, (int) out.size() + 1);
+    return out;
+}
+
 std::vector<Session::Shown> Session::shownTracks() const
 {
     std::vector<Shown> out;
@@ -1796,8 +1973,34 @@ float Session::getTrackLevel (const String& id) const
     return l != levels.end() ? l->second : -100.0f;
 }
 
+float Session::getTrackRms (const String& id) const
+{
+    const auto l = rmsLevels.find (id);
+    return l != rmsLevels.end() ? l->second : -100.0f;
+}
+
+void Session::forgetPeak (const String& id, bool all)
+{
+    if (all)
+    {
+        clipped.clear();
+        peaks.clear();
+        return;
+    }
+    clipped.erase (id);
+    peaks.erase (id);
+}
+
+float Session::getNoteLevel (const String& id) const
+{
+    const auto l = noteLevels.find (id);
+    return l != noteLevels.end() ? l->second : 0.0f;
+}
+
 void Session::viewChanged()
 {
+    if (! view.mixPeak && ! view.mixRms)
+        view.mixPeak = true;            // a meter has to show something
     shareColumns();
     placeChanged();
 
@@ -1887,7 +2090,7 @@ void Session::addMarker (double beat)
         if (std::abs (m->num ("start") - beat) < 0.01)
             return;                     // the key was pressed twice
     beat = jmax (0.0, beat);
-    perform ({ Change::add (newId(), "marker", { { "name", "Marker " + String (all.size() + 1) }, { "start", beat }, { "colour", (double) (all.size() % 6) } }) });
+    perform ({ Change::add (newId(), "marker", { { "name", "Marker " + String (all.size() + 1) }, { "start", beat }, { "colour", trackColour ((int) all.size()) } }) });
     const auto number = 1 + std::count_if (all.begin(), all.end(), [&] (auto* m) { return m->num ("start") < beat; });
     showMessage ("MARKER " + String (number) + " IN BAR " + String ((int) std::floor (beat / edits::barLength (doc()) + 1.0e-6) + 1));
 }
@@ -1935,26 +2138,6 @@ void Session::setClickSettings (const ClickSettings& s)
 }
 
 //==============================================================================
-EngineBridge::Input Session::inputOf (const String& id) const
-{
-    auto* t = doc().find (id);
-    if (t == nullptr)
-        return {};
-    const bool midi = t->str ("kind") == "midi";
-    const auto chosen = chosenInputs.find (id);
-    EngineBridge::Input first;
-    for (auto& i : audio->getInputs())
-    {
-        if (i.midi != midi)
-            continue;
-        if (chosen != chosenInputs.end() && i.id == chosen->second)
-            return i;
-        if (first.id.isEmpty())
-            first = i;
-    }
-    return first;
-}
-
 void Session::applyArmed()
 {
     giveBackInputs();
@@ -1998,39 +2181,6 @@ void Session::toggleArmed (const String& id)
     }
     applyArmed();
     restartCapture();
-}
-
-void Session::setInput (const String& track, const String& input)
-{
-    lent.erase (track);
-    chosenThere.erase (track);
-    chosenInputs[track] = input;
-    applyArmed();
-}
-
-EngineBridge::Output Session::outputOf (const String& track) const
-{
-    const auto master = audio->getMasterOutput();
-    if (track == Document::masterId)
-        return master;
-    if (const auto chosen = chosenOutputs.find (track); chosen != chosenOutputs.end() && chosen->second != master.id)
-        for (auto& o : audio->getOutputs())
-            if (o.id == chosen->second)
-                return o;
-    return {};
-}
-
-void Session::setOutput (const String& track, const String& output)
-{
-    if (output.isEmpty())   chosenOutputs.erase (track);
-    else                    chosenOutputs[track] = output;
-    DynamicObject::Ptr all = new DynamicObject();
-    for (auto& [t, o] : chosenOutputs)
-        all->setProperty (t, o);
-    settings.setValue ("outputs", JSON::toString (var (all.get()), true));
-    audio->setOutputs (chosenOutputs);
-    sync();
-    sendChangeMessage();
 }
 
 void Session::inputsChanged()       { applyArmed(); }
@@ -2211,6 +2361,7 @@ void Session::followCounting()
 void Session::beginRecording()
 {
     recordedFrom = getBeat();
+    roomShifts.clear();
     engineStarted = monotonicMs();
     if (audio->record (recordedFrom, wantsQuickPunch()))
         return audio->punch (true);
@@ -2340,6 +2491,7 @@ void Session::recorded (std::vector<EngineBridge::Recording> all)
     if (! audio->isRecording())
         endRecording();
     punches.clear();
+    const auto moved = shiftToRoom (all);
     Array<File> files;
     std::vector<EngineBridge::Recording> takes;
     for (auto& r : all)
@@ -2366,13 +2518,17 @@ void Session::recorded (std::vector<EngineBridge::Recording> all)
         takes.push_back (r);
     }
     if (files.isEmpty())
+    {
+        if (moved.isNotEmpty())
+            showMessage (moved, 6000);
         return;
+    }
 
     std::set<String> merged;            // as it is now: saving may take a moment
     for (auto& r : takes)
         if (isMerging (r.track))
             merged.insert (r.track);
-    share (files, [this, takes, merged] (auto shared)
+    share (files, [this, takes, merged, moved] (auto shared)
     {
         // one undo step for everything that was recorded together
         Changes out;
@@ -2399,6 +2555,8 @@ void Session::recorded (std::vector<EngineBridge::Recording> all)
         keepingPlace ([&] { client().perform (out); });      // also if somebody froze the track meanwhile
         if (most > 1)
             showMessage (String ((int) most) + " TAKES. EACH IS IN A PLAYLIST OF ITS OWN", 8000);
+        else if (moved.isNotEmpty())
+            showMessage (moved, 6000);
     }, "SAVING THE RECORDING...");
 }
 
@@ -2483,14 +2641,17 @@ void Session::share (Array<File> files, std::function<void (std::map<String, Imp
             ImportedProject::Shared r;
             if (prepare)
                 prepare (f);
-            {
-                AudioFormatManager readable;
-                readable.registerBasicFormats();
-                if (const std::unique_ptr<AudioFormatReader> reader (readable.createReaderFor (f)); reader != nullptr && reader->sampleRate > 0)
-                    r.seconds = (double) reader->lengthInSamples / reader->sampleRate;
-            }
+            if (const auto reader = aiff::open (f))
+                r.seconds = (double) reader->lengthInSamples / reader->sampleRate;
             if (r.seconds > 0)
-                r.name = lossless::import (f, *project, unpackedTo, kind, called);
+            {
+                const TemporaryFile place ("");
+                const auto source = aiff::usual (f, place.getFile());
+                if (source.existsAsFile())
+                    r.name = lossless::import (source, *project, unpackedTo, kind, called.isEmpty() && source != f ? f.getFileNameWithoutExtension() + ".wav" : called);
+                if (source != f)
+                    place.getFile().deleteRecursively();
+            }
 
             MessageManager::callAsync ([f, r, job, title, done, each, weak]
             {
@@ -2512,7 +2673,7 @@ void Session::share (Array<File> files, std::function<void (std::map<String, Imp
         });
 }
 
-bool Session::isSound (const File& f)       { return f.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3"); }
+bool Session::isSound (const File& f)       { return f.hasFileExtension ("wav;aif;aiff;aifc;flac;ogg;mp3"); }
 
 void Session::soundsToPads (const String& rack, int note, const Array<File>& files)
 {
@@ -2524,17 +2685,28 @@ void Session::soundsToPads (const String& rack, int note, const Array<File>& fil
         for (auto& f : files)
             if (const auto s = shared.find (f.getFullPathName()); s != shared.end())
                 all.push_back ({ s->second.name, f.getFileNameWithoutExtension() });
-        if (all.empty())
-            return showMessage ("THESE SOUNDS CANNOT BE READ");
-        const auto changes = edits::samplesToPads (doc(), rack, note, all);
-        if (! changes.empty())
-            perform (changes);
+        if (! all.empty())
+            if (const auto changes = edits::samplesToPads (doc(), rack, note, all); ! changes.empty())
+                perform (changes);
+        tellUnread (files, shared);
     }, "LOADING THE SOUNDS");
+}
+
+void Session::tellUnread (const Array<File>& files, const std::map<String, ImportedProject::Shared>& shared)
+{
+    int failed = 0, locked = 0;
+    for (auto& f : files)
+        if (shared.count (f.getFullPathName()) == 0)
+            ++(aiff::isProtected (f) ? locked : failed);
+    if (locked > 0)
+        showMessage (String (locked) + " SOUND(S) OF AN ABLETON PACK ARE ENCRYPTED, ONLY LIVE OPENS THEM. EXPORT THEM THERE AS WAV", 9000);
+    else if (failed > 0)
+        showMessage (String (failed) + " FILE(S) COULD NOT BE READ. WAV, AIFF, FLAC, OGG AND MP3 WORK", 7000);
 }
 
 bool Session::canImport (const File& f)
 {
-    return isSound (f) || isMidiFile (f) || ImportedProject::isProject (f);
+    return isSound (f) || isMidiFile (f) || isRack (f) || ImportedProject::isProject (f);
 }
 
 void Session::importFiles (const Array<File>& files, const String& trackId, double beat)
@@ -2546,6 +2718,11 @@ void Session::importFiles (const Array<File>& files, const String& trackId, doub
     {
         if (ImportedProject::isProject (f))
             return importProject (f);
+        if (isRack (f))
+        {
+            loadRack (f, doc().find (trackId) != nullptr && routing::isRack (*doc().find (trackId)) ? trackId : String());
+            continue;
+        }
         if (! isMidiFile (f))
         {
             audio.add (f);
@@ -2578,16 +2755,12 @@ void Session::importAudio (const Array<File>& files, String trackId, double beat
         auto at = beat;
         Changes out;
         auto scratch = doc();
-        int failed = 0;
 
         for (auto& f : files)
         {
             const auto s = shared.find (f.getFullPathName());
             if (s == shared.end())
-            {
-                ++failed;
                 continue;
-            }
 
             const auto name = f.getFileNameWithoutExtension();
             String track = trackId;
@@ -2603,8 +2776,7 @@ void Session::importAudio (const Array<File>& files, String trackId, double beat
                 at = edits::secondsToBeats (doc(), edits::beatsToSeconds (doc(), at) + s->second.seconds);
         }
         perform (out);
-        if (failed > 0)
-            showMessage (String (failed) + " FILE(S) COULD NOT BE READ. WAV, AIFF, FLAC, OGG AND MP3 WORK");
+        tellUnread (files, shared);
     });
 }
 
@@ -2760,6 +2932,12 @@ void Session::importProject (const File& file)
         return showMessage ("THIS " + program.toUpperCase() + " PROJECT CANNOT BE READ" + (file.hasFileExtension ("ptx") ? ". PRO TOOLS 10 AND LATER WORK" : ""));
     if (p->tracks.empty())
         return showMessage ("THERE ARE NO TRACKS IN THIS " + program.toUpperCase() + " PROJECT");
+    carryOver (p, program, {});
+}
+
+/** With "rack", the pads of the first track take the place of those there. */
+void Session::carryOver (std::shared_ptr<ImportedProject> p, const String& program, const String& rack)
+{
     if (carrying != nullptr)
         return showMessage ("ANOTHER IMPORT IS STILL RUNNING");
 
@@ -2777,16 +2955,20 @@ void Session::importProject (const File& file)
                 }
     };
     for (auto& t : p->tracks)
+    {
         collect (t.plugins);
+        for (auto& pad : t.pads)
+            collect (pad.plugins);
+    }
     collect (p->masterPlugins);
     if (orders.empty())
-        return addImported (p, program);
+        return addImported (p, program, rack);
     showMessage ("TAKING OVER PLUGIN SETTINGS...");
     carrying = std::make_unique<CarryOver> (std::move (orders), [this] (int done, int all)
     {
         showMessage ("TAKING OVER PLUGIN SETTINGS " + String (done) + "/" + String (all));
     },
-    [this, p, slots, program] (std::vector<CarryOver::Order>& ready)
+    [this, p, slots, program, rack] (std::vector<CarryOver::Order>& ready)
     {
         for (size_t i = 0; i < ready.size(); ++i)
         {
@@ -2794,19 +2976,21 @@ void Session::importProject (const File& file)
             (*slots)[i]->knobs = std::move (ready[i].knobs);
         }
         const auto keepProject = p;             // what was captured goes away with the object
-        const auto keepProgram = program;
+        const auto keepProgram = program, keepRack = rack;
         auto* const session = this;
         carrying.reset();
-        session->addImported (keepProject, keepProgram);
+        session->addImported (keepProject, keepProgram, keepRack);
     });
 }
 
-void Session::addImported (std::shared_ptr<ImportedProject> p, const String& program)
+void Session::addImported (std::shared_ptr<ImportedProject> p, const String& program, const String& rack)
 {
     // The tracks are there at once, and every file's clips as soon as it has been copied. All of it is one step for undo.
     const auto step = "import " + newId();
     auto places = std::make_shared<ImportedProject::Places>();
-    perform (p->tracksFor (doc(), *places, [this] (auto& x) { return insertFor (x); }, &p->skipped), step);
+    const auto tracks = p->tracksFor (doc(), *places, [this] (auto& x) { return insertFor (x); }, &p->skipped);
+    perform (rack.isNotEmpty() ? edits::intoRack (doc(), tracks, rack) : tracks, step);
+    connectImported (*places);
 
     Array<File> files;
     for (auto& f : p->files())
@@ -2816,7 +3000,7 @@ void Session::addImported (std::shared_ptr<ImportedProject> p, const String& pro
     struct Waiting { Changes changes; uint32 since = 0; };
     auto waiting = std::make_shared<Waiting>();
 
-    share (files, [this, p, program, waiting, step] (auto shared)
+    share (files, [this, p, program, waiting, step, rack] (auto shared)
     {
         perform (std::exchange (waiting->changes, {}), step);
         keepOrigins (shared);
@@ -2825,10 +3009,12 @@ void Session::addImported (std::shared_ptr<ImportedProject> p, const String& pro
         auto left = p->skipped;
         for (auto& f : p->files())
             if (shared.count (f.getFullPathName()) == 0)
-                left.add (f.getFileName() + ": cannot be read");
-        showMessage ("IMPORTED " + String ((int) p->tracks.size()) + " TRACKS WITH " + String (p->numItems()) + " CLIPS");
+                left.add (f.getFileName() + ": cannot be read" + (program == "Ableton Live" && f.hasFileExtension ("aif;aiff") ? ". Sounds from Ableton's own packs are often protected, and only Live opens them. Freeze and flatten the track there, or export it" : ""));
+        const auto pads = p->tracks.size() == 1 ? p->tracks.front().pads.size() : 0;
+        showMessage (rack.isNotEmpty() || (pads > 0 && p->numItems() == 0) ? "LOADED " + p->tracks.front().name.toUpperCase() + " WITH " + String ((int) pads) + " PADS"
+                                                                          : "IMPORTED " + String ((int) p->tracks.size()) + " TRACKS WITH " + String (p->numItems()) + " CLIPS");
         if (! left.isEmpty())
-            showReport (program + " import", "Imported " + String ((int) p->tracks.size()) + " tracks. Not everything could be taken over as it was:", left);
+            showReport (program + " import", (rack.isNotEmpty() ? "Loaded " + p->tracks.front().name : "Imported " + String ((int) p->tracks.size()) + (p->tracks.size() == 1 ? " track" : " tracks")) + ". Not everything could be taken over as it was:", left);
     }, "IMPORTING THE " + program.toUpperCase() + " PROJECT:", [this, p, places, step, waiting] (auto& sound, auto& shared)
     {
         for (auto& c : p->clipsOf (sound, shared, *places))
@@ -3496,9 +3682,14 @@ void Session::setVoice (bool on)
         return;
     if (on)
     {
-        const auto error = talk->start (voiceDevice().get(), shared->myId());
-        if (error.isNotEmpty())
-            showMessage ("VOICE: " + error.toUpperCase());
+        if (! talk->isRunning())
+            withVoiceDevice ([this]
+            {
+                const auto error = talk->start (voiceDevice().get(), shared->myId());
+                if (error.isNotEmpty())
+                    showMessage ("VOICE: " + error.toUpperCase());
+                sendChangeMessage();
+            });
     }
     else
     {
@@ -3506,6 +3697,39 @@ void Session::setVoice (bool on)
         talk->stop();
     }
     sendChangeMessage();
+}
+
+/** Tries the device in a second copy of TORCH first: a broken driver must not take the song with it. */
+void Session::withVoiceDevice (std::function<void()> then)
+{
+    if (talk->isOpen())
+        return then();
+    if (std::exchange (checkingVoice, true))
+        return;
+    DeviceGuard::Pair p;
+    if (const auto xml = voiceDevice())
+    {
+        const auto both = xml->getStringAttribute ("audioDeviceName");
+        p = { xml->getStringAttribute ("deviceType"), xml->getStringAttribute ("audioOutputDeviceName", both), xml->getStringAttribute ("audioInputDeviceName", both) };
+    }
+    DeviceGuard::get().check (p, [weak = WeakReference<Session> (this), then = std::move (then)] (bool good)
+    {
+        if (weak == nullptr)
+            return;
+        weak->checkingVoice = false;
+        if (good)
+            return then();
+        weak->showMessage ("VOICE: DRIVER ERROR. " + leftOutDevices().toUpperCase() + " DOES NOT WORK AND IS LEFT OUT. CHOOSE ANOTHER ONE IN SETTINGS > AUDIO DEVICES", 12000);
+    });
+    sendChangeMessage();
+}
+
+String Session::leftOutDevices()
+{
+    StringArray names;
+    for (auto& d : DeviceGuard::get().leftOut())
+        names.addIfNotAlreadyThere (d.name.isNotEmpty() ? d.name : d.type);
+    return names.joinIntoString (", ");
 }
 
 /** A folder of its own for a file that is only needed until it is in the project. */
@@ -3777,6 +4001,8 @@ void Session::noteArrived (const Client::Note& n)
             lineIs (v["person"], { (bool) v["running"], lineTest::Result::fromVar (v["result"]) });
         return;
     }
+    if (n.what.startsWith ("view"))
+        return viewOffered (n);
     if (n.what == "typing")
     {
         typing[n.from] = monotonicMs();

@@ -43,14 +43,14 @@ public:
             const auto box = area.removeFromLeft (14).toFloat().withSizeKeepingCentre (12, 12);
             if (r.id.isNotEmpty())
             {
-                g.setColour (on ? look::orange : look::faint);
-                if (on)     g.fillRoundedRectangle (box, 3);
-                else        g.drawRoundedRectangle (box.reduced (0.6f), 3, 1.2f);
+                g.setColour (on ? look::lit : look::faint);
+                if (on)     g.fillRoundedRectangle (box, look::corner);
+                else        g.drawRoundedRectangle (box.reduced (0.6f), look::corner, 1.2f);
             }
             area.removeFromLeft (8 + r.depth * 10);
             if (live)
             {
-                g.setColour (look::green);
+                g.setColour (look::good);
                 g.fillEllipse (area.removeFromRight (10).toFloat().withSizeKeepingCentre (6, 6));
             }
             g.setColour (on || live ? look::text : look::dim);
@@ -110,9 +110,9 @@ public:
         g.setColour (look::dim);
         g.setFont (look::font (10));
         g.drawText ("WHAT THE OTHERS HEAR HERE", 14, 8, 270, 16, Justification::left);
-        look::drawPanel (g, view.getBounds().toFloat().expanded (1), look::panelDark, 5);
+        look::drawPanel (g, view.getBounds().toFloat().expanded (1), look::panelDark);
         const auto s = session.remoteState (remote);
-        g.setColour (s.streaming ? look::green : look::dim);
+        g.setColour (s.streaming ? look::good : look::dim);
         g.drawFittedText (s.listeners.isEmpty() ? String ("NOBODY LISTENS NOW") : "HEARD BY " + s.listeners.joinIntoString (", ").toUpperCase() + (s.streaming ? "" : ". NOTHING IS PLAYED LIVE NOW"),
                           14, getHeight() - 28, 272, 20, Justification::centredLeft, 1);
     }
@@ -128,7 +128,7 @@ public:
 private:
     Session& session;
     const String remote;
-    look::Button master { "MASTER", look::orange, "All that you hear. Whoever listens hears their own TORCH no more meanwhile, or it would sound twice" };
+    look::Button master { "MASTER", look::lit, "All that you hear. Whoever listens hears their own TORCH no more meanwhile, or it would sound twice" };
     look::Choice quality { { "LIVE", "QUALITY" }, "Live: as fast as it can be, to play together. Quality: about a third of a second later, without gaps, to listen to a mix" };
     Viewport view;
     SourceList list;
@@ -151,7 +151,7 @@ private:
 };
 } // namespace
 
-RouteButton::RouteButton (Session& s, String id) : look::Button ("ROUTE", look::orange, "What the others hear on this track: tracks that you play live, or the master"), session (s), trackId (std::move (id))
+RouteButton::RouteButton (Session& s, String id) : look::Button ("ROUTE", look::lit, "What the others hear on this track: tracks that you play live, or the master"), session (s), trackId (std::move (id))
 {
     onClick = [this] { CallOutBox::launchAsynchronously (std::make_unique<RoutePanel> (session, trackId), getScreenBounds(), nullptr); };
 }
@@ -168,12 +168,12 @@ void paintRemote (Graphics& g, const Session& session, const String& id, Rectang
     if (s.streaming)
     {
         g.setColour (colour.withAlpha (0.13f));
-        g.fillRoundedRectangle (r.reduced (2), 5);
+        g.fillRoundedRectangle (r.reduced (2), look::corner);
     }
     const bool deaf = ! s.mine && ! session.hearsRemote (id);
     auto text = r.reduced (14, 0);
     const auto dot = text.removeFromLeft (8).withSizeKeepingCentre (8, 8);
-    g.setColour (s.streaming ? look::green : look::faint);
+    g.setColour (s.streaming ? look::good : look::faint);
     g.fillEllipse (dot);
     text.removeFromLeft (10);
     g.setColour (s.streaming ? look::text : look::dim);

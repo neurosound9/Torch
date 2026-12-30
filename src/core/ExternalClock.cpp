@@ -10,7 +10,7 @@ void ExternalClock::reset()
     leader = -1;
     lastHeard = -1.0e9;
     kind = Kind::none;
-    running = false;
+    running = ticked = false;
     ticks.clear();
     offsets.clear();
     count = -1;
@@ -116,6 +116,7 @@ void ExternalClock::tick (double now)
             strange = 0;
         }
     }
+    ticked = true;
     ticks.push_back (now);
     if (ticks.size() > longest)
         ticks.pop_front();
@@ -197,7 +198,14 @@ ExternalClock::State ExternalClock::at (double now) const
     const juce::ScopedLock l (lock);
     State s;
     s.starts = starts;
-    if (kind == Kind::none || now - lastHeard > (kind == Kind::timecode && running ? 200 : 600000))
+    if (kind == Kind::none || (kind == Kind::clock && running && ! ticked))
+    {
+        s.kind = kind;          // it only says start and stop: silence means nothing
+        s.running = running;
+        s.at = startBeat;
+        return s;
+    }
+    if (now - lastHeard > (kind == Kind::timecode && running ? 200 : 600000))
         return s;               // a machine that stands still may say nothing for a long time
     s.kind = kind;
     if (kind == Kind::timecode)
@@ -212,7 +220,7 @@ ExternalClock::State ExternalClock::at (double now) const
     }
 
     const bool ticking = ! ticks.empty() && now - ticks.back() < silence;
-    s.running = running && ticking;
+    s.running = running && (ticking || ! ticked);
     s.at = startBeat + (double) juce::jmax<juce::int64> (0, count) / 24;
     if (ticks.size() > 6 && ticking)
     {

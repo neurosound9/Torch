@@ -13,7 +13,7 @@ public:
 private:
     struct Shape : look::Button
     {
-        Shape (Session::Pencil p, const char* tip) : look::Button ({}, look::orange, tip), shape (p) {}
+        Shape (Session::Pencil p, const char* tip) : look::Button ({}, look::lit, tip), shape (p) {}
         void paintButton (juce::Graphics&, bool over, bool down) override;
         const Session::Pencil shape;
     };

@@ -18,8 +18,8 @@ public:
         for (auto& v : visitors)
             for (bool yes : { true, false })
             {
-                auto* b = buttons.add (new look::Button (yes ? "LET IN" : "NO", yes ? look::green : look::text));
-                b->setColour (juce::TextButton::textColourOffId, yes ? look::green : look::text);
+                auto* b = buttons.add (new look::Button (yes ? "LET IN" : "NO", yes ? look::lit : look::text));
+                b->setColour (juce::TextButton::textColourOffId, yes ? look::lit : look::text);
                 b->onClick = [this, id = v.id, yes]
                 {
                     // the answer takes this button away
@@ -42,8 +42,8 @@ public:
     void paint (juce::Graphics& g) override
     {
         look::drawPanel (g, getLocalBounds().toFloat());
-        g.setColour (look::orange);
-        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1), 6, 1.5f);
+        g.setColour (look::lit);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1), look::corner, 1.5f);
         auto r = getLocalBounds().reduced (14, 4);
         for (auto& v : visitors)
         {

@@ -11,7 +11,26 @@ constexpr double cutTime = 0.004, edge = 0.002;
 constexpr double silent = 0.0004;           // -68 dB
 }
 
-std::shared_ptr<const Sampler::Sound> Sampler::Sound::read (const juce::File& file)
+/** A little more on both sides, so that an edge can be moved without reading again. */
+static juce::Range<juce::int64> partToRead (juce::int64 length, double rate, double start, double end)
+{
+    const auto most = (juce::int64) (rate * longest), more = (juce::int64) (rate * 10);
+    if (length <= most)
+        return { 0, length };
+    const auto from = juce::jlimit ((juce::int64) 0, length, (juce::int64) (start * (double) length) - more);
+    return { from, juce::jlimit (from, juce::jmin (length, from + most), (juce::int64) (end * (double) length) + more) };
+}
+
+bool Sampler::Sound::holds (double start, double end) const
+{
+    const auto n = audio.getNumSamples();
+    if (first == 0 && n >= length)
+        return true;
+    const auto from = (juce::int64) (start * (double) length), to = (juce::int64) (end * (double) length);
+    return from >= first && from < first + n && (to <= first + n || n >= (juce::int64) (rate * (longest - 15)));
+}
+
+std::shared_ptr<const Sampler::Sound> Sampler::Sound::read (const juce::File& file, double start, double end)
 {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
@@ -20,9 +39,12 @@ std::shared_ptr<const Sampler::Sound> Sampler::Sound::read (const juce::File& fi
         return {};
     auto s = std::make_shared<Sound>();
     s->rate = r->sampleRate;
-    const auto n = (int) juce::jmin ((double) r->lengthInSamples, r->sampleRate * longest);
+    const auto part = partToRead (r->lengthInSamples, r->sampleRate, start, end);
+    const auto n = (int) part.getLength();
+    s->first = part.getStart();
+    s->length = r->lengthInSamples;
     s->audio.setSize (juce::jlimit (1, 2, (int) r->numChannels), n);
-    if (! r->read (&s->audio, 0, n, 0, true, true))
+    if (n <= 0 || ! r->read (&s->audio, 0, n, s->first, true, true))
         return {};
     return s;
 }
@@ -133,7 +155,10 @@ void Sampler::render (juce::AudioBuffer<float>& out, int start, int n)
         return;
     const auto& from = playing->audio;
     const int length = from.getNumSamples(), channels = juce::jmin (2, out.getNumChannels());
-    const auto first = std::floor (settings.start * length), last = juce::jmax (first + 1, std::ceil (settings.end * length));
+    const auto whole = (double) playing->length, before = (double) playing->first;
+    const auto first = std::floor (settings.start * whole + 1.0e-6) - before, last = juce::jmax (first + 1, std::ceil (settings.end * whole - 1.0e-6) - before);
+    if (first < 0)
+        return;                         // that part is still being read
     const auto slower = [this] (double seconds) { return seconds > 0 ? std::exp (-5.0 / (seconds * rate)) : 0.0; };
     const auto decay = slower (settings.decay), release = slower (settings.release);
     const auto rises = settings.attack > 0 ? 1 / (settings.attack * rate) : 1.0, falls = 1 / (cutTime * rate);
@@ -162,7 +187,7 @@ void Sampler::render (juce::AudioBuffer<float>& out, int start, int n)
                 break;
             }
             auto g = v.level * v.gain * settings.gain;
-            if (v.at > fadeAt && last < length)
+            if (v.at > fadeAt && last + before < whole)
                 g *= juce::jmax (0.0, (last - v.at) / (last - fadeAt));
             const int at = (int) v.at;
             const auto t = (float) (v.at - at);

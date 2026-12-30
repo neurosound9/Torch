@@ -14,7 +14,7 @@ using namespace nd;
 
 namespace
 {
-constexpr int nameWidth = 228, insertsWidth = 124, sendsWidth = 124, routingWidth = 92, levelsWidth = 88, commentsWidth = 120;
+constexpr int nameWidth = 244, insertsWidth = 124, sendsWidth = 124, routingWidth = 92, levelsWidth = 88, commentsWidth = 120;
 constexpr int trackHeights[] { 62, 96, 150 }, step = 12;
 constexpr int lowestTrack = 40, highestTrack = 700, smallTrack = 90, edgeOfTrack = 6;
 }
@@ -59,6 +59,7 @@ public:
         solo.setVisible (! master);
         input.setVisible (source);
         open.setVisible (routing::holds (*session.doc().find (trackId)));
+        padsButton.setToggleState (true, dontSendNotification);         // it stands out, or a rack looks like any MIDI track
         padsButton.onClick = [this] { if (session.openPads) session.openPads (trackId); };
         name.setEditable (false, ! master);
         refresh();
@@ -141,25 +142,35 @@ public:
             return;
         shownLevels = { volume.getValue(), pan.getValue() };
         const auto left = (float) (depth * step);
-        auto r = getLocalBounds().toFloat().reduced (2, 1.5f).withTrimmedLeft (left);
+        auto r = getLocalBounds().toFloat().withTrimmedLeft (left);
         for (int i = 0; i < depth; ++i)
         {
             g.setColour (look::outline);
             g.drawVerticalLine (i * step + 7, 0, (float) getHeight());
         }
         const bool selected = session.selectedTracks.count (trackId) != 0;
-        look::drawPanel (g, r, selected ? look::raised : kind == "folder" ? look::panelDark.brighter (0.06f) : look::panel, 6);
-        g.setColour (kind == "master" ? look::text : look::track ((int) t->num ("colour")));
-        g.fillRoundedRectangle (r.removeFromLeft (4).reduced (0, 6).translated (3, 0), 2);
+        g.setColour (selected ? look::raised : look::panel);
+        g.fillRect (r);
+        g.setColour (look::outline);
+        g.fillRect (r.removeFromBottom (1));
+        g.fillRect (getLocalBounds().toFloat().removeFromRight (1));
+        g.setColour (kind == "master" ? look::lit : look::track ((int) t->num ("colour")));
+        g.fillRect (r.removeFromLeft (3));
+        if (! numberArea.isEmpty())
+        {
+            g.setColour (look::dim);
+            g.setFont (look::thin (number > 99 ? 9.5f : 11.5f));
+            g.drawText (String (number).paddedLeft ('0', 2), numberArea, Justification::centredLeft, false);
+        }
 
         g.setColour (look::dim);
-        g.setFont (look::font (8));
+        g.setFont (look::tech (8));
         for (auto& [c, text] : std::initializer_list<std::pair<Component*, const char*>> { { &inserts, "INSERTS" }, { &sends, "SENDS" } })
             if (c->isVisible())
                 g.drawText (text, c->getX() + 1, c->getY() - 9, c->getWidth(), 9, Justification::centredLeft);
         if (session.view.showLevels)
         {
-            g.setFont (look::font (9.5f));
+            g.setFont (look::mono (9.5f));
             g.setColour (look::text);
             if (pan.isVisible())
                 g.drawText (panText (pan.getValue()), pan.getX() - 10, pan.getBottom() - 2, pan.getWidth() + 20, 12, Justification::centred);
@@ -228,9 +239,10 @@ public:
         auto r = getLocalBounds().reduced (5, 6);
         auto main = r.removeFromLeft (nameWidth - 8);
         main.removeFromLeft (12 + jmin (depth, 5) * step);
-        meter.setBounds (main.removeFromRight (6));
+        meter.setBounds (main.removeFromRight (meter.widthFor (6)));
         main.removeFromRight (4);
         auto top = main.removeFromTop (22);
+        numberArea = kind == "master" || isPad() ? Rectangle<int>() : top.removeFromLeft (20);
         if (open.isVisible())
         {
             open.setBounds (top.removeFromLeft (20).reduced (0, 2));
@@ -334,12 +346,14 @@ public:
 
     void paintOverChildren (Graphics& g) override
     {
-        const auto r = getLocalBounds().toFloat().reduced (2, 1.5f).withTrimmedLeft ((float) (depth * step));
+        const auto r = getLocalBounds().toFloat().withTrimmedLeft ((float) (depth * step));
         tracks::paintInactive (g, session, trackId, r);
         paintOwner (g, session, trackId, r);
     }
 
     int depth = 0;
+    int number = 0;                         ///< its place among all tracks, from 1
+    Rectangle<int> numberArea;
     static constexpr int caption = 5;
     const String trackId;
     std::pair<double, double> shownLevels;
@@ -348,12 +362,12 @@ private:
     Timeline& owner;
     Session& session;
     Label name;
-    look::Button mute { "M", look::red, "Mute, for everybody" }, solo { "S", look::yellow, "Solo, only for you" };
+    look::Button mute { "M", look::red, "Mute, for everybody" }, solo { "S", look::warn, "Solo, only for you" };
     look::Button input { {}, look::text, "What this track records from" };
     PhaseButton phase;
-    look::Button padsButton { "PADS", look::orange, "The pads of this rack: their sounds, instruments, outputs" };
+    look::Button padsButton { "PADS", look::lit, "The pads of this NeuroRack: their sounds, instruments, outputs" };
     bool isPad() const          { return pads::isPad (session.doc(), trackId); }
-    look::Button lines { "A", look::green, "Automation: volume, pan and the knobs of plugins" };
+    look::Button lines { "A", look::lit, "Automation: volume, pan and the knobs of plugins" };
     look::Button mode { {}, look::text, "What to work with on this track: its playlists, warp, or ARA plugins and the equaliser of clips" };
     InsertSlots inserts;
     TrackSlider pan, volume;
@@ -422,18 +436,18 @@ private:
     std::pair<String, Colour> modeNow() const
     {
         if (owner.openLanes.count (trackId) != 0)
-            return { "PLAYLISTS", look::orange };
+            return { "PLAYLISTS", look::lit };
         if (isMidi())
         {
             auto* heard = session.doc().heardPlaylist (trackId);
             return { heard != nullptr ? heard->str ("name") : String ("PLAYLISTS"), look::dim };
         }
         if (session.clipEqShown && session.selectedAudio() != nullptr && edits::trackOf (session.doc(), session.selectedAudio()->parent()) == trackId)
-            return { "CLIP EQ", look::green };
+            return { "CLIP EQ", look::lit };
         if (auto* i = araInsert())
-            return { effectName (i->str ("effect")), look::green };
+            return { effectName (i->str ("effect")), look::lit };
         if (isWarped())
-            return { "WARP", look::cyan };
+            return { "WARP", look::lit };
         auto* active = session.doc().activePlaylist (trackId);
         return { active != nullptr ? active->str ("name") : String ("PLAYLISTS"), look::dim };
     }
@@ -543,7 +557,7 @@ public:
     void paint (Graphics& g) override
     {
         auto* p = session.doc().find (playlistId);
-        look::drawPanel (g, getLocalBounds().toFloat().reduced (2, 1.5f).withTrimmedLeft (18), p != nullptr ? look::panelDark : look::background, 5);
+        look::drawPanel (g, getLocalBounds().toFloat().reduced (2, 1.5f).withTrimmedLeft (18), p != nullptr ? look::panelDark : look::background);
         g.setColour (p != nullptr ? look::dim : look::faint);
         g.setFont (look::font (11));
         g.drawText (p != nullptr ? p->str ("name") : String ("DROP A CLIP HERE"), getLocalBounds().withTrimmedLeft (32).withTrimmedRight (12), Justification::centredLeft);
@@ -619,7 +633,7 @@ public:
         auto* e = session.doc().find (target.parent);
         if (e == nullptr)
             return;
-        look::drawPanel (g, getLocalBounds().toFloat().reduced (2, 1.5f).withTrimmedLeft (18), look::panelDark, 5);
+        look::drawPanel (g, getLocalBounds().toFloat().reduced (2, 1.5f).withTrimmedLeft (18), look::panelDark);
         auto r = getLocalBounds().withTrimmedLeft (32).withTrimmedRight (112).reduced (0, 9);
         g.setColour (look::text);
         g.setFont (look::font (11));
@@ -628,7 +642,7 @@ public:
         g.setColour (look::dim);
         if (e->type == "insert")
             g.drawText (effectName (e->str ("effect")), r.removeFromTop (13), Justification::centredLeft);
-        g.setColour (look::green);
+        g.setColour (look::lit);
         g.drawText (text, r.removeFromTop (14), Justification::centredLeft);
     }
 
@@ -656,7 +670,7 @@ private:
     Session& session;
     String text;
     look::Button hide { "HIDE", look::text, "Hides the line. It keeps working" },
-                 mute { "M", look::orange, "Mutes the line: it stays as it is, and the control does not follow it" };
+                 mute { "M", look::red, "Mutes the line: it stays as it is, and the control does not follow it" };
     look::RecordButton record { "Arms this line: with the small REC at the transport on, moving the control while the song plays writes it anew" };
 
     void timerCallback() override
@@ -678,9 +692,10 @@ Timeline::Timeline (Session& s) : session (s)
     addAndMakeVisible (panels);
     addChildComponent (clearTempo);
     clearTempo.onClick = [this] { if (session.canChangeTempo()) session.perform (edits::clearTempo (session.doc())); };
-    for (auto* c : std::initializer_list<Component*> { &units, &addMarker, &markerList })
+    for (auto* c : std::initializer_list<Component*> { &bars, &time, &samples, &addMarker, &markerList })
         addAndMakeVisible (c);
-    units.onChange = [this] (int i) { session.view.seconds = i == 1; session.viewChanged(); };
+    for (auto [b, u] : { std::pair (&bars, ViewState::Unit::bars), std::pair (&time, ViewState::Unit::time), std::pair (&samples, ViewState::Unit::samples) })
+        b->onClick = [this, u = u] { session.view.toggle (u); session.viewChanged(); };
     addMarker.onClick = [this]
     {
         if (addMarker.rightClick)   markerList.triggerClick();
@@ -932,7 +947,6 @@ void Timeline::changeListenerCallback (ChangeBroadcaster* source)
             p->refreshLevels();
         return;
     }
-    units.set (session.view.seconds ? 1 : 0);
     layoutRows();
 }
 
@@ -944,8 +958,17 @@ int Timeline::heightOf (const String& trackId) const
 
 void Timeline::layoutRows()
 {
-    units.setBounds (8, markerHeight, 84, rulerHeight - markerHeight - 3);
-    markerList.setBounds (panelWidth() - 26, markerHeight, 18, rulerHeight - markerHeight - 3);
+    bars.setToggleState (session.view.bars, dontSendNotification);
+    time.setToggleState (session.view.seconds, dontSendNotification);
+    samples.setToggleState (session.view.samples, dontSendNotification);
+    markerList.setBounds (panelWidth() - 26, markerHeight, 18, 21);
+    const bool wide = panelWidth() > 300;
+    samples.setButtonText (wide ? "SAMPLES" : "SMP");
+    bars.setBounds (8, markerHeight, wide ? 46 : 38, 21);
+    time.setBounds (bars.getRight() + 2, markerHeight, wide ? 46 : 36, 21);
+    samples.setBounds (time.getRight() + 2, markerHeight, wide ? 66 : 34, 21);
+    if (topPanel != nullptr)
+        topPanel->setTopLeftPosition (0, rulerHeight());
     addMarker.setBounds (markerList.getX() - 68, markerHeight, 66, markerList.getHeight());
     const auto& d = session.doc();
     rows.clear();
@@ -1010,7 +1033,7 @@ void Timeline::layoutRows()
     }
 
     totalHeight = total + 60;
-    if (session.isTogether() && std::exchange (seenPlace, session.placesCome) != session.placesCome)
+    if (std::exchange (seenPlace, session.placesCome) != session.placesCome)
         for (auto& r : rows)
             if (r.active && r.track == session.place.track)
                 scrollY = r.y + session.place.offset;
@@ -1037,8 +1060,15 @@ void Timeline::layoutRows()
             trackPanels.add (have);
         }
     }
+    const auto numbers = session.trackNumbers();
     for (size_t i = 0; i < shownHere.size(); ++i)
-        trackPanels[(int) i]->depth = shownHere[i].depth;
+    {
+        auto& p = *trackPanels[(int) i];
+        p.depth = shownHere[i].depth;
+        const auto n = numbers.find (p.trackId);
+        if (const auto now = n != numbers.end() ? n->second : 0; std::exchange (p.number, now) != now)
+            p.repaint();
+    }
     if (! std::equal (lanes.begin(), lanes.end(), lanePanels.begin(), lanePanels.end(), [] (auto& l, auto* p) { return l.second == p->playlistId; }))
     {
         lanePanels.clear();
@@ -1193,10 +1223,10 @@ void ZoomBar::paint (Graphics& g)
     const auto t = thumb().reduced (1.5f);
     const auto now = isMouseButtonDown() ? held : isMouseOver() ? partAt (getMouseXYRelative().toFloat()) : Part::before;
     g.setColour (now == Part::before || now == Part::after ? look::outline : look::outline.brighter (0.2f));
-    g.fillRoundedRectangle (t, 4);
+    g.fillRoundedRectangle (t, look::corner);
     for (auto part : { Part::start, Part::end })
     {
-        g.setColour (now == part ? look::orange : look::dim);
+        g.setColour (now == part ? look::lit : look::dim);
         for (auto n : { 4.0f, 7.0f })
         {
             const auto x = part == Part::start ? n : (vertical ? t.getHeight() : t.getWidth()) - n - 1.2f;
@@ -1263,7 +1293,7 @@ void Timeline::setTopPanel (Component* c)
     topPanel = c;
     if (c != nullptr)
     {
-        c->setTopLeftPosition (0, rulerHeight);
+        c->setTopLeftPosition (0, rulerHeight());
         addAndMakeVisible (c);
     }
     layoutRows();
@@ -1272,7 +1302,7 @@ void Timeline::setTopPanel (Component* c)
 //==============================================================================
 Rectangle<int> Timeline::tempoArea() const
 {
-    return getLocalBounds().withTrimmedLeft (panelWidth()).withTop (rulerHeight).withBottom (top());
+    return getLocalBounds().withTrimmedLeft (panelWidth()).withTop (rulerHeight()).withBottom (top());
 }
 
 float Timeline::yOfTempo (double bpm) const
@@ -1440,9 +1470,9 @@ void Timeline::paintTempo (Graphics& g)
     below.lineTo (right, (float) area.getBottom());
     below.lineTo (left, (float) area.getBottom());
     below.closeSubPath();
-    g.setColour (look::green.withAlpha (points.empty() ? 0.05f : 0.12f));
+    g.setColour (look::lit.withAlpha (points.empty() ? 0.05f : 0.12f));
     g.fillPath (below);
-    g.setColour (look::green.withAlpha (points.empty() ? 0.5f : 1.0f));
+    g.setColour (look::lit.withAlpha (points.empty() ? 0.5f : 1.0f));
     g.strokePath (line, PathStrokeType (1.6f));
 
     float free = -1.0e6f;
@@ -1450,7 +1480,7 @@ void Timeline::paintTempo (Graphics& g)
     {
         const Point<float> at (xOf (p->num ("start")), yOfTempo (p->num ("bpm")));
         const bool held = p->id == draggedTempo;
-        g.setColour (held ? look::text : look::green);
+        g.setColour (held ? look::text : look::lit);
         const auto size = dotSize (points, p, 8);
         g.fillEllipse (Rectangle<float> (size, size).withCentre (at));
         if (held || (at.x >= free && size > 4))
@@ -1476,7 +1506,7 @@ int Timeline::rowNear (float y) const
 //==============================================================================
 Timeline::LoopPart Timeline::loopPartAt (Point<float> p) const
 {
-    if (p.y < markerHeight || p.y >= rulerHeight || p.x < (float) panelWidth())
+    if (p.y < markerHeight || p.y >= rulerHeight() || p.x < (float) panelWidth())
         return LoopPart::none;
     const auto& l = session.shownLoop();
     const auto x1 = xOf (l.from), x2 = xOf (l.to);
@@ -1494,13 +1524,13 @@ void Timeline::dragLoop (const MouseEvent& e)
     {
         // only a selection, on all tracks
         dragging = true;
-        return session.selectTime (snap (beatAt (dragStart.x)), beat);
+        return session.selectTime (rangeStart(), beat);
     }
     switch (loopPart)
     {
         case LoopPart::fresh:
         {
-            const auto a = snap (beatAt (dragStart.x));
+            const auto a = rangeStart();
             l = { jmin (a, beat), jmax (a, beat), true };
             break;
         }
@@ -1631,7 +1661,7 @@ Rectangle<float> Timeline::boundsOf (const Entity& c, const Row& r) const
 {
     const auto beats = c.type == "audio" ? edits::secondsToBeats (shown(), edits::spanOf (shown(), c).end) - c.num ("start") : c.num ("length");
     const auto x1 = xOf (c.num ("start")), x2 = xOf (c.num ("start") + beats);
-    return { x1, (float) r.y + 3, x2 - x1, (float) r.height - 6 };
+    return { x1, (float) r.y + 2, x2 - x1, (float) r.height - 4 };
 }
 
 Rectangle<float> Timeline::toMainButton() const
@@ -1829,12 +1859,21 @@ void Timeline::mouseMove (const MouseEvent& e)
 
 void Timeline::mouseDown (const MouseEvent& e)
 {
-    dragging = false;
+    dragging = goesThere = false;
     preview.clear();
     loopPart = LoopPart::none;
     freeHand = e.mods.isCommandDown();
     drag = hitTest (e.position, ! e.mods.isAnyModifierKeyDown());
     dragStart = e.position;
+    dragBeat = rangeFrom = beatAt (e.position.x);
+    // from the line or the pointer itself, wherever they stand
+    lineTaken = false;
+    for (auto at : { session.pointer(), std::optional<double> (session.getBeat()) })
+        if (at && ! lineTaken && std::abs (xOf (*at) - e.position.x) <= 6)
+        {
+            rangeFrom = *at;
+            lineTaken = true;
+        }
     drawing = Drawing::nothing;
     if (e.mods.isAltDown() && drag.zone == Zone::range && drag.clip.isNotEmpty() && ! e.mods.isPopupMenu())
         drag.zone = Zone::move;                 // with Alt the whole clip is taken hold of
@@ -1856,7 +1895,7 @@ void Timeline::mouseDown (const MouseEvent& e)
         else session.clickAt (snap (beatAt (e.position.x)));
         return;
     }
-    if (e.position.y < rulerHeight && e.position.x >= (float) panelWidth())
+    if (e.position.y < rulerHeight() && e.position.x >= (float) panelWidth())
     {
         loopPart = loopPartAt (e.position);         // a click only goes there, see mouseUp
         drag = {};
@@ -1974,8 +2013,8 @@ void Timeline::mouseDown (const MouseEvent& e)
         return;
     if (drag.zone == Zone::cross)
         return session.selectCross (row.track, drag.clip, drag.second);
-    if (drag.zone == Zone::range)
-        session.clickAt (snap (beatAt (e.position.x)));
+    // a click also goes there, but only once it is no drag: what is selected with the mouse leaves the line where it is
+    goesThere = drag.zone == Zone::range;
     if (drag.zone != Zone::move || session.selectedClips.count (drag.clip) == 0)
         session.select (row.track, drag.clip);
 }
@@ -2019,7 +2058,7 @@ Changes Timeline::changesForOne (const MouseEvent& e)
     const auto span = edits::spanOf (d, *c);
     const auto start = c->num ("start"), end = edits::secondsToBeats (d, span.end);
     // how far the mouse has gone, in the time of the clip
-    const auto clipSeconds = c->type == "audio" ? warp::timeOfBeat (d, *c, beatAt (e.position.x)) - warp::timeOfBeat (d, *c, beatAt (dragStart.x)) : 0.0;
+    const auto clipSeconds = c->type == "audio" ? warp::timeOfBeat (d, *c, beatAt (e.position.x)) - warp::timeOfBeat (d, *c, dragBeat) : 0.0;
 
     switch (drag.zone)
     {
@@ -2049,12 +2088,12 @@ Changes Timeline::changesForOne (const MouseEvent& e)
         {
             // as many pixels to each side as the mouse has gone down
             const auto& t = d.tempo();
-            return edits::stretchJoint (d, *c, jointAtEnd, t.secondsAt (beatAt (dragStart.x + e.position.y - dragStart.y)) - t.secondsAt (beatAt (dragStart.x)));
+            return edits::stretchJoint (d, *c, jointAtEnd, t.secondsAt (beatAt (dragStart.x + e.position.y - dragStart.y)) - t.secondsAt (dragBeat));
         }
         case Zone::cross:
         {
             const auto& t = d.tempo();
-            return edits::moveCross (d, drag.clip, drag.second, t.secondsAt (jmax (0.0, beatAt (e.position.x))) - t.secondsAt (beatAt (dragStart.x)));
+            return edits::moveCross (d, drag.clip, drag.second, t.secondsAt (jmax (0.0, beatAt (e.position.x))) - t.secondsAt (dragBeat));
         }
         case Zone::centre:
         {
@@ -2480,6 +2519,7 @@ void Timeline::mouseDrag (const MouseEvent& e)
         return pencilDrag (e);
     if (e.position.getDistanceFrom (dragStart) < 3 && ! dragging)
         return;
+    goesThere = false;
     freeHand = e.mods.isCommandDown();
     if (loopPart != LoopPart::none)
         return dragLoop (e);
@@ -2503,13 +2543,13 @@ void Timeline::mouseDrag (const MouseEvent& e)
 
     if (drag.zone == Zone::line && isPositiveAndBelow (drag.row, (int) rows.size()) && rows[(size_t) drag.row].isLine())
     {
-        const auto a = snap (jmax (0.0, beatAt (dragStart.x))), b = snap (jmax (0.0, beatAt (e.position.x)));
+        const auto a = jmax (0.0, rangeStart()), b = snap (jmax (0.0, beatAt (e.position.x)));
         dragging = true;
         session.lineRange = { rows[(size_t) drag.row].target, jmin (a, b), jmax (a, b) };
         return repaint();
     }
     if (drag.zone == Zone::range && drag.row >= 0)
-        return selectRange (drag.row, rowNear (e.position.y), snap (beatAt (dragStart.x)), snap (beatAt (e.position.x)));
+        return selectRange (drag.row, rowNear (e.position.y), rangeStart(), snap (beatAt (e.position.x)));
 
     if (! dragging && drag.zone == Zone::move && session.selectedClips.count (drag.clip) == 0 && drag.row >= 0)
         session.select (rows[(size_t) drag.row].track, drag.clip);
@@ -2559,11 +2599,7 @@ void Timeline::mouseUp (const MouseEvent& e)
             if (session.shownLoop().on)
                 session.setLoop (draggedLoop);
             else
-            {
-                if (! session.range.isEmpty() && (session.hasPointer() || ! session.isPlaying()))
-                    session.clickAt (edits::secondsToBeats (session.doc(), session.range.seconds.start));
                 session.sendChangeMessage();
-            }
         }
         else if (e.getNumberOfClicks() < 2)
             session.clickAt (snap (beatAt (e.position.x)));
@@ -2580,19 +2616,17 @@ void Timeline::mouseUp (const MouseEvent& e)
             freshPoint = newId();
             session.perform (automation::addPoint (row.target, session.snap (jmax (0.0, beatAt (e.position.x))), valueAt (e.position.y, row), freshPoint));
         }
-        else if (! session.lineRange.isEmpty() && (session.hasPointer() || ! session.isPlaying()))
-            session.clickAt (session.lineRange.from);
         session.sendChangeMessage();
         return repaint();
     }
+    if (std::exchange (goesThere, false))
+        session.clickAt (snap (dragBeat));
     if (drag.zone == Zone::range && ! session.range.isEmpty())
     {
-        // the playhead stands where the selection begins, and a loop follows it
+        // the playhead stays where it was put; a loop follows the selection
         const auto from = edits::secondsToBeats (session.doc(), session.range.seconds.start), to = edits::secondsToBeats (session.doc(), session.range.seconds.end);
         if (session.loop().on)
             session.setLoop ({ from, to, true });
-        if (session.hasPointer() || ! session.isPlaying())
-            session.clickAt (from);
         session.sendChangeMessage();
     }
     else if (! dragging && drag.clip.isNotEmpty() && drag.row >= 0
@@ -2735,8 +2769,6 @@ void Timeline::chooseSpan (const String& track, const Entity& clip)
         session.select (track, clip.id);
     session.range.lanes = { clip.parent() };
     session.range.seconds = span;
-    if (session.hasPointer() || ! session.isPlaying())
-        session.clickAt (from);
     session.sendChangeMessage();
 }
 
@@ -2834,7 +2866,7 @@ touch::One Timeline::touchOne (Point<float> p, Component& on)
     if (p.x < (float) panelWidth())
         return One::panDown;
     const bool draws = session.pencil != Session::Pencil::off;
-    if (p.y < rulerHeight)
+    if (p.y < rulerHeight())
         return p.y < markerHeight && markerAt (p).isEmpty() ? One::pan : One::drag;
     if (tempoArea().toFloat().contains (p))
         return draws || tempoPointAt (p).isNotEmpty() ? One::drag : One::pan;
@@ -2910,9 +2942,14 @@ void Timeline::fileDragEnter (const StringArray& files, int x, int y)
                 incoming.push_back ({ part.name, true, part.length });
             continue;
         }
+        if (Session::isRack (f))
+        {
+            incoming.push_back ({ f.getFileNameWithoutExtension(), true, 4 });
+            continue;
+        }
         if (ImportedProject::isProject (f) || ! Session::canImport (f))
             continue;
-        if (const std::unique_ptr<AudioFormatReader> reader (formats.createReaderFor (f)); reader != nullptr && reader->sampleRate > 0)
+        if (const auto reader = aiff::open (f))
             i.length = (double) reader->lengthInSamples / reader->sampleRate;
         incoming.push_back (i);
         if (incoming.size() > 60)
@@ -2941,9 +2978,9 @@ void Timeline::paintIncoming (Graphics& g)
     {
         const auto r = laneArea().toFloat().reduced (12);
         g.setColour (look::background.withAlpha (0.8f));
-        g.fillRoundedRectangle (r, 8);
-        g.setColour (look::orange);
-        g.drawRoundedRectangle (r, 8, 1.6f);
+        g.fillRoundedRectangle (r, look::corner);
+        g.setColour (look::lit);
+        g.drawRoundedRectangle (r, look::corner, 1.6f);
         g.setFont (look::font (14));
         g.drawFittedText ("OPEN " + incomingProject.toUpperCase() + "\nTHIS PROJECT IS SAVED AND CLOSED", r.toNearestInt().reduced (16), Justification::centred, 3);
         return;
@@ -2982,11 +3019,11 @@ void Timeline::paintIncoming (Graphics& g)
         if (seen.isEmpty())
             continue;
         g.setColour (look::background.withAlpha (0.7f));
-        g.fillRoundedRectangle (seen, 5);
-        g.setColour (look::orange.withAlpha (0.35f));
-        g.fillRoundedRectangle (seen, 5);
-        g.setColour (look::orange);
-        g.drawRoundedRectangle (seen, 5, 1.6f);
+        g.fillRoundedRectangle (seen, look::corner);
+        g.setColour (look::lit.withAlpha (0.35f));
+        g.fillRoundedRectangle (seen, look::corner);
+        g.setColour (look::lit);
+        g.drawRoundedRectangle (seen, look::corner, 1.6f);
         g.setColour (look::text);
         g.setFont (look::font (11));
         g.drawText ((there ? String() : "NEW TRACK   ") + i.name, seen.withWidth (jmax (seen.getWidth(), 260.0f)).reduced (8, 3), Justification::topLeft);
@@ -3059,6 +3096,23 @@ String timeText (double seconds, int decimals)
     return String (minutes) + ":" + String (jmax (0.0, seconds - minutes * 60.0), decimals).paddedLeft ('0', decimals > 0 ? decimals + 3 : 2);
 }
 
+String samplesText (int64 n)
+{
+    auto s = String (std::abs (n));
+    for (int i = s.length() - 3; i > 0; i -= 3)
+        s = s.substring (0, i) + " " + s.substring (i);
+    return n < 0 ? "-" + s : s;
+}
+
+/** Samples between two numbers in the ruler. */
+static double sampleStep (double samplesPerPixel)
+{
+    for (double s = 1; ; s *= 10)
+        for (double by : { 1.0, 2.0, 5.0 })
+            if (s * by / samplesPerPixel >= 90)
+                return s * by;
+}
+
 /** Seconds between two numbers in the ruler, so that they are far enough apart. */
 static double timeStep (double secondsPerPixel)
 {
@@ -3070,18 +3124,14 @@ static double timeStep (double secondsPerPixel)
 
 void Timeline::paintRuler (Graphics& g)
 {
-    const auto area = getLocalBounds().withHeight (rulerHeight).withTrimmedLeft (panelWidth());
-    g.setColour (look::panelDark);
-    g.fillRect (area);
+    const auto area = getLocalBounds().withHeight (rulerHeight()).withTrimmedLeft (panelWidth());
     g.setColour (look::outline);
-    g.drawHorizontalLine (rulerHeight - 1, 0, (float) getWidth());
+    g.drawHorizontalLine (rulerHeight() - 1, 0, (float) getWidth());
 
     const auto bar = edits::barLength (session.doc());
     double step = bar;
-    g.setColour (look::background);
-    g.fillRect (area.withHeight (markerHeight));
     g.setColour (look::faint);
-    g.setFont (look::font (9));
+    g.setFont (look::tech (8.5f));
     g.drawText ("MARKERS", panelWidth() - 94, 0, 86, markerHeight, Justification::centred);
     while (step * session.view.pixelsPerBeat < 56)
         step *= 2;
@@ -3099,17 +3149,27 @@ void Timeline::paintRuler (Graphics& g)
         return timeText (edits::beatsToSeconds (session.doc(), beat), step > 0.01 ? 2 : 5);
     };
 
-    g.setFont (look::font (10));
+    g.setFont (look::mono (10));
+    // one below the other; a single one has all the room
+    const int many = session.view.numRulers();
+    int rowTop = markerHeight + (many > 1 ? 6 : 0);
+    const int rowHeight = many > 1 ? 15 : rulerHeight() - markerHeight;
     const auto mark = [&] (double beat, const String& text)
     {
         const auto x = xOf (beat);
         if (x < (float) panelWidth())
             return;
-        g.setColour (look::outline);
-        g.drawVerticalLine (roundToInt (x), (float) markerHeight + 8, (float) rulerHeight);
+        g.setColour (look::faint);
+        g.drawVerticalLine (roundToInt (x), (float) rowTop + (many > 1 ? 2.0f : 8.0f), (float) (rowTop + rowHeight));
         g.setColour (look::dim);
-        g.drawText (text, roundToInt (x) + 5, markerHeight, 90, rulerHeight - markerHeight, Justification::centredLeft);
+        g.drawText (text, roundToInt (x) + 5, rowTop, 90, rowHeight, Justification::centredLeft);
     };
+    if (session.view.bars)
+    {
+        for (auto beat = std::floor (session.view.firstBeat / step) * step; xOf (beat) < (float) getWidth(); beat += step)
+            mark (beat, name (beat));
+        rowTop += rowHeight;
+    }
     if (session.view.seconds)
     {
         const auto& t = session.doc().tempo();
@@ -3117,30 +3177,45 @@ void Timeline::paintRuler (Graphics& g)
         const auto between = timeStep ((to - from) / jmax (1, area.getWidth()));
         for (auto n = (int64) std::floor (from / between); (double) n * between < to; ++n)
             mark (t.beatAt ((double) n * between), timeText ((double) n * between, between < 1 ? between < 0.01 ? 5 : 2 : 0));
+        rowTop += rowHeight;
     }
-    else
-        for (auto beat = std::floor (session.view.firstBeat / step) * step; xOf (beat) < (float) getWidth(); beat += step)
-            mark (beat, name (beat));
+    if (session.view.samples)
+    {
+        const auto& t = session.doc().tempo();
+        const auto rate = session.engine().sampleRate();
+        const auto from = t.secondsAt (session.view.firstBeat) * rate, to = t.secondsAt (beatAt ((float) getWidth())) * rate;
+        const auto between = sampleStep ((to - from) / jmax (1, area.getWidth()));
+        for (auto n = (int64) std::floor (from / between); (double) n * between < to; ++n)
+            mark (t.beatAt ((double) n * between / rate), samplesText ((int64) ((double) n * between)));
+    }
 
     Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (area);
-    const auto stretch = [&] (double from, double to, Colour colour)
+    const auto band = [&] (double from, double to) { return Rectangle<float> (std::round (xOf (from)), (float) markerHeight + 1, jmax (2.0f, std::round (xOf (to) - xOf (from))), 8); };
+    const auto select = [&] (double from, double to)
     {
-        const Rectangle<float> band (xOf (from), (float) markerHeight + 1, jmax (2.0f, xOf (to) - xOf (from)), 8);
-        g.setColour (colour);
-        g.fillRoundedRectangle (band.withHeight (4), 2);
-        g.fillRect (band.withWidth (2));
-        g.fillRect (band.withLeft (band.getRight() - 2));
-        g.setColour (colour.withAlpha (0.10f));
-        g.fillRect (band.withBottom ((float) rulerHeight - 1));
+        const auto r = band (from, to);
+        g.setColour (look::dim);
+        g.fillRect (r.reduced (0, 2.5f));
+        g.setColour (look::lit.withAlpha (0.07f));
+        g.fillRect (r.withBottom ((float) rulerHeight() - 1));
     };
-    // grey: what is selected. Green: the loop
+    // a bar: what is selected. An empty box: the loop
     if (const auto& line = session.lineRange; ! line.isEmpty())
-        stretch (line.from, line.to, look::dim);
+        select (line.from, line.to);
     else if (! session.range.isEmpty())
-        stretch (edits::secondsToBeats (session.doc(), session.range.seconds.start), edits::secondsToBeats (session.doc(), session.range.seconds.end), look::dim);
+        select (edits::secondsToBeats (session.doc(), session.range.seconds.start), edits::secondsToBeats (session.doc(), session.range.seconds.end));
     if (const auto& l = loopPart != LoopPart::none && dragging ? draggedLoop : session.shownLoop(); l.on && l.hasRange())
-        stretch (l.from, l.to, look::green);
+    {
+        const auto r = band (l.from, l.to);
+        g.setColour (look::lit);
+        g.drawRect (r, 1);
+        if (r.getWidth() > 50 && session.range.isEmpty() && session.lineRange.isEmpty())
+        {
+            g.setFont (look::tech (6.5f));
+            g.drawText ("LOOP", r.withTrimmedLeft (4), Justification::centredLeft, false);
+        }
+    }
     g.setFont (look::font (9.5f));
     int number = 0;
     for (auto* m : session.markers())
@@ -3150,23 +3225,23 @@ void Timeline::paintRuler (Graphics& g)
         const Rectangle<float> flag (x, 1, markerWidth (label), (float) markerHeight - 2);
         if (! flag.intersects (area.toFloat()))
             continue;
+        g.setColour (look::raised);
+        g.fillPath (look::cutPath (flag, 5));
         g.setColour (look::track ((int) m->num ("colour")));
-        Path p;
-        p.addRoundedRectangle (flag.getX(), flag.getY(), flag.getWidth(), flag.getHeight(), 3, 3, false, true, false, true);
-        g.fillPath (p);
-        g.setColour (look::textOn (look::track ((int) m->num ("colour"))));
-        g.drawText (label, flag.withTrimmedLeft (5), Justification::centredLeft);
+        g.fillRect (flag.withWidth (2));
+        g.setColour (look::text);
+        g.drawText (label, flag.withTrimmedLeft (6), Justification::centredLeft);
     }
 }
 
-void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour colour)
+void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour colour, Look how)
 {
     const auto b = boundsOf (c, row);
     const auto visible = laneArea().toFloat();
     if (! b.intersects (visible))
         return;
 
-    const bool selected = session.selectedClips.count (c.id) != 0;
+    const bool selected = session.selectedClips.count (c.id) != 0, whole = b.getWidth() > 24;
     if (c.num ("colour") >= 0)
         colour = look::track ((int) c.num ("colour")).withMultipliedAlpha (colour.getFloatAlpha());
     const bool muted = c.flag ("muted");
@@ -3174,14 +3249,30 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
         colour = Colour::greyLevel (0.45f).withAlpha (colour.getFloatAlpha());
     if (! row.active)
         colour = colour.withMultipliedSaturation (0.5f).withMultipliedBrightness (0.7f);
+    colour = look::workspace.interpolatedWith (colour.withAlpha (1.0f), colour.getFloatAlpha());        // it covers what is under it, also when it is darker
+
+    // the clip has its colour and what is in it is dark; what is selected is the other way round
+    const bool turned = how == Look::turned || (selected && how != Look::fill);
+    const auto fill = turned || (selected && how == Look::fill) ? look::wave.brighter (0.03f) : colour, ink = turned ? colour : look::wave;
+    // one pixel stays free before the next clip
+    const auto shape = b.withWidth (jmax (1.0f, b.getWidth() - 1));
 
     Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (b.getIntersection (visible).getSmallestIntegerContainer());
-    // a dark shade fills the clip more, and the wave on it is a lighter one of the same colour
-    const auto dark = jlimit (0.0f, 1.0f, (0.62f - colour.getPerceivedBrightness()) / 0.4f);
-    g.setColour (colour.withAlpha (colour.getFloatAlpha() * ((selected ? 0.30f : 0.17f) + 0.4f * dark)).overlaidWith (Colours::transparentBlack));
-    g.fillRoundedRectangle (b, 5);
-    colour = look::onDark (colour);
+    if (how != Look::inside)
+    {
+        g.setColour (fill);
+        if (whole)  g.fillPath (look::cutPath (shape, look::clipCut));
+        else        g.fillRect (shape);
+    }
+    if (how == Look::fill)
+        return;
+    if (b.getX() > visible.getX())
+    {
+        // where it begins, also on top of another one
+        g.setColour (ink.withAlpha (0.6f));
+        g.fillRect (b.getX(), b.getY(), 1.0f, b.getHeight());
+    }
 
     if (c.type == "audio")
     {
@@ -3207,7 +3298,7 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
                 if (close)      paintSamples (g, area, file, edits::channelOf (c, (int) samples->numChannels), from, to, gain);
                 else            paintWave (g, area, *wave, edits::channelOf (c, wave->getNumChannels()), from, to, gain);
             };
-            g.setColour (selected ? colour.brighter (0.15f) : colour);
+            g.setColour (ink);
             auto x = part.getX();
             for (; uneven && x < part.getRight(); x += 24)
                 piece (x, jmin (part.getRight(), x + 24));
@@ -3223,8 +3314,8 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
         }
         else
         {
-            g.setColour (look::dim);
-            g.setFont (look::font (10));
+            g.setColour (ink);
+            g.setFont (look::tech (10));
             g.drawText ("RECEIVING AUDIO...", body, Justification::centred);
         }
 
@@ -3239,7 +3330,7 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
                 {
                     g.setColour (look::background.withAlpha (0.82f));
                     g.fillRect (x, b.getY() + 14, to - x, b.getHeight() - 14);
-                    g.setColour (look::orange);
+                    g.setColour (look::lit);
                     g.fillRect (x, b.getY() + 14, 1.0f, b.getHeight() - 14);
                     g.fillRect (to - 1, b.getY() + 14, 1.0f, b.getHeight() - 14);
                 }
@@ -3281,10 +3372,10 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
             dark.closeSubPath();
             if (! crossed)
             {
-                g.setColour (look::background.withAlpha (0.5f));
+                g.setColour (look::workspace.withAlpha (turned ? 0.6f : 0.42f));
                 g.fillPath (dark);
             }
-            g.setColour (look::text);
+            g.setColour (ink);
             g.strokePath (line, PathStrokeType (1.2f));
         };
         if (in > 0.5f)      fade (left, left + in, "curveIn", "centreIn");
@@ -3292,9 +3383,9 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
         if (row.active)
             for (auto& p : centresShown (c, b))
             {
-                g.setColour (look::background);
+                g.setColour (ink);
                 g.fillEllipse (Rectangle<float> (9, 9).withCentre (p));
-                g.setColour (look::text);
+                g.setColour (fill);
                 g.fillEllipse (Rectangle<float> (6, 6).withCentre (p));
             }
 
@@ -3302,28 +3393,29 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
             for (auto& [i, x] : pinsShown (c, b))
             {
                 const bool moved = c.id == drag.clip && i == drag.pin && dragging;
-                g.setColour (moved ? look::text : look::orange);
+                g.setColour (ink);
                 Path flag;
                 flag.addTriangle (x - 4.5f, b.getY() + 2, x + 4.5f, b.getY() + 2, x, b.getY() + 10);
                 g.fillPath (flag);
-                g.setColour ((moved ? look::text : look::orange).withAlpha (0.45f));
+                g.setColour (ink.withAlpha (moved ? 1.0f : 0.55f));
                 g.drawVerticalLine (roundToInt (x), b.getY() + 9, b.getBottom() - 1);
             }
-        g.setColour (look::text);
-        if (row.active && b.getWidth() > 24)
+        g.setColour (ink);
+        if (row.active && whole)
         {
-            g.fillRoundedRectangle (b.getX() + in + 2, b.getY() + 3, 6, 6, 1.5f);
-            g.fillRoundedRectangle (b.getRight() - out - 8, b.getY() + 3, 6, 6, 1.5f);
+            g.fillRect (b.getX() + in + 4, b.getY() + 4, 5.0f, 5.0f);
+            // beside the corner that is cut off
+            g.fillRect (jmin (b.getRight() - out - 8, b.getRight() - look::clipCut - 7), b.getY() + 4, 5.0f, 5.0f);
         }
         if (b.getWidth() > 80 && row.active)
         {
-            g.setFont (look::font (9));
-            g.setColour (std::abs (c.num ("gain")) > 0.05 ? look::orange : look::dim);
+            g.setFont (look::mono (8.5f));
+            g.setColour (ink.withAlpha (std::abs (c.num ("gain")) > 0.05 ? 1.0f : 0.75f));
             g.drawText (volumeText (c.num ("gain")) + " dB", b.withTrimmedLeft (5).removeFromBottom (14), Justification::centredLeft);
             if (c.str ("eq").isNotEmpty() && ! ClipEq::read (c.str ("eq")).doesNothing())
             {
-                g.setColour (look::green);
-                g.drawText ("EQ", b.withTrimmedLeft (52).removeFromBottom (14), Justification::centredLeft);
+                g.setColour (ink);
+                g.drawText ("EQ", b.withTrimmedLeft (56).removeFromBottom (14), Justification::centredLeft);
             }
         }
     }
@@ -3338,7 +3430,7 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
         }
         const auto body = b.withTrimmedTop (18).withTrimmedBottom (5);
         const auto h = jlimit (2.0f, 7.0f, body.getHeight() / (float) (high - low + 1));
-        g.setColour (colour);
+        g.setColour (ink);
         for (auto* n : notes)
         {
             const auto x = xOf (c.num ("start") + n->num ("start"));
@@ -3349,15 +3441,15 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
 
     if (row.active)
     {
-        g.setColour (muted ? look::dim : look::text);
+        g.setColour (ink);
         g.setFont (look::font (10));
-        auto left = jmax (b.getX(), visible.getX()) + 14;
+        auto left = jmax (b.getX(), visible.getX()) + 17;
         if (c.type == "audio")
         {
             // the handle of the fade has its place there too
-            const auto handle = (float) xOfTime (c, c.num ("offset") + c.num ("fadeIn")) + 2;
-            if (handle + 6 > left - 3 && handle < left + GlyphArrangement::getStringWidth (look::font (10), c.str ("name")) + 3)
-                left = handle + 11;
+            const auto handle = (float) xOfTime (c, c.num ("offset") + c.num ("fadeIn")) + 4;
+            if (handle + 5 > left - 3 && handle < left + GlyphArrangement::getStringWidth (look::font (10), c.str ("name")) + 3)
+                left = handle + 9;
         }
         auto title = Rectangle<float> (left, b.getY() + 1, jmax (0.0f, b.getRight() - left - 14), 13);
         const auto name = c.str ("name") + (muted ? "  MUTED" : "");
@@ -3366,8 +3458,7 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
         {
             title.removeFromLeft (GlyphArrangement::getStringWidth (look::font (10), name) + 10);
             const bool ready = session.isWarpReady (c);
-            g.setColour (ready ? look::orange : look::text);
-            g.setFont (look::font (9));
+            g.setFont (look::mono (8.5f));
             auto text = String (c.num ("tempo"), 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " BPM";
             if (const auto pitch = c.num ("pitch"); pitch != 0 && (int) c.num ("stretch") != warp::repitch)
                 text << (pitch > 0 ? "  +" : "  ") << String (pitch, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") << " st";
@@ -3375,8 +3466,13 @@ void Timeline::paintClip (Graphics& g, const Entity& c, const Row& row, Colour c
                 g.drawText (ready ? text : dragging ? text : "WARPING...", title, Justification::centredLeft);
         }
     }
-    g.setColour (selected ? look::text : colour.withAlpha (0.7f));
-    g.drawRoundedRectangle (b.reduced (0.5f), 5, selected ? 1.6f : 1.0f);
+    if (selected && how != Look::turned)
+    {
+        g.setColour (look::lit);
+        const auto line = shape.reduced (0.75f);
+        if (whole)  g.strokePath (look::cutPath (line, look::clipCut), PathStrokeType (1.5f));
+        else        g.drawRect (shape, 1.5f);
+    }
 }
 
 /** A folder shows where there is something inside it. Other buses stay empty. */
@@ -3399,10 +3495,10 @@ void Timeline::paintBus (Graphics& g, const Row& row, Colour colour)
     for (auto& id : all)
     {
         auto* playlist = d.activePlaylist (id);
-        g.setColour (look::track ((int) d.find (id)->num ("colour")).withMultipliedAlpha (colour.getFloatAlpha() * 0.65f));
+        g.setColour (look::track ((int) d.find (id)->num ("colour")).withMultipliedAlpha (colour.getFloatAlpha()));
         for (auto* c : d.childrenOf (playlist != nullptr ? playlist->id : id))
             if (c->type == "audio" || c->type == "midi")
-                g.fillRoundedRectangle (boundsOf (*c, row).withY (y).withHeight (jmax (1.0f, each - 1)).getIntersection (r), 1.5f);
+                g.fillRoundedRectangle (boundsOf (*c, row).withY (y).withHeight (jmax (1.0f, each - 1)).getIntersection (r), look::corner);
         y += each;
     }
 }
@@ -3427,7 +3523,7 @@ void Timeline::paintLine (Graphics& g, const Row& row, Colour colour)
         colour = look::dim.withAlpha (0.55f);
     if (const auto& l = session.lineRange; ! l.isEmpty() && l.target == row.target)
     {
-        g.setColour (look::orange.withAlpha (0.16f));
+        g.setColour (look::lit.withAlpha (0.16f));
         g.fillRect (area.getIntersection (Rectangle<float>::leftTopRightBottom (xOf (l.from), area.getY(), xOf (l.to), area.getBottom())));
     }
     if (points.empty())
@@ -3474,6 +3570,37 @@ void Timeline::paintLine (Graphics& g, const Row& row, Colour colour)
     }
 }
 
+void Timeline::paintGrid (Graphics& g, bool onClips)
+{
+    const auto& d = shown();
+    const auto area = laneArea();
+    const auto bar = edits::barLength (d);
+    if (! session.view.bars && session.gridStep() <= 0)
+    {
+        const auto& t = d.tempo();
+        const auto from = t.secondsAt (session.view.firstBeat), to = t.secondsAt (beatAt ((float) getWidth()));
+        const auto perPixel = (to - from) / jmax (1, area.getWidth()), rate = session.engine().sampleRate();
+        const auto between = session.view.seconds ? timeStep (perPixel) : sampleStep (perPixel * rate) / rate;
+        g.setColour (onClips ? look::workspace.withAlpha (0.08f) : look::control);
+        for (auto n = (int64) std::floor (from / between); (double) n * between < to; ++n)
+            if (const auto x = xOf (t.beatAt ((double) n * between)); x >= (float) area.getX())
+                g.drawVerticalLine (roundToInt (x), (float) area.getY(), (float) getHeight());
+    }
+    double step = session.gridStep() > 0 ? session.gridStep() : session.view.bars ? bar : 1.0e9;
+    while (step * session.view.pixelsPerBeat < 9)
+        step *= step < bar ? 2 : 4;
+    for (auto n = (int64) std::floor (session.view.firstBeat / step); xOf ((double) n * step) < (float) getWidth(); ++n)
+    {
+        const auto beat = (double) n * step;
+        const auto x = xOf (beat);
+        if (x < (float) area.getX())
+            continue;
+        const bool isBar = std::abs (std::remainder (beat, bar)) < 1.0e-6;
+        g.setColour (onClips ? look::workspace.withAlpha (isBar ? 0.12f : 0.07f) : look::gridLine (isBar ? look::raised : look::control));
+        g.drawVerticalLine (roundToInt (x), (float) area.getY(), (float) getHeight());
+    }
+}
+
 void Timeline::paint (Graphics& g)
 {
     g.fillAll (look::background);
@@ -3488,35 +3615,14 @@ void Timeline::paint (Graphics& g)
     for (auto& row : rows)
     {
         const Rectangle<int> r (area.getX(), row.y, area.getWidth(), row.height);
-        g.setColour (row.active ? look::panelDark : look::background.brighter (0.02f));
-        g.fillRect (r.reduced (0, 1));
+        g.setColour (row.active ? look::workspace : look::background);
+        g.fillRect (r);
+        g.setColour (look::outline.withAlpha (0.5f));
+        g.fillRect (r.withTop (r.getBottom() - 1));
     }
 
-    // grid
-    const auto bar = edits::barLength (d);
-    if (session.view.seconds && session.gridStep() <= 0)
-    {
-        const auto& t = d.tempo();
-        const auto from = t.secondsAt (session.view.firstBeat), to = t.secondsAt (beatAt ((float) getWidth()));
-        const auto between = timeStep ((to - from) / jmax (1, area.getWidth()));
-        g.setColour (look::control);
-        for (auto n = (int64) std::floor (from / between); (double) n * between < to; ++n)
-            if (const auto x = xOf (t.beatAt ((double) n * between)); x >= (float) area.getX())
-                g.drawVerticalLine (roundToInt (x), (float) area.getY(), (float) getHeight());
-    }
-    double step = session.gridStep() > 0 ? session.gridStep() : session.view.seconds ? 1.0e9 : bar;
-    while (step * session.view.pixelsPerBeat < 9)
-        step *= step < bar ? 2 : 4;
-    for (auto n = (int64) std::floor (session.view.firstBeat / step); xOf ((double) n * step) < (float) getWidth(); ++n)
-    {
-        const auto beat = (double) n * step;
-        const auto x = xOf (beat);
-        if (x < (float) area.getX())
-            continue;
-        const bool isBar = std::abs (std::remainder (beat, bar)) < 1.0e-6;
-        g.setColour (look::gridLine (isBar ? look::control : look::raised.withAlpha (0.7f)));
-        g.drawVerticalLine (roundToInt (x), (float) area.getY(), (float) getHeight());
-    }
+    // hardly to be seen on the empty lanes, and as a slightly darker line on the clips
+    paintGrid (g, false);
 
     for (auto* m : session.markers())
         if (const auto x = xOf (m->num ("start")); x >= (float) area.getX() && x < (float) getWidth())
@@ -3529,7 +3635,7 @@ void Timeline::paint (Graphics& g)
         for (auto beat : { l.from, l.to })
             if (const auto x = xOf (beat); x >= (float) area.getX())
             {
-                g.setColour (look::green.withAlpha (0.45f));
+                g.setColour (look::lit.withAlpha (0.45f));
                 g.drawVerticalLine (roundToInt (x), (float) area.getY(), (float) getHeight());
             }
 
@@ -3550,17 +3656,35 @@ void Timeline::paint (Graphics& g)
             paintBus (g, row, colour);
             continue;
         }
+        // first all of them empty, so that where two cross both waves can be seen
+        std::vector<const Entity*> clips;
         for (auto* c : d.childrenOf (row.holder))
-            if (c->type == "audio" || c->type == "midi")
-                paintClip (g, *c, row, colour);
+            if ((c->type == "audio" || c->type == "midi") && boundsOf (*c, row).intersects (g.getClipBounds().toFloat()))
+                clips.push_back (c);
+        for (auto how : { Look::fill, Look::inside })
+            for (auto* c : clips)
+                paintClip (g, *c, row, colour, how);
+        const auto turn = [&] (Rectangle<float> r)
+        {
+            r = r.getIntersection (area.toFloat());
+            const auto whole = r.toNearestInt();
+            if (whole.isEmpty())
+                return;
+            {
+                Graphics::ScopedSaveState part (g);
+                g.reduceClipRegion (whole);
+                g.fillAll (Colour (0xff2d2d2d));
+                for (auto* c : clips)
+                    if (boundsOf (*c, row).intersects (r))
+                        paintClip (g, *c, row, colour, Look::turned);
+            }
+            g.setColour (look::lit);
+            g.drawRect (whole.toFloat(), 1.5f);
+        };
         if (const auto cross = edits::crossOf (d, session.selectedCross.first, session.selectedCross.second); cross && d.find (session.selectedCross.first)->parent() == row.holder)
         {
             const auto x1 = xOf (edits::secondsToBeats (d, cross->start)), x2 = xOf (edits::secondsToBeats (d, cross->end));
-            const auto r = Rectangle<float> (x1, (float) row.y + 3, x2 - x1, (float) row.height - 6);
-            g.setColour (look::orange.withAlpha (0.28f));
-            g.fillRoundedRectangle (r, 4);
-            g.setColour (look::orange);
-            g.drawRoundedRectangle (r, 4, 2);
+            turn ({ x1, (float) row.y + 2, x2 - x1, (float) row.height - 4 });
         }
 
         if (row.active && session.isArmed (row.track))
@@ -3572,14 +3696,14 @@ void Timeline::paint (Graphics& g)
           {
             const auto x1 = xOf (part.start), x2 = xOf (part.end);
             const auto r = Rectangle<float> (x1, (float) row.y + 3, jmax (1.0f, x2 - x1), (float) row.height - 6).getIntersection (area.toFloat());
-            g.setColour (look::red.withAlpha (0.22f));
-            g.fillRoundedRectangle (r, 5);
+            g.setColour (look::background.interpolatedWith (look::red, 0.2f).withAlpha (0.92f));
+            g.fillRoundedRectangle (r, look::corner);
             if (row.audio)
                 paintLiveWave (g, row.track, r.reduced (0, 2), look::red.brighter (0.25f));
             else
                 paintLiveNotes (g, row.track, Rectangle<float> (0, (float) row.y + 3, 1, (float) row.height - 6).withTrimmedTop (18).withTrimmedBottom (5), look::red.brighter (0.25f));
             g.setColour (look::red);
-            g.drawRoundedRectangle (r, 5, 1.2f);
+            g.drawRoundedRectangle (r, look::corner, 1.2f);
           }
         }
         for (auto& o : session.client().getOthers())
@@ -3588,14 +3712,14 @@ void Timeline::paint (Graphics& g)
                 // the sound itself comes when the recording ends
                 const auto x1 = xOf (o.since), x2 = xOf (jmax (o.since, session.client().beatOf (o)));
                 const auto r = Rectangle<float> (x1, (float) row.y + 3, jmax (1.0f, x2 - x1), (float) row.height - 6).getIntersection (area.toFloat());
-                g.setColour (look::red.withAlpha (0.22f));
-                g.fillRoundedRectangle (r, 5);
+                g.setColour (look::background.interpolatedWith (look::red, 0.2f).withAlpha (0.92f));
+                g.fillRoundedRectangle (r, look::corner);
                 if (row.audio)
                     paintLiveWave (g, row.track, r.reduced (0, 2), look::red.brighter (0.25f));
                 else
                     paintLiveNotes (g, row.track, Rectangle<float> (0, (float) row.y + 3, 1, (float) row.height - 6).withTrimmedTop (18).withTrimmedBottom (5), look::red.brighter (0.25f));
                 g.setColour (look::person (o.name));
-                g.drawRoundedRectangle (r, 5, 1.4f);
+                g.drawRoundedRectangle (r, look::corner, 1.4f);
                 g.setColour (look::text);
                 g.setFont (look::font (11));
                 g.drawText (o.name.toUpperCase() + " IS RECORDING", area.toFloat().withX (r.getX() + 8).withY ((float) row.y + 18).withHeight (16), Justification::topLeft);
@@ -3604,18 +3728,16 @@ void Timeline::paint (Graphics& g)
         if (row.holder.isNotEmpty() && std::find (selectedHolders.begin(), selectedHolders.end(), row.holder) != selectedHolders.end())
         {
             const auto x1 = xOf (edits::secondsToBeats (d, session.range.seconds.start)), x2 = xOf (edits::secondsToBeats (d, session.range.seconds.end));
-            const auto r = Rectangle<float> (x1, (float) row.y + 1, x2 - x1, (float) row.height - 2).getIntersection (area.toFloat());
-            g.setColour (look::orange.withAlpha (0.25f));
-            g.fillRect (r);
-            g.setColour (look::orange);
-            g.drawRect (r, 1.2f);
+            turn ({ x1, (float) row.y + 1, x2 - x1, (float) row.height - 2 });
         }
     }
 
+    paintGrid (g, true);
+
     if (const auto b = toMainButton(); ! b.isEmpty())
     {
-        g.setColour (look::orange);
-        g.fillRoundedRectangle (b, 4);
+        g.setColour (look::lit);
+        g.fillRoundedRectangle (b, look::corner);
         g.setColour (look::background);
         g.setFont (look::font (10));
         g.drawText ("TO MAIN", b, Justification::centred);
@@ -3673,10 +3795,17 @@ void Timeline::paintOthers (Graphics& g)
                 const auto b = boundsOf (*c, row);
                 g.setFont (look::font (9));
                 const auto width = 10.0f + GlyphArrangement::getStringWidth (look::font (9), o.name);
+                // broken, or on a clip of the same colour it would not be seen
+                g.setColour (look::workspace);
+                g.drawRect (b, 2.5f);
                 g.setColour (colour);
-                g.drawRoundedRectangle (b.expanded (1), 5, 1.6f);
+                Path edge, broken;
+                edge.addRectangle (b.reduced (1.25f));
+                const float dashes[] { 7, 4 };
+                PathStrokeType (1.6f).createDashedStroke (broken, edge, dashes, 2);
+                g.fillPath (broken);
                 const Rectangle<float> tag (b.getRight() - width - 4, b.getBottom() - 16, width, 13);
-                g.fillRoundedRectangle (tag, 3);
+                g.fillRoundedRectangle (tag, look::corner);
                 g.setColour (look::background);
                 g.drawText (o.name, tag, Justification::centred);
             }
@@ -3685,7 +3814,9 @@ void Timeline::paintOthers (Graphics& g)
 
 void paintPointer (Graphics& g, float x, float top, float bottom)
 {
-    g.setColour (look::text.withAlpha (0.85f));
+    g.setColour (look::workspace.withAlpha (0.8f));
+    g.fillRect (x - 1.5f, top + 8, 3.0f, bottom - top - 8);
+    g.setColour (look::lit);
     const float dashes[] { 5, 4 };
     g.drawDashedLine ({ x, top + 8, x, bottom }, dashes, 2, 1.2f);
     Path head;
@@ -3695,25 +3826,27 @@ void paintPointer (Graphics& g, float x, float top, float bottom)
 
 void Timeline::paintOverChildren (Graphics& g)
 {
-    g.setColour (look::orange);
+    g.setColour (look::lit);
     if (! dropLine.isEmpty())
         g.fillRect (dropLine);
     if (dropFolder.isNotEmpty())
         for (auto& r : rows)
             if (r.active && r.track == dropFolder)
-                g.drawRoundedRectangle (Rectangle<int> (0, r.y, panelWidth(), r.height).toFloat().reduced (2), 6, 2.0f);
+                g.drawRoundedRectangle (Rectangle<int> (0, r.y, panelWidth(), r.height).toFloat().reduced (2), look::corner, 2.0f);
 
     g.reduceClipRegion (getLocalBounds().withTrimmedLeft (panelWidth()));
     paintOthers (g);
     for (auto& p : playheads())
     {
         const auto colour = look::person (p.name);
+        g.setColour (look::workspace.withAlpha (0.7f));
+        g.fillRect (p.x - 1.5f, (float) markerHeight + 2, 3.0f, (float) getHeight());
         g.setColour (colour);
         g.fillRect (p.x - 0.5f, (float) markerHeight + 2, 1.0f, (float) getHeight());
         Path small;
         small.addTriangle (p.x - 4, (float) markerHeight + 1, p.x + 4, (float) markerHeight + 1, p.x, (float) markerHeight + 7);
         g.fillPath (small);
-        g.fillRoundedRectangle (p.tag, 3);
+        g.fillRoundedRectangle (p.tag, look::corner);
         g.setColour (look::background);
         g.setFont (look::font (9));
         g.drawText (p.name, p.tag, Justification::centred);
@@ -3722,7 +3855,10 @@ void Timeline::paintOverChildren (Graphics& g)
     if (session.pointer())
         ::paintPointer (g, xOf (*session.pointer()), (float) markerHeight, (float) getHeight());
     const auto x = xOf (session.getBeat());
-    g.setColour (session.isTogether() ? look::orange : look::text);
+    // on light clips it needs dark edges
+    g.setColour (look::workspace.withAlpha (0.8f));
+    g.fillRect (x - 1.75f, (float) markerHeight + 2, 3.5f, (float) getHeight());
+    g.setColour (look::lit);
     g.fillRect (x - 0.75f, (float) markerHeight + 2, 1.5f, (float) getHeight());
     Path head;
     head.addTriangle (x - 5, (float) markerHeight, x + 5, (float) markerHeight, x, (float) markerHeight + 8);
@@ -3732,7 +3868,9 @@ void Timeline::paintOverChildren (Graphics& g)
 void Timeline::timerCallback()
 {
     // while playing, turn the page when the playhead leaves the window, or keep it a third of the way in
-    const bool centred = session.isPlaying() && ! dragging && drawing == Drawing::nothing && session.place.scroll == 2;
+    // It stands still while the mouse holds something, or a selection would begin elsewhere than where it was clicked.
+    const bool held = dragging || isMouseButtonDown();
+    const bool centred = session.isPlaying() && ! held && drawing == Drawing::nothing && session.modes.scroll == 2;
     if (centred)
     {
         // everybody who is together does this on their own; at the end it is said where that was
@@ -3749,7 +3887,7 @@ void Timeline::timerCallback()
     if (wasCentred != centred)
         startTimerHz (centred ? 60 : 30);
     wasCentred = centred;
-    if (session.isPlaying() && ! dragging && session.place.scroll == 1)
+    if (session.isPlaying() && ! held && session.modes.scroll == 1)
     {
         const auto width = laneArea().getWidth() / session.view.pixelsPerBeat;
         const auto beat = session.getBeat();

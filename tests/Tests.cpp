@@ -4,6 +4,7 @@
 #include "app/Keymap.h"
 #include "app/KeyPiano.h"
 #include "engine/ClockOut.h"
+#include "core/Setup.h"
 #include "net/Pieces.h"
 #include "app/Gif.h"
 #include "app/WaveMaps.h"
@@ -43,6 +44,7 @@
 #include "voice/SteadyDevice.h"
 #include "core/Fade.h"
 #include "core/Freeze.h"
+#include "engine/Aiff.h"
 #include "engine/Lossless.h"
 #include "engine/Warper.h"
 #include "engine/TrackFreezer.h"
@@ -50,8 +52,13 @@
 #include "engine/CarryOver.h"
 #include "engine/RenderJob.h"
 #include "net/OscLink.h"
-#include "../touchdesigner/TorchShare.h"
+#include "../touchdesigner/TorchNet.h"
+#include "net/ShowNet.h"
+#include "voice/DeviceGuard.h"
 #include "core/Pads.h"
+#include "core/Slices.h"
+#include "net/RackFile.h"
+#include "engine/Sampler.h"
 #include <juce_cryptography/juce_cryptography.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
@@ -736,6 +743,41 @@ static void testRegions()
 }
 
 /** A project that 0.30 has saved, with everything in it that 0.30 could write. Every later version reads it without a loss. */
+/** Each track gets the next colour of the palette, and keeps it. */
+static void testTrackColours()
+{
+    Document d;
+    const auto make = [&] { const auto c = edits::addTrack (d, "audio", "T"); d.apply ({ "t", "Anna", c }); return c.front().id; };
+    const auto colourOf = [&] (const String& id) { return (int) d.find (id)->num ("colour"); };
+    std::vector<String> ids;
+    for (int i = 0; i < 30; ++i)
+        ids.push_back (make());
+    for (int i = 0; i < 24; ++i)
+        CHECK (colourOf (ids[(size_t) i]) == anyColour + trackPalette[i]);
+    CHECK (colourOf (ids[24]) == anyColour + trackShade (0, 1) && colourOf (ids[29]) == anyColour + trackShade (5, 1));
+
+    // deleted: the others stay as they are, and its number is not given again
+    const auto before = colourOf (ids[5]);
+    const Transaction gone { "t", "Anna", { Change::del (ids[3]) } };
+    const auto back = d.inverseOf (gone);
+    d.apply (gone);
+    CHECK (colourOf (ids[5]) == before && nextTrackNumber (d) == 30);
+    // brought back it has its colour, which does not count again. Neither does a copy
+    d.apply ({ "t", "Anna", back });
+    CHECK (colourOf (ids[3]) == anyColour + trackPalette[3] && nextTrackNumber (d) == 30);
+    d.apply ({ "t", "Anna", { Change::add ("copy", "track", { { "name", "Copy" }, { "colour", colourOf (ids[3]) } }) } });
+    CHECK (nextTrackNumber (d) == 30 && colourOf (make()) == anyColour + trackShade (6, 1));
+    // one's own colour stays, and moving changes nothing
+    d.apply ({ "t", "Anna", { Change::set (ids[0], { { "colour", anyColour + 0x123456 }, { "order", 99 } }) } });
+    CHECK (colourOf (ids[0]) == anyColour + 0x123456 && colourOf (ids[1]) == anyColour + trackPalette[1]);
+
+    // 168 different ones, then from the beginning
+    std::set<int> all;
+    for (int i = 0; i < 168; ++i)
+        all.insert ((int) trackColour (i));
+    CHECK (all.size() == 168 && isNear (trackColour (168), trackColour (0)));
+}
+
 static void testOldProjects()
 {
     TempFolder t;
@@ -781,6 +823,15 @@ static void testOldProjects()
     CHECK (freeze::soundKey (read.doc, "drums") == "7a8be5795ff8d4d34525e6f6bd26d6da");
     CHECK (freeze::soundKey (read.doc, "aux1") == "bd10dc5ff063e1da23d3949b37dbd30c");
     CHECK (file.loadFileAsString() == original);
+    {
+        // the counting begins with the tracks that are there, and what is frozen stays so with every new one
+        auto d = read.doc;
+        const auto many = (int) d.tracks().size();
+        CHECK (many > 0 && nextTrackNumber (d) == many);
+        const auto key = freeze::soundKey (d, "voice");
+        d.apply ({ "t", "Anna", edits::addTrack (d, "audio", "New") });
+        CHECK (nextTrackNumber (d) == many + 1 && freeze::soundKey (d, "voice") == key);
+    }
 
     // opened and closed twice: nothing is lost, and there is one copy as it was
     for (int i = 0; i < 2; ++i)
@@ -1784,8 +1835,78 @@ static std::vector<const Entity*> clipsOn (const Document& d, const String& trac
     return {};
 }
 
+/** What a set says about the sound card and MIDI ports, and racks with several chains. */
+static void testAbletonPorts()
+{
+    TempFolder t;
+    if (const auto real = juce::SystemStats::getEnvironmentVariable ("TORCH_ALS", {}); real.isNotEmpty())
+    {
+        ImportedProject p;
+        CHECK (ImportedProject::read (File (real), p));
+        for (auto& x : p.tracks)
+        {
+            std::cout << x.name << ": in " << x.ports.audioIn << x.ports.midiIn << " " << x.ports.channelIn << ", out " << x.ports.audioOut << " | " << x.ports.midiOut << " " << x.ports.channelOut
+                      << (x.ports.monitored ? ", I" : "") << ", pan " << x.pan << ", pads " << x.pads.size() << "\n";
+            for (auto& l : x.layers)
+                std::cout << "    layer: pads " << l.pads.size() << ", plugins " << l.plugins.size() << ", " << l.volumeDb << " dB, pan " << l.pan << "\n";
+        }
+        for (auto& s : p.skipped)
+            std::cout << "- " << s << "\n";
+    }
+    const auto to = [] (const char* what, const String& where) { return String ("<") + what + "><Target Value=\"" + where + "\"/></" + what + ">"; };
+    const auto synth = [] (const char* name) { return String ("<PluginDevice><On><Manual Value=\"true\"/></On><PluginDesc><Vst3PluginInfo><Name Value=\"") + name + "\"/><DeviceType Value=\"" + (String (name).startsWith ("Synth") ? "1" : "2") + "\"/></Vst3PluginInfo></PluginDesc></PluginDevice>"; };
+    const auto chain = [] (const String& devices, const char* volume, const char* pan, int low, int high)
+    {
+        return String ("<InstrumentBranch><DeviceChain><MidiToAudioDeviceChain><Devices>") + devices + "</Devices></MidiToAudioDeviceChain></DeviceChain><ZoneSettings><KeyRange><Min Value=\"" + String (low) + "\"/><Max Value=\"" + String (high)
+               + "\"/></KeyRange></ZoneSettings><MixerDevice><Speaker><Manual Value=\"true\"/></Speaker><Volume><Manual Value=\"" + volume + "\"/></Volume><Panorama><Manual Value=\"" + pan + "\"/></Panorama></MixerDevice></InstrumentBranch>";
+    };
+    const auto rack = [] (const String& chains) { return "<InstrumentGroupDevice><On><Manual Value=\"true\"/></On><Branches>" + chains + "</Branches></InstrumentGroupDevice>"; };
+    const auto notes = String ("<MainSequencer><MonitoringEnum Value=\"0\"/><ClipTimeable><ArrangerAutomation><Events><MidiClip><CurrentStart Value=\"0\"/><CurrentEnd Value=\"4\"/><Notes><KeyTracks>"
+        "<KeyTrack><MidiKey Value=\"40\"/><Notes><MidiNoteEvent Time=\"0\" Duration=\"1\" Velocity=\"90\"/></Notes></KeyTrack><KeyTrack><MidiKey Value=\"80\"/><Notes><MidiNoteEvent Time=\"1\" Duration=\"1\" Velocity=\"90\"/></Notes></KeyTrack>"
+        "</KeyTracks></Notes></MidiClip></Events></ArrangerAutomation></ClipTimeable></MainSequencer>");
+    const auto file = t.f.getChildFile ("ports.als");
+    file.replaceWithText ("<?xml version=\"1.0\"?>\n<Ableton MajorVersion=\"5\"><LiveSet><Tracks>"
+        "<MidiTrack Id=\"1\"><Name><EffectiveName Value=\"Out\"/></Name><DeviceChain>" + to ("MidiInputRouting", "MidiIn/External.Dev:UCX II Midi Port 1{2A39-3F82-0-in-0}/4")
+        + to ("MidiOutputRouting", "MidiOut/External.Dev:UCX II Midi Port 1{2A39-3F82-0-out-0}/15") + to ("AudioOutputRouting", "AudioOut/External/S3") + "<MainSequencer><MonitoringEnum Value=\"0\"/></MainSequencer></DeviceChain></MidiTrack>"
+        "<AudioTrack Id=\"2\"><Name><EffectiveName Value=\"Back\"/></Name><DeviceChain>" + to ("AudioInputRouting", "AudioIn/External/M4") + to ("AudioOutputRouting", "AudioOut/External/M5")
+        + "<MainSequencer><MonitoringEnum Value=\"1\"/></MainSequencer></DeviceChain></AudioTrack>"
+        "<MidiTrack Id=\"3\"><Name><EffectiveName Value=\"Both\"/></Name><DeviceChain>" + to ("MidiInputRouting", "MidiIn/External.Dev:FromPush/-1") + to ("MidiOutputRouting", "MidiOut/None") + to ("AudioOutputRouting", "AudioOut/Main") + notes
+        + "<DeviceChain><Devices>" + rack (chain (rack (chain (synth ("Synth A"), "1", "-0.5", 0, 127) + chain (synth ("Synth B") + synth ("Echo"), "0.5", "0.25", 0, 60)), "0.5", "0", 0, 127)
+                                          + chain (synth ("Synth C"), "1", "0", 70, 127)) + synth ("Hall") + "</Devices></DeviceChain></DeviceChain></MidiTrack>"
+        "</Tracks></LiveSet></Ableton>");
+    ImportedProject p;
+    CHECK (ImportedProject::read (file, p) && p.tracks.size() == 3);
+    if (p.tracks.size() != 3)
+        return;
+    const auto& a = p.tracks[0].ports, & b = p.tracks[1].ports, & c = p.tracks[2].ports;
+    CHECK (a.midiIn == "UCX II Midi Port 1" && a.channelIn == 5 && a.midiOut == "UCX II Midi Port 1" && a.channelOut == 16 && a.audioOut == "OUT 7+8" && a.monitored);
+    CHECK (b.audioIn == "IN 5" && b.audioOut == "OUT 5+6" && isNear (p.tracks[1].pan, 1) && ! b.monitored && b.midiOut.isEmpty());
+    CHECK (c.midiIn == "FromPush" && c.channelIn == 0 && c.midiOut.isEmpty() && c.audioOut.isEmpty());
+    CHECK (p.skipped.joinIntoString ("|").contains ("output 6 alone") && p.skipped.joinIntoString ("|").contains ("every chain is a track"));
+
+    const auto& both = p.tracks[2];
+    CHECK (both.plugins.size() == 2 && both.plugins[0].name == "Synth A" && both.plugins[1].name == "Hall" && isNear (both.volumeDb, -6.02, 0.01) && isNear (both.pan, -0.5));
+    CHECK (both.layers.size() == 2);
+    if (both.layers.size() == 2)
+    {
+        const auto& in = both.layers[0], & far1 = both.layers[1];
+        CHECK (in.plugins.size() == 3 && in.plugins[0].name == "Synth B" && in.plugins[1].name == "Echo" && in.plugins[2].name == "Hall");
+        CHECK (isNear (both.volumeDb + in.volumeDb, -12.04, 0.01) && isNear (both.pan + in.pan, 0.25) && in.zone.high == 60);
+        CHECK (far1.plugins.size() == 2 && far1.plugins[0].name == "Synth C" && isNear (both.volumeDb + far1.volumeDb, 0, 0.01) && isNear (both.pan + far1.pan, 0) && far1.zone.low == 70);
+    }
+    Document d;
+    ImportedProject::Places places;
+    d.apply (tx (p.tracksFor (d, places)));
+    CHECK (d.tracks().size() == 5 && places.ports.size() == 5);
+    const auto count = [&] (const String& name) { int n = 0; for (auto* k : d.tracks()) if (k->str ("name") == name) for (auto* m : d.childrenOfType (k->id, "midi")) n += (int) d.childrenOfType (m->id, "note").size(); return n; };
+    CHECK (count ("Both") == 2 && count ("Both 2") == 1 && count ("Both 3") == 1);
+    for (auto& [id, ports] : places.ports)
+        CHECK (d.find (id) != nullptr);
+}
+
 static void testAbleton()
 {
+    testAbletonPorts();
     TempFolder t;
     writeTone (t.f.getChildFile ("Samples/Imported/loop.wav"), 0.1f);
     writeTone (t.f.getChildFile ("Samples/Imported/shot.wav"), 0.2f);
@@ -3965,8 +4086,135 @@ static void testPassing()
     }
 }
 
+/** Every kind of AIFF that somebody may have. */
+static void testAiff()
+{
+    TempFolder t;
+    const auto write = [&] (const String& name, const char* kind, int bits, const std::function<void (juce::OutputStream&, double)>& put)
+    {
+        juce::MemoryOutputStream data, comm, all;
+        for (int i = 0; i < 1000; ++i)
+            for (int c = 0; c < 2; ++c)
+                put (data, c == 0 ? 0.5 * std::sin (i * 0.05) : -0.25);
+        comm.writeShortBigEndian (2);
+        comm.writeIntBigEndian (1000);
+        comm.writeShortBigEndian ((short) bits);
+        const unsigned char rate[] { 0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0 };      // 44100
+        comm.write (rate, 10);
+        if (kind != nullptr)
+        {
+            comm.write (kind, 4);
+            comm.writeShortBigEndian (0);
+        }
+        const auto chunk = [] (juce::OutputStream& to, const char* id, const juce::MemoryOutputStream& what) { to.write (id, 4); to.writeIntBigEndian ((int) what.getDataSize()); to << what.getMemoryBlock(); if (what.getDataSize() % 2 != 0) to.writeByte (0); };
+        juce::MemoryOutputStream sound;
+        sound.writeIntBigEndian (0);
+        sound.writeIntBigEndian (0);
+        sound << data.getMemoryBlock();
+        juce::MemoryOutputStream inner;
+        inner.write (kind != nullptr ? "AIFC" : "AIFF", 4);
+        chunk (inner, "COMM", comm);
+        chunk (inner, "SSND", sound);
+        chunk (all, "FORM", inner);
+        const auto f = t.f.getChildFile (name);
+        CHECK (f.replaceWithData (all.getData(), all.getDataSize()));
+        return f;
+    };
+    const auto big = [] (int bytes) { return [bytes] (juce::OutputStream& o, double v) { const auto x = (juce::int64) std::llround (v * std::pow (2.0, bytes * 8 - 1)); for (int b = bytes; --b >= 0;) o.writeByte ((char) (x >> (8 * b))); }; };
+    const auto little = [] (int bytes) { return [bytes] (juce::OutputStream& o, double v) { const auto x = (juce::int64) std::llround (v * std::pow (2.0, bytes * 8 - 1)); for (int b = 0; b < bytes; ++b) o.writeByte ((char) (x >> (8 * b))); }; };
+    ProjectFolder project (t.f.getChildFile ("project"));
+    int n = 0;
+    const auto look = [&] (const File& f, double fine)
+    {
+        const auto r = aiff::open (f);
+        CHECK (r != nullptr && r->sampleRate == 44100 && r->numChannels == 2 && r->lengthInSamples == 1000);
+        const auto place = t.f.getChildFile ("made " + String (++n));
+        const auto usual = aiff::usual (f, place);
+        const auto name = lossless::import (usual, project, t.f.getChildFile ("Unpacked"));
+        CHECK (name.isNotEmpty());
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (auto& at : { f, usual })
+        {
+            auto in = aiff::open (at);
+            if (in == nullptr)
+                continue;
+            juce::AudioBuffer<float> b (2, 1010);
+            in->read (&b, 0, 1010, 0, true, true);
+            double worst = 0;
+            for (int i = 0; i < 1000; ++i)
+                worst = juce::jmax (worst, std::abs (b.getSample (0, i) - 0.5 * std::sin (i * 0.05)), std::abs (b.getSample (1, i) + 0.25));
+            CHECK (worst < fine && b.getMagnitude (1000, 10) == 0);
+            if (worst >= fine)
+                std::cout << f.getFileName() << ": " << worst << " away" << std::endl;
+        }
+    };
+    look (write ("plain 16.aif", nullptr, 16, big (2)), 0.0001);
+    look (write ("plain 24.aiff", nullptr, 24, big (3)), 0.00001);
+    look (write ("plain 8.aif", nullptr, 8, big (1)), 0.01);
+    look (write ("none 24.aifc", "NONE", 24, big (3)), 0.00001);
+    look (write ("sowt.aif", "sowt", 16, little (2)), 0.0001);
+    look (write ("sowt 24.aif", "sowt", 24, little (3)), 0.00001);
+    look (write ("in24.aif", "in24", 24, big (3)), 0.00001);
+    look (write ("in32.aif", "in32", 32, big (4)), 0.00001);
+    look (write ("42ni.aif", "42ni", 24, little (3)), 0.00001);
+    look (write ("23ni.aif", "23ni", 32, little (4)), 0.00001);
+    look (write ("fl32.aif", "fl32", 32, [] (auto& o, double v) { o.writeFloatBigEndian ((float) v); }), 0.00001);
+    look (write ("FL32.aif", "FL32", 32, [] (auto& o, double v) { o.writeFloatBigEndian ((float) v); }), 0.00001);
+    look (write ("fl64.aif", "fl64", 64, [] (auto& o, double v) { o.writeDoubleBigEndian (v); }), 0.00001);
+    look (write ("raw.aif", "raw ", 8, [] (auto& o, double v) { o.writeByte ((char) (int) (128 + std::llround (v * 128))); }), 0.01);
+    // the two that halve the bits: known values, by the tables of G.711
+    look (write ("ulaw.aif", "ulaw", 16, [] (auto& o, double v)
+    {
+        const int s = juce::jmin (32635, (int) std::abs (v * 32768)) + 132;
+        int e = 7;
+        while (e > 0 && (s & (0x80 << e)) == 0) --e;
+        o.writeByte ((char) ~((v < 0 ? 0x80 : 0) | (e << 4) | ((s >> (e + 3)) & 15)));
+    }), 0.02);
+    look (write ("alaw.aif", "alaw", 16, [] (auto& o, double v)
+    {
+        const int s = juce::jmin (32767, (int) std::abs (v * 32768));
+        int e = 7;
+        while (e > 0 && (s & (0x80 << e)) == 0) --e;
+        o.writeByte ((char) (((v >= 0 ? 0x80 : 0) | (e << 4) | ((s >> (e == 0 ? 4 : e + 3)) & 15)) ^ 0x55));
+    }), 0.02);
+    // a WAV that somebody called .aif
+    {
+        const auto wav = t.f.getChildFile ("w.wav"), wrong = t.f.getChildFile ("wrong name.aif");
+        juce::WavAudioFormat format;
+        juce::AudioBuffer<float> b (2, 1000);
+        for (int i = 0; i < 1000; ++i)
+        {
+            b.setSample (0, i, 0.5f * (float) std::sin (i * 0.05));
+            b.setSample (1, i, -0.25f);
+        }
+        {
+            std::unique_ptr<juce::AudioFormatWriter> w (format.createWriterFor (new juce::FileOutputStream (wav), 44100, 2, 24, {}, 0));
+            CHECK (w != nullptr && w->writeFromAudioSampleBuffer (b, 0, 1000));
+        }
+        CHECK (wav.moveFileTo (wrong));
+        look (wrong, 0.00001);
+    }
+    // what nobody can open, and what is no sound at all
+    const auto locked = write ("pack.aif", "able", 24, big (3));
+    CHECK (aiff::isProtected (locked) && aiff::open (locked) == nullptr && aiff::usual (locked, t.f.getChildFile ("no")) == File());
+    CHECK (! aiff::isProtected (t.f.getChildFile ("in24.aif")));
+    const auto none = t.f.getChildFile ("text.aif");
+    none.replaceWithText ("FORM and nothing more");
+    CHECK (aiff::open (none) == nullptr && ! aiff::isProtected (none));
+    // cut off in the middle: what is there
+    const auto whole = t.f.getChildFile ("in24.aif");
+    juce::MemoryBlock bytes;
+    whole.loadFileAsData (bytes);
+    const auto cut = t.f.getChildFile ("cut.aif");
+    cut.replaceWithData (bytes.getData(), bytes.getSize() / 2);
+    const auto r = aiff::open (cut);
+    CHECK (r != nullptr && r->lengthInSamples > 450 && r->lengthInSamples < 500);
+}
+
 static void testLossless()
 {
+    testAiff();
     TempFolder t;
     const auto shared = t.f.getChildFile ("audio"), unpackedTo = t.f.getChildFile ("Unpacked");
     ProjectFolder project (t.f.getChildFile ("project"));
@@ -4919,6 +5167,32 @@ static void testRender()
         if (tail)
             CHECK (readWav (got[1].file).getMagnitude (length - 480, 480) < 0.01f);
     }
+    // as fine as it gets
+    for (const auto format : { finish::Format::wav, finish::Format::flac })
+    {
+        RenderJob::Order o;
+        o.finish.format = format;
+        o.finish.bits = 24;
+        const auto to = t.f.getChildFile ("fine" + o.finish.extension());
+        o.items = { { "a", "A", to } };
+        o.from = 0;
+        o.to = 1;
+        o.sampleRate = 192000;
+        std::vector<RenderJob::Outcome> got;
+        RenderJob job (engine, d, o, [&] (auto& x) { got = x; });
+        CHECK (pumpUntil ({}, [&] { juce::MessageManager::getInstance()->runDispatchLoopUntil (5); return ! got.empty(); }, 20000));
+        CHECK (got.size() == 1 && got[0].error.isEmpty());
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        const std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (to));
+        CHECK (r != nullptr && r->sampleRate == 192000 && r->lengthInSamples == 192000 && r->bitsPerSample == 24);
+        if (r != nullptr)
+        {
+            juce::AudioBuffer<float> b (2, 192000);
+            r->read (&b, 0, 192000, 0, true, true);
+            CHECK (same (b.getMagnitude (40000, 140000), one));
+        }
+    }
     {
         // without plugins: volume and pan stay, and the project itself does not change
         const auto before = d.fingerprint();
@@ -5217,6 +5491,12 @@ static void testMixing()
     CHECK (isNear (run (100), (one + one * db (-6)) * db (-6), 0.01));
     CHECK (isNear (engine.getTrackLevel ("bus"), juce::Decibels::gainToDecibels (one * db (-6)), 0.7));
     const auto atMaster = engine.getTrackLevel (Document::masterId);
+    // a sine is 3 dB lower as RMS, on a track and on the master with its fader
+    for (auto* id : { "bus", Document::masterId })
+    {
+        const auto expected = (std::string (id) == "bus" ? juce::Decibels::gainToDecibels (one * db (-6)) : (double) atMaster) - 3.01;
+        CHECK (isNear (engine.getTrackRms (id), expected, 0.6));
+    }
     CHECK (isNear (atMaster, juce::Decibels::gainToDecibels ((one + one * db (-6)) * db (-6)), 0.7));
     engine.stop();
 
@@ -6465,6 +6745,9 @@ static void testLoops()
         CHECK (isNear (t[2].start, 4) && isNear (t[2].length, 2.5) && isNear (t[2].offset, 5) && ! t[2].whole);
         const auto p = takesOf (2, 10, {}, true, { { 3, 4 }, { 6, 1.0e12 } });
         CHECK (p.size() == 2 && isNear (p[0].offset, 1) && isNear (p[0].start, 3) && isNear (p[1].start, 6) && isNear (p[1].length, 6));
+        const auto s1 = shifted ({ { 0, 4, 3 }, { 5, 9, 2 } }, 0.02, 7), s2 = shifted ({ { 0, 4, 3 }, { 5, 9, 2 } }, -0.02, 7);
+        CHECK (s1.size() == 2 && isNear (s1[0].offset, 0.02) && isNear (s1[0].start, 4) && isNear (s1[0].length, 3) && isNear (s1[1].length, 1.98));
+        CHECK (isNear (s2[0].offset, 0) && isNear (s2[0].start, 4.02) && isNear (s2[0].length, 2.98) && isNear (s2[1].offset, 4.98) && isNear (s2[1].start, 9));
         CHECK (takesOf (2, 10, {}, true, {}).empty() && takesOf (2, 10, {}, false, {}).size() == 1);
     }
 
@@ -7569,6 +7852,37 @@ static void testLive()
     std::cout << "monitored " << full << std::endl;
     CHECK (full > 0.3f && full < 0.52f);
     CHECK (e.takeInputLevel (live) > 0.45f);
+    // it neither falls silent nor crackles while TORCH runs a little faster or slower to stay with another machine
+    e.play (100);
+    run (0.5);
+    for (const double speed : { 0.4, -0.4, 1.0, -1.0, 0.0 })
+    {
+        e.setSpeed (speed);
+        run (0.1);
+        float last = 0, before = 0, rough = 0, least = 9;
+        for (int i = 0; i < (int) (0.6 * rate / block); ++i)
+        {
+            for (int n = 0; n < block; ++n)
+            {
+                io.setSample (0, n, 0.5f * (float) std::sin ((i * block + n) * 0.05));
+                io.setSample (1, n, 0);
+            }
+            e.process (io, midi, rate);
+            for (int n = 0; i > 3 && n < block; ++n)
+            {
+                const auto x = io.getSample (0, n);
+                if (n > 1 || i > 4)
+                    rough = juce::jmax (rough, std::abs (x - 2 * last + before));
+                before = std::exchange (last, x);
+            }
+            if (i > 3)
+                least = juce::jmin (least, io.getMagnitude (0, 0, block));
+        }
+        std::cout << "monitored at " << speed << " %: at least " << least << ", steps " << rough << std::endl;
+        CHECK (least > 0.3f && rough < 0.01f);
+    }
+    e.stop();
+    run (0.3);
     d.apply (tx ({ Change::set (live, { { "volume", -12 } }) }));
     e.sync (d);
     run (0.3);
@@ -9385,6 +9699,14 @@ static void testExternal()
         c.feed (1, Midi::fullFrame (1, 0, 20, 0, (Midi::SmpteTimecodeType) type), at + 1000);
         CHECK (! c.at (at + 1000).running && isNear (c.at (at + 5000).at, 20 * whole / rate, 0.002));
     }
+    // a machine that says only start and stop
+    {
+        ExternalClock c;
+        c.feed (1, juce::MidiMessage::midiStart(), 1000);
+        CHECK (c.at (1010).running && c.at (900000).running);
+        c.feed (1, juce::MidiMessage::midiStop(), 901000);
+        CHECK (! c.at (901001).running);
+    }
     CHECK (ExternalClock::tidy (119.98) == 120 && ExternalClock::tidy (92.51) == 92.5 && isNear (ExternalClock::tidy (100.13), 100.13, 1.0e-9));
 }
 
@@ -10087,7 +10409,7 @@ static void testMidiSetup()
         CHECK (! MidiRules::lets (all & ~MidiRules::bend, Midi::pitchWheel (1, 5)) && ! MidiRules::lets (all & ~MidiRules::programs, Midi::programChange (1, 5)) && MidiRules::lets (0, Midi::midiClock()));
         const juce::uint8 ex[] { 1, 2 };
         CHECK (! MidiRules::lets (all, Midi::createSysExMessage (ex, 2)));
-        MidiRules r { true, -12.5, MidiRules::notes };
+        MidiRules r { true, false, -12.5, MidiRules::notes };
         CHECK (MidiRules::fromVar (juce::JSON::parse (juce::JSON::toString (r.toVar()))) == r && MidiRules::fromVar ({}).isUsual());
     }
     // ---- what a device gets, and what is let go when a tick goes
@@ -10112,11 +10434,14 @@ static void testMidiSetup()
         outs.silence();
         settle();
         CHECK (count() == 6);           // pedal and wheel
-        outs.push (d, Midi::midiClock(), monotonicMs() + 5000);
         outs.push (d, Midi::midiStop(), monotonicMs() + 40);
         outs.silence();
         juce::Thread::sleep (150);
         CHECK (count() == 7 && sent.back().isMidiStop());
+        outs.push (d, Midi::midiClock(), monotonicMs() + 60);
+        outs.silence();
+        juce::Thread::sleep (150);
+        CHECK (count() == 8 && sent.back().isMidiClock());      // the machine keeps its tempo
     }
     // ---- the clock
     {
@@ -10129,23 +10454,106 @@ static void testMidiSetup()
                 c.block (tempo, t, juce::jmin (0.01, to - t), true, due + (t - from) * 1000, offset, [&] (auto& m, double when) { sent.push_back ({ m, when }); });
         };
         play (0, 1, 0, 5000);
-        CHECK (sent.size() == 49 && sent[0].first.isMidiStart() && sent[1].first.isMidiClock() && isNear (sent[1].second, 5000) && isNear (sent[25].second, 5500, 0.01));
-        c.block (tempo, 1, 0.01, false, 6000, 0, [&] (auto& m, double when) { sent.push_back ({ m, when }); });
-        c.block (tempo, 1, 0.01, false, 6010, 0, [&] (auto& m, double when) { sent.push_back ({ m, when }); });
-        CHECK (sent.size() == 50 && sent.back().first.isMidiStop());
-        // from the middle: the next sixteenth, and not a tick before it
+        CHECK (sent.size() == 49 && sent[0].first.isMidiStart() && isNear (sent[0].second, 4998) && sent[1].first.isMidiClock() && isNear (sent[1].second, 5000) && isNear (sent[25].second, 5500, 0.01));
+        const auto stand = [&] (double seconds, double due)
+        {
+            for (double t = 0; t < seconds - 1.0e-9; t += 0.01)
+                c.block (tempo, 1, 0.01, false, due + t * 1000, 0, [&] (auto& m, double when) { sent.push_back ({ m, when }); });
+        };
+        const auto ticks = [&] { std::vector<double> t; for (auto& [m, when] : sent) if (m.isMidiClock()) t.push_back (when); return t; };
+        const auto isEven = [&] (double least, double most) { const auto t = ticks(); for (size_t n = 1; n < t.size(); ++n) if (t[n] - t[n - 1] < least || t[n] - t[n - 1] > most) return false; return t.size() > 3; };
+        const auto step = 2500.0 / 120;
+        stand (1, 6000);
+        CHECK (sent.size() == 98 && sent[49].first.isMidiStop() && isEven (step - 0.01, step + 0.01));       // it goes on while the song stands
+        // from the middle of a bar: the next bar line, told in time, and the ticks go on until then
         sent.clear();
-        play (1.05, 1.5, 20, 0);        // beat 2.1: sixteenth 9 lies at 1.125 s
-        CHECK (sent.size() > 3 && sent[0].first.isSongPositionPointer() && sent[0].first.getSongPositionPointerMidiBeat() == 9 && sent[1].first.isMidiContinue() && isNear (sent[2].second, 75 + 20, 0.01));
+        play (1.05, 2.5, 0, 7000);          // beat 2.1: bar 2 lies at 2 s
+        {
+            const auto go = std::find_if (sent.begin(), sent.end(), [] (auto& m) { return m.first.isMidiContinue(); });
+            CHECK (sent[0].first.isSongPositionPointer() && sent[0].first.getSongPositionPointerMidiBeat() == 16 && isNear (sent[0].second, 7000, 0.01));
+            CHECK (go != sent.end() && go[-1].first.isSongPositionPointer() && go[-1].first.getSongPositionPointerMidiBeat() == 16 && go[1].first.isMidiClock() && isNear (go[1].second, 7950, 0.01) && go[0].second < go[1].second);
+            CHECK (isEven (step - 0.01, step + 0.01));
+        }
+        // a small step, as when TORCH itself follows somebody: nothing but even ticks
+        sent.clear();
+        play (2.5, 3, 0, 8450);
+        play (3.02, 3.5, 0, 8950);          // 20 ms further
+        play (3.47, 4, 0, 9430);            // 30 ms back
+        CHECK (ticks().size() == sent.size() && isEven (step / 2 - 0.01, step * 2.5));
         // a jump, as at the end of a loop
         sent.clear();
-        play (0.5, 0.6, 20, 1000);
-        CHECK (sent[0].first.isMidiStop() && sent[1].first.isSongPositionPointer() && sent[1].first.getSongPositionPointerMidiBeat() == 4);
-        // earlier than the song
+        play (2, 2.1, 20, 10000);
+        CHECK (sent[0].first.isMidiStop() && sent[1].first.isSongPositionPointer() && sent[1].first.getSongPositionPointerMidiBeat() == 16 && sent[2].first.isMidiContinue() && isNear (sent[3].second, 10020, 0.01));
+        // only one of the two
         c.stop (0, [] (auto&, double) {});
+        c.sendsStart = false;
         sent.clear();
-        play (0, 0.5, -100, 0);
-        CHECK (sent[0].first.getSongPositionPointerMidiBeat() == 1 && isNear (sent[2].second, 25, 0.01));
+        play (0, 0.5, 0, 20000);
+        CHECK (sent.size() == 24 && ticks().size() == 24);
+        c.sendsStart = true;
+        c.sendsClock = false;
+        play (0, 0.5, 0, 30000);
+        CHECK (sent.size() == 26 && sent[24].first.isMidiStop() && sent[25].first.isMidiStart());
+        c.sendsClock = true;
+        // Wherever it begins, a machine that knows no places, and one that does, play the same bar as TORCH. Every offset, and some ms late
+        double at = 40000;
+        for (const double offset : { 0.0, 15.0, -5.8, -100.0 })
+            for (const double room : { 0.0, 30.0, 1000.0 })
+                for (const double from : { 0.0, 0.00005, 0.001, 0.02, 0.05, 2.0, 2.00005, 2.001, 2.02, 6.03, 0.3, 1.99, 3.0 })
+                {
+                    c.stop (0, [] (auto&, double) {});
+                    c.room = room;
+                    sent.clear();
+                    play (from, from + 2.5, offset, at += 10000);
+                    int place = -1, started = 0;
+                    size_t first = 0;
+                    for (size_t i = 0; i < sent.size(); ++i)
+                    {
+                        if (sent[i].first.isSongPositionPointer())  place = sent[i].first.getSongPositionPointerMidiBeat();
+                        if (sent[i].first.isMidiStart() || sent[i].first.isMidiContinue())
+                        {
+                            ++started;
+                            first = i + 1;
+                            if (sent[i].first.isMidiStart())    place = 0;
+                        }
+                    }
+                    const double bar = from < 0.06 ? 0 : from < 2.06 ? 2 : from < 4 ? 4 : 6;
+                    const auto ideal = at + offset + (bar - from) * 1000;
+                    CHECK (started == 1 && place == juce::roundToInt (bar * 8) && first < sent.size() && sent[first].first.isMidiClock());
+                    CHECK (sent[first].second >= at - room - 0.01 && isNear (sent[first].second, juce::jmax (ideal, at - room), 2.6));
+                    CHECK (sent[first - 1].first.isMidiStart() == (bar < 0.001));
+                    // all in order, none lost or added; those that were late have caught up
+                    for (size_t i = 1; i < sent.size(); ++i)
+                        CHECK (sent[i].second >= sent[i - 1].second - 0.001);
+                    const auto later = first + 23;
+                    CHECK (later < sent.size() && (offset < -50 && room < 50 ? sent[later].second < ideal + 600 + 100 : isNear (sent[later].second, ideal + 23 * step, 0.1)));
+                }
+        c.room = 0;
+        // a loop: its end is not overstepped by what is told ahead, and each time round it begins again with its first bar
+        c.stop (0, [] (auto&, double) {});
+        c.room = 1000;
+        c.until = 4;
+        sent.clear();
+        at += 10000;
+        for (int round = 0; round < 3; ++round)
+            play (round == 0 ? 2 : 2.004, 4, -30, at + round * 2000 + (round == 0 ? 0 : 4));
+        CHECK (ticks().size() == 3 * 96 && isEven (step / 2 - 0.01, step * 1.5));
+        CHECK (std::count_if (sent.begin(), sent.end(), [] (auto& m) { return m.first.isMidiContinue(); }) == 3);
+        CHECK (std::all_of (sent.begin(), sent.end(), [] (auto& m) { return ! m.first.isSongPositionPointer() || m.first.getSongPositionPointerMidiBeat() == 16; }));
+        c.until = 1.0e12;
+        c.room = 0;
+        // three quarters
+        c.stop (0, [] (auto&, double) {});
+        c.bar = 3;
+        sent.clear();
+        play (1, 2, 0, at += 10000);
+        CHECK (sent[0].first.getSongPositionPointerMidiBeat() == 12 && std::any_of (sent.begin(), sent.end(), [&] (auto& m) { return m.first.isMidiContinue() && isNear (m.second, at + 498, 0.01); }));
+        c.bar = 4;
+        // the ticks of 0.34 meant both
+        auto old = MidiRules::fromVar (juce::JSON::parse (R"({"passes":31,"offset":2,"sync":true})"));
+        CHECK (old.sync && old.start);
+        old.start = false;
+        CHECK (! MidiRules::fromVar (old.toVar()).start && MidiRules::fromVar (old.toVar()).sync);
     }
     // ---- the computer keyboard
     {
@@ -10228,6 +10636,138 @@ static void testMidiSetup()
         CHECK (got.size() == 1 && got[0].track == keys && got[0].notes.size() == 1 && ! live.empty() && isNear (got[0].notes[0].start, live[0].start, 0.05) && isNear (got[0].notes[0].length, live[0].length, 0.05));
         CHECK (played.size() == 2 && played[0] == keys && e.getLiveNotes (keys).empty());
     }
+    // ---- where a note is written that is played to what is heard, and how soon a synthesizer outside gets it
+    for (const int latency : { 0, 2048 })
+    {
+        constexpr double rate = 48000;
+        constexpr int block = 512;
+        TempFolder folder;
+        Document d;
+        String keys;
+        d.apply (tx (edits::addTrack (d, "midi", "Keys", &keys)));
+        String song;
+        d.apply (tx (edits::addTrack (d, "midi", "Song", &song)));
+        d.apply (tx ({ Change::add ("c", "midi", { { "parent", song }, { "start", 0 }, { "length", 16 } }), Change::add ("n", "note", { { "parent", "c" }, { "start", 2 }, { "length", 1 }, { "pitch", 100 }, { "velocity", 90 } }) }));
+        EngineBridge e ([] (const String&) { return File(); }, false);
+        std::vector<EngineBridge::Recording> got;
+        e.onRecorded = [&] (auto r) { got.insert (got.end(), r.begin(), r.end()); };
+        e.setRecordingFolder (folder.f);
+        std::vector<double> sent, pressed;
+        double second = 0;          // when the note of the song at one second is heard
+        juce::CriticalSection lock;
+        e.midiOuts().onSend = [&] (const String&, const Midi& m, double at) { if (m.isNoteOn()) { const juce::ScopedLock l (lock); if (m.getNoteNumber() == 100) second = at; else sent.push_back (at); } };
+        juce::AudioBuffer<float> io (2, block);
+        juce::MidiBuffer midi;
+        const auto run = [&] (double seconds, bool press)
+        {
+            const auto start = monotonicMs();
+            auto next = start + 200;
+            for (int i = 0; i < (int) (seconds * rate / block); ++i)
+            {
+                while (monotonicMs() - start < i * block / rate * 1000)
+                    juce::Thread::sleep (0);
+                io.clear();
+                e.process (io, midi, rate, latency);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
+                if (press && monotonicMs() > next && pressed.size() < 20)
+                {
+                    juce::Thread::sleep ((int) pressed.size() % 8);
+                    const auto now = monotonicMs();
+                    pressed.push_back (now);
+                    e.playKeys (Midi::noteOn (1, 40 + (int) pressed.size(), (juce::uint8) 90));
+                    e.playKeys (Midi::noteOff (1, 40 + (int) pressed.size()));
+                    next = now + 97;
+                }
+            }
+        };
+        run (0.1, false);
+        e.setMidiTargets ({ { keys, { "synth", 5 } }, { song, { "synth", 6 } } });
+        e.sync (d);
+        e.setInputs ({ { keys, { EngineBridge::computerKeys, 0, true, true, false } } });
+        run (0.3, false);
+        CHECK (e.record (0));
+        run (3, true);
+        e.stop();
+        run (0.3, false);
+        const juce::ScopedLock l (lock);
+        CHECK (got.size() == 1 && got[0].notes.size() == pressed.size() && pressed.size() == 20 && sent.size() == pressed.size() && second > 0);
+        if (got.size() != 1 || got[0].notes.size() != pressed.size() || sent.size() != pressed.size())
+            continue;
+        double furthest = 0, longest = 0;
+        for (size_t i = 0; i < pressed.size(); ++i)
+        {
+            const auto away = got[0].notes[i].start / 2 - (1 + (pressed[i] - second) / 1000);
+            furthest = std::abs (away) > std::abs (furthest) ? away : furthest;
+            longest = juce::jmax (longest, sent[i] - pressed[i]);
+        }
+        std::cout << "with a delay of " << latency << " samples: written " << furthest * 1000 << " ms from where it was heard, sent on within " << longest << " ms" << std::endl;
+        CHECK (std::abs (furthest) < 0.004 && longest < 4);
+    }
+    // ---- a machine that TORCH leads: its first step is heard with the bar line, wherever and however late TORCH begins
+    {
+        constexpr int block = 512;
+        constexpr double rate = 48000;
+        Document d;
+        String song;
+        d.apply (tx (edits::addTrack (d, "midi", "Song", &song)));
+        Changes notes { Change::add ("c", "midi", { { "parent", song }, { "start", 0 }, { "length", 16 } }) };
+        for (int bar = 0; bar < 4; ++bar)
+            notes.push_back (Change::add ("n" + String (bar), "note", { { "parent", "c" }, { "start", bar * 4 + 1 }, { "length", 0.5 }, { "pitch", 100 }, { "velocity", 90 } }));
+        d.apply (tx (notes));
+        EngineBridge e ([] (const String&) { return File(); }, false);
+        struct Sent { Midi m; double at; bool machine; };
+        std::vector<Sent> sent;
+        std::mutex guard;
+        e.midiOuts().onSend = [&] (const String& device, const Midi& m, double at) { const std::scoped_lock l (guard); sent.push_back ({ m, at, device == "machine" }); };
+        juce::AudioBuffer<float> io (2, block);
+        juce::MidiBuffer midi;
+        const auto run = [&] (double seconds)
+        {
+            const auto start = monotonicMs();
+            for (int i = 0; i < (int) (seconds * rate / block); ++i)
+            {
+                while (monotonicMs() - start < i * block / rate * 1000)
+                    juce::Thread::sleep (0);
+                io.clear();
+                e.process (io, midi, rate, 512);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (1);
+            }
+        };
+        run (0.1);
+        e.setMidiTargets ({ { song, { "synth", 1 } } });
+        e.sync (d);
+        for (const double offset : { 0.0, -280 / 48.0 })
+        {
+            MidiRules rules;
+            rules.sync = rules.start = true;
+            rules.offset = offset;
+            e.setMidiRules ({}, { { "machine", rules } });
+            run (0.3);
+            for (const double from : { 0.0, 0.0001, 0.015, 0.08, 4.0, 4.0001, 4.08, 2.5 })
+            {
+                { const std::scoped_lock l (guard); sent.clear(); }
+                e.play (from);
+                run (from == 2.5 ? 1.7 : 1.0);
+                e.stop();
+                run (0.2);
+                const std::scoped_lock l (guard);
+                const auto go = std::find_if (sent.begin(), sent.end(), [] (auto& s) { return s.machine && (s.m.isMidiStart() || s.m.isMidiContinue()); });
+                const auto place = std::find_if (sent.begin(), sent.end(), [] (auto& s) { return s.m.isSongPositionPointer(); });
+                CHECK (go != sent.end() && go->m.isMidiStart() == (from < 1) && (place == sent.end()) == (from < 1));
+                CHECK (place == sent.end() || place->m.getSongPositionPointerMidiBeat() == 16);
+                double beat = 0, note = 0;      // a quarter after the bar line: there the machine's fifth step
+                int ticks = 0;
+                for (auto s = go; s != sent.end(); ++s)
+                {
+                    if (s->machine && s->m.isMidiClock() && ticks++ == 24)      beat = s->at;
+                    if (! s->machine && s->m.isNoteOn() && note == 0)           note = s->at;
+                }
+                CHECK (beat > 0 && note > 0 && std::abs (beat - note - offset) < 2.5);
+                if (std::abs (beat - note - offset) >= 2.5)
+                    std::cout << "from " << from << ", offset " << offset << ": the machine is " << beat - note << " ms away" << std::endl;
+            }
+        }
+    }
     // ---- a file that is written can be read again
     {
         TempFolder t;
@@ -10266,6 +10806,31 @@ static void testMidiSetup()
         d.apply (tx (edits::addTrack (d, "pads", "Drums", &rack)));
         CHECK (d.find (rack)->str ("kind") == "midi" && d.find (rack)->flag ("rack") && routing::isRack (*d.find (rack)));
     }
+}
+
+/** What the tracks are connected to on one computer. */
+static void testSetup()
+{
+    Setup s;
+    s.inputs = { { "a", "card in 1" }, { "b", Setup::called ("UCX II Midi Port 1") } };
+    s.outputs["a"] = "card out 3";
+    s.channels["b"] = 4;
+    s.midi["b"] = { "midi 7", 16 };
+    s.routes["r"] = { "a", "b" };
+    s.monitored = { "a" };
+    s.solo = { "b", "gone" };
+    s.names = { { "card in 1", "IN 1" }, { "card out 3", "OUT 3+4" }, { "midi 7", "Synth" }, { "never used", "x" } };
+    auto back = Setup::fromVar (juce::JSON::parse (juce::JSON::toString (s.toVar())));
+    CHECK (back.inputs == s.inputs && back.outputs == s.outputs && back.channels == s.channels && back.midi == s.midi && back.routes == s.routes && back.monitored == s.monitored && back.solo == s.solo);
+    CHECK (back.nameOf ("midi 7") == "Synth" && back.nameOf ("never used").isEmpty() && back.nameOf (s.inputs["b"]) == "UCX II Midi Port 1");
+    back.keepOnly ([] (const String& t) { return t != "gone"; });
+    CHECK (back.solo == std::set<String> { "b" } && back.midi.size() == 1);
+    // the same device with another number, and one that is not here
+    struct Port { String id, name; };
+    std::vector<Port> ports { { "x1", "Something" }, { "x2", "Synth" }, { "x3", "2- UCX II Midi Port 1" } };
+    CHECK (back.find ("midi 7", ports) == 1 && back.find (s.inputs["b"], ports) == 2 && back.find ("card in 1", ports) < 0 && back.find ("x1", ports) == 0);
+    CHECK (Setup::isSame ("UCX II (Port 1)", "UCX II Port 1") && ! Setup::isSame ("Port 1", "Port 2") && ! Setup::isSame ("", "") && ! Setup::isSame (String::fromUTF8 ("Вход 1"), String::fromUTF8 ("Выход 1")));
+    CHECK (Setup::fromVar ({}) == Setup());
 }
 
 /** What was in a copy before the session of somebody else took its place. */
@@ -10515,6 +11080,7 @@ static void testShow()
     CHECK (isNear (loud, 0.25, 0.02) && jump < 0.03);
     CHECK (*std::max_element (master.begin(), master.end()) > 0.2f);
     std::cout << "    keys " << feed.takePeak ("m") << std::endl;
+    CHECK (isNear (engine.takeHardestNote ("m"), 100 / 127.0, 0.01) && engine.takeHardestNote ("m") == 0.0f && engine.takeHardestNote ("a") == 0.0f);
     CHECK (isNear (feed.takePeak ("a"), 0.25, 0.02) && feed.takePeak ("a") == 0.0f);
     const auto notes = feed.takeNotes (1.0e15);
     CHECK (std::count_if (notes.begin(), notes.end(), [] (auto& n) { return n.message.isNoteOn() && n.track == "m" && n.message.getNoteNumber() == 64; }) == 1);
@@ -10525,39 +11091,267 @@ static void testShow()
     feed.setShared (false);
     CHECK (! reader.isThere());
 
-    // ---- OSC, from one to the other
+    // ---- over the network: a sound card that runs 0.2 % too fast, and somebody who reads 60 times a second
+    {
+        const String other = "-net-" + newId().substring (0, 8);
+        const auto shown = torchshare::Mapping::open (true, other.toStdString());
+        CHECK (shown != nullptr);
+        auto& m = **shown;
+        m.writer = 77;
+        m.alive = torchshare::now();
+        torchshare::Track tr {};
+        tr.used = tr.hasSound = tr.hasNotes = 1;
+        std::strcpy (tr.name, "Far");
+        m.slot[3].track.write (tr);
+        const int port = 21000 + juce::Random::getSystemRandom().nextInt (20000);
+        ShowNet net (other, port);
+        net.set (true, false);
+        const auto link = torchnet::Link::readerFor ("127.0.0.1:" + std::to_string (port));
+        CHECK (torchnet::Link::readerFor (link->address) == link);
+        torchshare::Reader far1;
+        far1.use (link->shown());
+        std::atomic<bool> done { false };
+        std::thread card ([&]
+        {
+            const auto start = torchshare::now();
+            uint64_t at = 0;
+            while (! done)
+            {
+                const auto due = start + (double) at / 48.096;
+                while (torchshare::now() < due - 12)
+                    std::this_thread::sleep_for (std::chrono::milliseconds (1));
+                for (int i = 0; i < 512; ++i)
+                    m.slot[3].ring[0][(at + (uint64_t) i) & (torchshare::ringSize - 1)] = m.slot[3].ring[1][(at + (uint64_t) i) & (torchshare::ringSize - 1)] = 0.5f * (float) std::sin ((double) (at + (uint64_t) i) * 0.0627);
+                m.slot[3].written.store (at + 512, std::memory_order_release);
+                m.slot[3].heard.write ({ at, due, 48000 });
+                at += 512;
+                const auto now = torchshare::now();
+                m.alive = now;
+                m.clock.write ({ now, now / 500, now / 1000, 120, 1, 0, 1, 0, 4, 4 });
+                m.hasClock = 1;
+            }
+        });
+        const auto began2 = torchshare::now();
+        while (! far1.isThere() && torchshare::now() - began2 < 5000)
+            juce::Thread::sleep (5);
+        CHECK (far1.isThere() && link->state() == torchnet::Link::State::connected && net.getReaders() == 1);
+        juce::Thread::sleep (400);
+        const auto tracks2 = far1.tracks();
+        CHECK (tracks2.size() == 1 && String (tracks2[0].track.name) == "Far" && tracks2[0].slot == 3);
+        torchshare::Clock c2 {};
+        CHECK (far1.clock (c2) && isNear (c2.beat, torchshare::now() / 500, 0.01));
+        CHECK (far1.sampleRate() == 0);                 // nobody has asked for the sound
+        link->setWanted (&net, { 3 });
+        for (int i = 0; i < 200 && far1.sampleRate() == 0; ++i)
+            juce::Thread::sleep (5);
+        juce::Thread::sleep (100);
+        auto& e = m.event[0];
+        e.due = torchshare::now();
+        e.slot = 3;
+        e.bytes[0] = 0x90; e.bytes[1] = 60; e.bytes[2] = 90;
+        e.number = 1;
+        m.events = 1;
+        std::vector<float> heard2;
+        double read = torchshare::now(), most = 0;
+        juce::Random r (5);
+        for (int i = 0; i < 420; ++i)
+        {
+            std::this_thread::sleep_for (std::chrono::milliseconds (12 + r.nextInt (9)));
+            const int n = juce::roundToInt ((torchshare::now() - read) * 48);
+            read += n / 48.0;
+            std::vector<float> l ((size_t) n), rr ((size_t) n);
+            CHECK (far1.isThere());
+            far1.sound (3, l.data(), rr.data(), n, 40);
+            heard2.insert (heard2.end(), l.begin(), l.end());
+            far1.follow (40);
+        }
+        done = true;
+        card.join();
+        CHECK (far1.keys (3).held == 1 && far1.keys (3).last == 60);
+        int breaks = 0;
+        for (size_t i = 1; i < heard2.size(); ++i)
+        {
+            const auto step = std::abs (heard2[i] - heard2[i - 1]);
+            most = juce::jmax (most, (double) step);
+            breaks += step > 0.04f ? 1 : 0;
+        }
+        std::cout << "    over the network: " << heard2.size() / 48 << " ms, largest step " << most << ", breaks " << breaks << std::endl;
+        CHECK (breaks == 0 && most > 0.025);
+
+        // a picture for the video chat
+        const auto video = net.picture();
+        juce::Image got2;
+        CHECK (! video->grab (got2));
+        torchnet::Link camera ("127.0.0.1:" + std::to_string (port), torchnet::camera);
+        juce::Image im (juce::Image::RGB, 320, 180, true, juce::SoftwareImageType());
+        im.clear (im.getBounds(), juce::Colours::orange);
+        juce::MemoryOutputStream o;
+        juce::JPEGImageFormat().writeImageToStream (im, o);
+        bool came = false;
+        for (int i = 0; i < 300 && ! came; ++i)
+        {
+            camera.show ({ (const uint8_t*) o.getData(), (const uint8_t*) o.getData() + o.getDataSize() });
+            juce::Thread::sleep (10);
+            came = video->grab (got2);
+        }
+        CHECK (came && got2.getWidth() == 320 && got2.getPixelAt (100, 90).getRed() > 220 && got2.getPixelAt (100, 90).getBlue() < 40);
+        CHECK (net.getCameras() == 1);
+        camera.show ({ 1, 2, 3 });                      // no picture at all
+        juce::Thread::sleep (100);
+        CHECK (! video->grab (got2));
+
+        // TORCH goes and comes back
+        net.set (false, false);
+        CHECK (net.getReaders() == 0 && ! net.isOn());
+        juce::Thread::sleep (300);
+        CHECK (link->state() == torchnet::Link::State::waiting && ! far1.isThere());
+        net.set (true, false);
+        m.alive = 1.0e15;
+        for (int i = 0; i < 600 && link->state() != torchnet::Link::State::connected; ++i)
+            juce::Thread::sleep (5);
+        CHECK (link->state() == torchnet::Link::State::connected);
+
+        // rubbish at the door
+        juce::StreamingSocket bad;
+        CHECK (bad.connect ("127.0.0.1", port, 2000));
+        juce::MemoryBlock junk (4000);
+        for (auto& b : junk)
+            b = (char) r.nextInt (256);
+        bad.write (junk.getData(), (int) junk.getSize());
+        juce::Thread::sleep (200);
+        CHECK (net.isOn() && link->state() == torchnet::Link::State::connected);
+    }
+
+    // ---- OSC: the bytes, also from other programs
+    {
+        const auto b = OscLink::pack ("/a/b", { 0.5, 7, "text" });
+        const auto m = OscLink::unpack (b.getData(), b.getSize());
+        CHECK (m.size() == 1 && m[0].address == "/a/b" && m[0].values.size() == 3 && isNear ((double) m[0].values[0], 0.5) && (int) m[0].values[1] == 7 && m[0].values[2].toString() == "text");
+        juce::MemoryOutputStream o;
+        o.write ("#bundle\0\0\0\0\0\0\0\0\1", 16);
+        for (int i = 0; i < 2; ++i) { o.writeIntBigEndian ((int) b.getSize()); o.write (b.getData(), b.getSize()); }
+        CHECK (OscLink::unpack (o.getData(), o.getDataSize()).size() == 2);
+        for (size_t n = 0; n < o.getDataSize(); ++n)        // cut off anywhere, it must not read further
+        {
+            juce::HeapBlock<char> exact (n + 1);
+            std::memcpy (exact, o.getData(), n);
+            OscLink::unpack (exact, n);
+        }
+        juce::Random random (7);
+        for (int i = 0; i < 3000; ++i)
+        {
+            juce::MemoryBlock x (b);
+            x[random.nextInt ((int) x.getSize())] = (char) random.nextInt (256);
+            OscLink::unpack (x.getData(), x.getSize());
+        }
+        CHECK (OscLink::part (String::fromUTF8 (" Бас 1! ")) == "Bas_1" && OscLink::part ("Kick (in)") == "Kick_in" && OscLink::part ("???").isEmpty());
+        OscRow r { "x", true, OscRow::control, { "t", "volume" }, "/torch/Bass/volume", "10.0.0.2", 9005, true, "y" };
+        CHECK (OscRow::fromVar (juce::JSON::parse (juce::JSON::toString (r.toVar()))) == r);
+    }
+
+    // ---- from one to the other
+    std::vector<int> free;
+    {
+        juce::DatagramSocket s[4];
+        for (auto& x : s)
+        {
+            x.bindToPort (0, "127.0.0.1");
+            free.push_back (x.getBoundPort());
+        }
+    }
+    const int port = free[0], second = free[1], third = free[2];
+    const String here = "127.0.0.1";
     OscLink one, two;
-    int port = 0;
-    {
-        juce::DatagramSocket s;
-        s.bindToPort (0, "127.0.0.1");
-        port = s.getBoundPort();
-    }
-    OscLink::Settings in, out;
-    in.receives = out.sends = true;
-    in.portIn = out.portOut = port;
     std::vector<OscLink::Wish> wishes;
+    std::vector<std::pair<String, double>> moved;
     two.onWish = [&] (const OscLink::Wish& w) { wishes.push_back (w); };
-    two.setSettings (in);
-    one.setSettings (out);
-    CHECK (one.problem().isEmpty() && two.problem().isEmpty());
+    two.onControl = [&] (const OscRow& r, const OscLink::Wish& w) { moved.push_back ({ r.id, w.value }); };
+    const OscRow all { "all", true, OscRow::everything, {}, {}, {}, port };
+    two.setRows (true, { all });
+    one.setRows (true, { { "out", false, OscRow::everything, {}, {}, here, port } });
+    CHECK (two.problem (all).isEmpty());
     {
-        OscLink third;
-        third.setSettings (in);
-        CHECK (third.problem().isNotEmpty());
+        OscLink busy;
+        busy.setRows (true, { all });
+        CHECK (busy.problem (all).isNotEmpty());
     }
+    std::map<automation::Target, double> controls;
+    const auto stands = [&] (const automation::Target& t) { const auto i = controls.find (t); return i != controls.end() ? i->second : -1.0; };
     clock.playing = true;
-    one.send (tracks, clock, feed);
-    const auto wait = [&] (std::function<bool()> until) { return pumpUntil ({}, [&] { juce::MessageManager::getInstance()->runDispatchLoopUntil (5); return until(); }, 3000); };
+    one.send (tracks, clock, feed, stands);
+    const auto wait = [&] (std::function<bool()> until) { return pumpUntil ({}, [&] { juce::Thread::sleep (5); one.pump(); two.pump(); return until(); }, 3000); };
     const auto wish = [&] (const String& track, const String& what) -> std::optional<double> { for (auto& w : wishes) if (w.track == track && w.what == what) return w.value; return {}; };
     CHECK (wait ([&] { return wish ("master", "level").has_value(); }));
     CHECK (wish ("", "play") == 1.0 && isNear (*wish ("", "bpm"), 90) && isNear (*wish ("", "bar"), 4) && isNear (*wish ("1", "volume"), -6) && wish ("1", "solo") == 1.0 && wish ("2", "rec") == 1.0);
     wishes.clear();
-    one.send (tracks, clock, feed);
+    one.send (tracks, clock, feed, stands);
     tracks[1].volume = -12;
-    one.send (tracks, clock, feed);
+    one.send (tracks, clock, feed, stands);
     CHECK (wait ([&] { return wish ("2", "volume").has_value(); }));
     CHECK (isNear (*wish ("2", "volume"), -12) && ! wish ("1", "volume"));                      // only what has changed
+
+    // one control each way, who may send it, and nothing back to where it came from
+    const automation::Target fader { "t", "volume" };
+    controls[fader] = 0.25;
+    one.setRows (true, { { "f", false, OscRow::control, fader, "/torch/Bass/volume", here, port }, { "back", true, OscRow::control, fader, "/torch/Bass/volume", {}, second } });
+    two.setRows (true, { { "g", true, OscRow::control, fader, "/torch/Bass/volume", here, port }, { "not", true, OscRow::control, fader, "/torch/Bass/volume", "10.9.8.7", port }, { "other", true, OscRow::control, fader, "/torch/Other/volume", {}, port } });
+    one.send (tracks, clock, feed, stands);
+    CHECK (wait ([&] { return ! moved.empty(); }));
+    CHECK (moved.size() == 1 && moved[0].first == "g" && isNear (moved[0].second, 0.25));
+    int came = 0;
+    one.onControl = [&] (const OscRow&, const OscLink::Wish& w) { controls[fader] = w.value; ++came; };
+    juce::DatagramSocket hand;
+    const auto by = OscLink::pack ("/torch/Bass/volume", { 0.75 });
+    hand.write (here, second, by.getData(), (int) by.getSize());
+    CHECK (wait ([&] { return came == 1; }));
+    moved.clear();
+    for (int i = 0; i < 12; ++i) { one.send (tracks, clock, feed, stands); juce::Thread::sleep (50); two.pump(); }
+    CHECK (moved.empty());
+    controls[fader] = 0.1;              // now by hand here: that is told
+    one.send (tracks, clock, feed, stands);
+    CHECK (wait ([&] { return ! moved.empty(); }) && isNear (moved[0].second, 0.1, 1.0e-6));
+
+    // THRU: on to a third one, but not back to the same computer
+    {
+        OscLink last;
+        int got = 0;
+        last.onControl = [&] (const OscRow&, const OscLink::Wish& w) { got += isNear (w.value, 0.75) ? 1 : 0; };
+        last.setRows (true, { { "z", true, OscRow::control, fader, "/torch/Bass/volume", {}, third } });
+        for (auto [to, wanted] : { std::pair (String ("127.0.0.2"), 1), std::pair (here, 1) })      // the whole of 127 is this computer, but another address
+        {
+            one.setRows (true, { { "in", true, OscRow::control, fader, "/torch/Bass/volume", {}, second, true }, { "on", false, OscRow::control, fader, "/torch/Bass/volume", to, third, false, "in" } });
+            hand.write (here, second, by.getData(), (int) by.getSize());
+            wait ([&] { last.pump(); return got > wanted; });
+           #if JUCE_LINUX || JUCE_WINDOWS
+            CHECK (got == wanted);
+           #endif
+        }
+    }
+
+    // CLOCK: the other one leads
+    one.setRows (true, { { "c", false, OscRow::clock, {}, {}, here, port } });
+    two.setRows (true, { { "d", true, OscRow::clock, {}, {}, {}, port } });
+    bool hasPlace = false;
+    CHECK (two.leader (monotonicMs(), hasPlace).kind == ExternalClock::State::Kind::none);
+    clock.bpm = 120;
+    const auto start = monotonicMs();
+    double furthest = 0;
+    while (monotonicMs() < start + 1500)
+    {
+        const auto t = monotonicMs();
+        clock.beat = 8 + (t - start) / 500;
+        one.send (tracks, clock, feed, stands);
+        two.pump();
+        if (t > start + 300)
+            furthest = juce::jmax (furthest, std::abs (two.leader (monotonicMs(), hasPlace).at - (8 + (monotonicMs() - start) / 500)));
+        juce::Thread::sleep (8);
+    }
+    const auto lead = two.leader (monotonicMs(), hasPlace);
+    std::cout << "OSC clock away by at most " << furthest * 500 << " ms" << std::endl;
+    CHECK (hasPlace && lead.running && isNear (lead.bpm, 120) && furthest < 0.03);
+    clock.playing = false;
+    one.send (tracks, clock, feed, stands);
+    CHECK (wait ([&] { return ! two.leader (monotonicMs(), hasPlace).running; }));
 }
 
 static void testSidechain()
@@ -10730,6 +11524,177 @@ static void testDawProject()
 }
 
 /** Racks of drums: the pads in the project, their sound, and the drum racks of Ableton Live. */
+/** NeuroRack: cutting a sound into pieces, presets with their sounds, and racks of Ableton Live. */
+static void testNeuroRack()
+{
+    TempFolder t;
+    t.f.createDirectory();
+    const auto write = [&] (const char* name, double seconds, const std::function<float (int)>& f)
+    {
+        const auto file = t.f.getChildFile (name);
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (file), 44100, 1, 16, {}, 0));
+        juce::AudioBuffer<float> b (1, 44100);
+        const int all = (int) (44100 * seconds);
+        for (int at = 0; at < all; at += 44100)
+        {
+            const int n = juce::jmin (44100, all - at);
+            for (int i = 0; i < n; ++i)
+                b.setSample (0, i, f (at + i));
+            w->writeFromAudioSampleBuffer (b, 0, n);
+        }
+        return file;
+    };
+    // hits at known places, every second one much quieter, over a little noise
+    const int hits[] { 11025, 22050, 31000, 44100, 60000, 70001 };
+    juce::Random random (7);
+    const auto beat = write ("beat.wav", 2, [&] (int i)
+    {
+        float x = (random.nextFloat() - 0.5f) * 0.001f;
+        for (int n = 0; n < 6; ++n)
+            if (i >= hits[n])
+                x += (n % 2 == 0 ? 0.7f : 0.08f) * std::exp (-(float) (i - hits[n]) / 1200) * std::sin ((float) (i - hits[n]) * 0.2f + 0.3f);
+        return x;
+    });
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    {
+        const std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (beat));
+        const auto found = slices::attacks (*r, 0, r->lengthInSamples, 0.7);
+        CHECK (found.size() == 6);
+        for (size_t i = 0; i < juce::jmin ((size_t) 6, found.size()); ++i)
+            if (std::abs (found[i] - hits[i]) > 45)
+                { std::cout << "attack " << i << " at " << found[i] << " instead of " << hits[i] << std::endl; CHECK (false); }
+        CHECK (slices::attacks (*r, 0, r->lengthInSamples, 0.0).size() == 3);
+        CHECK (slices::attacks (*r, 19000, 50000, 0.7).size() == 3);
+        CHECK (slices::equal (100, 1100, 4) == (std::vector<juce::int64> { 350, 600, 850 }));
+        CHECK (slices::every (0, 1000, 400) == (std::vector<juce::int64> { 400, 800 }));
+    }
+
+    // from pad to pads
+    Document d;
+    const auto edit = [&] (Changes c) { CHECK (! c.empty()); d.apply (tx (std::move (c))); };
+    String rack;
+    edit (edits::addTrack (d, "pads", "NeuroRack 1", &rack));
+    const auto beatName = String::repeatedString ("c", 64) + ".wav", longName = String::repeatedString ("d", 64) + ".wav";
+    edit (edits::samplesToPads (d, rack, 40, { { beatName, "Loop" }, { beatName, "Other" } }));
+    const auto start = [&] (int note) { auto* i = pads::instrumentOf (d, pads::of (d, rack).at (note)->id); return Effect::find (pads::sampler)->knobs[SamplerKnob::start].toValue (i->num ("p3")); };
+    int made = 0;
+    edit (edits::slicePad (d, pads::of (d, rack)[40]->id, { { 0, 0.25 }, { 0.25, 0.5 }, { 0.5, 1 } }, &made));
+    CHECK (made == 3 && pads::of (d, rack).size() == 4 && pads::nameAt (d, rack, 40) == "Loop 1" && pads::nameAt (d, rack, 41) == "Other" && pads::nameAt (d, rack, 42) == "Loop 2" && pads::nameAt (d, rack, 43) == "Loop 3");
+    CHECK (std::abs (start (42) - 25) < 1.0e-9 && std::abs (start (43) - 50) < 1.0e-9 && start (41) == 0);
+
+    // a piece far behind in a very long file, to the sample
+    const auto place = (juce::int64) 44100 * 700 + 123;
+    const auto lengthy = write ("long.wav", 720, [&] (int i) { return i == place ? 0.9f : i > place && i < place + 100 ? 0.25f : 0.0f; });
+    {
+        const auto all = (double) 44100 * 720;
+        const auto s = Sampler::Sound::read (lengthy, (double) place / all, (double) (place + 100) / all);
+        CHECK (s != nullptr && s->audio.getNumSamples() < 44100 * 60 && s->holds ((double) place / all, (double) (place + 100) / all) && ! s->holds (0, 0.1));
+        Sampler player;
+        player.prepare (44100);
+        player.setSound (s);
+        Sampler::Settings x;
+        x.start = (double) place / all;
+        x.end = (double) (place + 100) / all;
+        x.velocity = 0;
+        player.set (x);
+        juce::AudioBuffer<float> out (1, 256);
+        out.clear();
+        player.render (out, 0, 16);
+        player.handle (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100));
+        player.render (out, 0, 256);
+        CHECK (std::abs (out.getSample (0, 0) - 0.9f) < 0.01f && std::abs (out.getSample (0, 5) - 0.25f) < 0.01f && out.getMagnitude (101, 150) == 0.0f);
+    }
+
+    // a preset: everything in one file, and back into another rack
+    String aux;
+    edit (edits::addTrack (d, "aux", "Echo", &aux));
+    edit ({ Change::set (pads::of (d, rack)[41]->id, { { "choke", 3 }, { "pan", 0.5 }, { "volume", -4 } }), Change::set (rack, { { "volume", -9 } }) });
+    const auto preset = t.f.getChildFile ("Kit.neurorack");
+    int missing = 0;
+    CHECK (rackFile::write (preset, d, rack, [&] (const String& n) { return n == beatName ? beat : File(); }, &missing).wasOk() && missing == 0 && preset.existsAsFile());
+    StoredProject back;
+    CHECK (rackFile::read (preset, t.f.getChildFile ("unpacked"), back).wasOk());
+    CHECK (back.files.size() == 1 && back.files.count (beatName) == 1 && back.files[beatName].getSize() == beat.getSize() && rackFile::rackIn (back.doc).isNotEmpty() && back.doc.tracks().size() == 5);
+    CHECK (rackFile::read (beat, t.f.getChildFile ("unpacked"), back).failed());
+    CHECK (rackFile::read (preset, t.f.getChildFile ("unpacked"), back).wasOk());
+    {
+        Document other;
+        String here;
+        other.apply (tx (edits::addTrack (other, "pads", "NeuroRack 2", &here)));
+        other.apply (tx (edits::samplesToPads (other, here, 36, { { longName, "Old" } })));
+        other.apply (tx ({ Change::add ("clip", "midi", { { "parent", here }, { "start", 0 }, { "length", 4 } }), Change::set (here, { { "volume", -2 } }) }));
+        edits::Wishes w;
+        for (auto* x : back.doc.tracks())
+            w.tracks.push_back ({ x->id, {}, {} });
+        const auto newName = String::repeatedString ("e", 64) + ".wav";
+        const auto added = edits::takeOver (other, back.doc, w, { { beatName, newName } });
+        other.apply (tx (edits::intoRack (other, added, here)));
+        const auto now = pads::of (other, here);
+        CHECK (now.size() == 4 && now.count (36) == 0 && other.tracks().size() == 5 && other.find ("clip") != nullptr);
+        CHECK (other.find (here)->str ("name") == "NeuroRack 1" || other.find (here)->str ("name") == "Kit");
+        CHECK (other.find (here)->num ("volume") == -2 && now.at (41)->num ("choke") == 3 && now.at (41)->num ("volume") == -4);
+        CHECK (pads::instrumentOf (other, now.at (43)->id)->str ("sample") == newName && std::abs (pads::instrumentOf (other, now.at (43)->id)->num ("p3") - 0.5) < 1.0e-9);
+    }
+
+    // .adg: the chains of a preset stand beside the device
+    const auto simpler = [] (const String& file, double from, double to)
+    {
+        return "<AbletonDevicePreset Id=\"0\"><Device><OriginalSimpler Id=\"0\"><On><Manual Value=\"true\"/></On><Player><MultiSampleMap><SampleParts><MultiSamplePart Id=\"0\"><RootKey Value=\"60\"/>"
+               "<SampleStart Value=\"" + String (from) + "\"/><SampleEnd Value=\"" + String (to) + "\"/><SampleRef><FileRef><RelativePath Value=\"" + file + "\"/><Path Value=\"\"/></FileRef>"
+               "<DefaultDuration Value=\"88200\"/></SampleRef></MultiSamplePart></SampleParts></MultiSampleMap></Player><Globals><PlaybackMode Value=\"1\"/></Globals></OriginalSimpler></Device></AbletonDevicePreset>";
+    };
+    const auto chain = [&] (const char* tag, const String& name, const String& zone, const String& devices)
+    {
+        return "<" + String (tag) + " Id=\"0\"><Name Value=\"" + name + "\"/><DevicePresets>" + devices + "</DevicePresets><MixerPreset><AbletonDevicePreset Id=\"0\"><Device><AudioBranchMixerDevice Id=\"0\"><Speaker><Manual Value=\"true\"/></Speaker>"
+               "<Volume><Manual Value=\"0.5\"/></Volume><Panorama><Manual Value=\"-0.5\"/></Panorama></AudioBranchMixerDevice></Device></AbletonDevicePreset></MixerPreset><DocumentColorIndex Value=\"3\"/><ZoneSettings>" + zone + "</ZoneSettings></" + tag + ">";
+    };
+    const auto pack = [&] (const File& to, const String& xml)
+    {
+        to.getParentDirectory().createDirectory();
+        to.deleteFile();
+        juce::FileOutputStream o (to);
+        juce::GZIPCompressorOutputStream z (o, 6, juce::GZIPCompressorOutputStream::windowBitsGZIP);
+        z << "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Ableton>" << xml << "</Ableton>";
+    };
+    beat.copyFileTo (t.f.getChildFile ("Library/Samples/Imported/beat.wav").getParentDirectory().createDirectory().wasOk() ? t.f.getChildFile ("Library/Samples/Imported/beat.wav") : File());
+    const auto adg = t.f.getChildFile ("Library/Presets/Instruments/Drum Rack/My Kit.adg");
+    const auto drum = [] (int note) { return "<ReceivingNote Value=\"" + String (128 - note) + "\"/><SendingNote Value=\"60\"/><ChokeGroup Value=\"2\"/>"; };
+    const auto nested = "<GroupDevicePreset Id=\"1\"><Device><InstrumentGroupDevice Id=\"0\"><On><Manual Value=\"true\"/></On><Branches/></InstrumentGroupDevice></Device><BranchPresets>"
+                        + chain ("InstrumentBranchPreset", "in", "<KeyRange><Min Value=\"0\"/><Max Value=\"127\"/></KeyRange>", simpler ("Samples/Imported/beat.wav", 0, 44100)) + "</BranchPresets></GroupDevicePreset>";
+    pack (adg, "<GroupDevicePreset><Device><DrumGroupDevice Id=\"0\"><On><Manual Value=\"true\"/></On><Branches/></DrumGroupDevice></Device><BranchPresets>"
+               + chain ("DrumBranchPreset", "Kick", drum (36), simpler ("Samples/Imported/beat.wav", 22050, 66150)) + chain ("DrumBranchPreset", "Hat", drum (42), nested) + "</BranchPresets></GroupDevicePreset>");
+    ImportedProject p;
+    CHECK (importing::readAbletonRack (adg, p) && p.tracks.size() == 1 && p.tracks[0].pads.size() == 2);
+    if (p.tracks.size() == 1 && p.tracks[0].pads.size() == 2)
+    {
+        auto& kick = p.tracks[0].pads[0];
+        CHECK (kick.name == "Kick" && kick.note == 36 && kick.choke == 2 && std::abs (kick.volumeDb + 6.02) < 0.01 && kick.pan == -0.5 && kick.colour >= 0);
+        CHECK (kick.plugins.size() == 1 && kick.plugins[0].sound.getFileName() == "beat.wav" && std::abs (kick.plugins[0].sampler[SamplerKnob::start] - 25) < 1.0e-6 && std::abs (kick.plugins[0].sampler[SamplerKnob::end] - 75) < 1.0e-6);
+        CHECK (p.tracks[0].pads[1].note == 42 && p.tracks[0].pads[1].plugins.size() == 1 && p.tracks[0].pads[1].plugins[0].sound.existsAsFile());
+        ImportedProject::Places places;
+        const auto c = edits::intoRack (d, p.tracksFor (d, places), rack);
+        d.apply (tx (c));
+        CHECK (pads::of (d, rack).size() == 2 && pads::nameAt (d, rack, 42) == "Hat" && places.samplers.size() == 2 && d.find (rack)->str ("name") == "My Kit");
+        d.apply (tx (p.clipsOf (kick.plugins[0].sound, { beatName, 2 }, places)));
+        CHECK (pads::instrumentOf (d, pads::of (d, rack)[42]->id)->str ("sample") == beatName);
+    }
+    // an instrument rack with a key for every chain
+    pack (adg, "<GroupDevicePreset><Device><InstrumentGroupDevice Id=\"0\"><On><Manual Value=\"true\"/></On><Branches/></InstrumentGroupDevice></Device><BranchPresets>"
+               + chain ("InstrumentBranchPreset", "A", "<KeyRange><Min Value=\"63\"/><Max Value=\"63\"/></KeyRange>", simpler ("Samples/Imported/beat.wav", 0, 88200))
+               + chain ("InstrumentBranchPreset", "B", "<KeyRange><Min Value=\"61\"/><Max Value=\"61\"/></KeyRange>", simpler ("Samples/Imported/beat.wav", 0, 88200)) + "</BranchPresets></GroupDevicePreset>");
+    CHECK (importing::readAbletonRack (adg, p) && p.tracks[0].pads.size() == 2 && p.tracks[0].pads[0].note == 61 && p.tracks[0].pads[0].key == 61 && p.tracks[0].pads[1].name == "A");
+    CHECK (! importing::readAbletonRack (beat, p));
+    if (const auto real = juce::SystemStats::getEnvironmentVariable ("TORCH_ADG", {}); real.isNotEmpty())
+    {
+        CHECK (importing::readAbletonRack (File (real), p));
+        for (auto& pad : p.tracks[0].pads)
+            std::cout << pad.note << " " << pad.name << " " << pad.plugins.size() << " " << pad.volumeDb << std::endl;
+        std::cout << p.skipped.joinIntoString ("\n") << std::endl;
+    }
+}
+
 static void testPads()
 {
     TempFolder t;
@@ -10889,14 +11854,92 @@ static void testPads()
     CHECK (p.skipped.joinIntoString ("\n").contains ("EQ Eight"));
 }
 
+/** A kind of devices with one that works, one that never comes back and one that crashes. */
+struct BadCards : juce::AudioIODeviceType
+{
+    BadCards() : AudioIODeviceType ("Bad cards") {}
+    void scanForDevices() override                                  {}
+    juce::StringArray getDeviceNames (bool) const override          { return { "Good", "Hangs", "Crashes" }; }
+    int getDefaultDeviceIndex (bool) const override                 { return 0; }
+    int getIndexOfDevice (juce::AudioIODevice*, bool) const override    { return 0; }
+    bool hasSeparateInputsAndOutputs() const override               { return true; }
+    struct Card : PaperCard
+    {
+        String open (const juce::BigInteger& i, const juce::BigInteger& o, double r, int b) override
+        {
+            if (kind == "Hangs")        juce::Thread::sleep (60000);
+            if (kind == "Crashes")      std::abort();
+            return PaperCard::open (i, o, r, b);
+        }
+        String kind;
+    };
+    juce::AudioIODevice* createDevice (const String& out, const String& in) override
+    {
+        auto* c = new Card();
+        c->kind = out == "Good" || out.isEmpty() ? in : out;
+        ++made;
+        return c;
+    }
+    static int made;
+};
+int BadCards::made = 0;
+
+static void testDeviceGuard()
+{
+    TempFolder t;
+    auto& guard = DeviceGuard::get();
+    const auto file = t.f.getChildFile ("devices.json");
+    CHECK (guard.remember (file).empty());
+    const juce::ScopedValueSetter<int> hurry (DeviceGuard::patience, 1500);
+    const auto type = DeviceGuard::wrap (std::make_unique<BadCards>(), true);
+    type->scanForDevices();
+    CHECK (type->getDeviceNames (false).size() == 3);
+    const auto opens = [&] (const char* out, const char* in)
+    {
+        const std::unique_ptr<juce::AudioIODevice> d (type->createDevice (out, in));
+        juce::BigInteger two;
+        two.setRange (0, 2, true);
+        return d != nullptr && d->open ({}, two, 48000, 256).isEmpty() && d->isOpen();
+    };
+    CHECK (opens ("Good", "Good"));
+    CHECK (guard.leftOut().empty());
+    const auto before = BadCards::made;
+    CHECK (! opens ("Good", "Hangs"));
+    CHECK (guard.leftOut().size() == 1 && guard.isLeftOut ({ "Bad cards", {}, "Hangs" }) && ! guard.isLeftOut ({ "Bad cards", "Good", {} }));
+    CHECK (! opens ("Crashes", "Good"));
+    CHECK (guard.leftOut().size() == 2 && BadCards::made == before);        // never touched here
+    const auto since = monotonicMs();
+    CHECK (! opens ("Crashes", ""));
+    CHECK (monotonicMs() - since < 200);        // known by now
+    CHECK (opens ("Good", ""));
+
+    // the next start knows it, and after "retry" they are tried again
+    CHECK (guard.remember (file).empty() && guard.leftOut().size() == 2);
+    guard.retry();
+    CHECK (guard.leftOut().empty() && guard.remember (file).empty() && guard.leftOut().empty());
+
+    // the program did not come back from opening one, or from listing them
+    file.replaceWithText (R"({"leftOut":[],"opening":{"type":"ASIO","out":"Card","in":"Card"}})");
+    auto fresh = guard.remember (file);
+    CHECK (fresh.size() == 1 && fresh[0].name == "Card" && guard.isLeftOut ({ "ASIO", "Card", "Card" }));
+    CHECK (guard.remember (file).empty() && guard.leftOut().size() == 1);
+    file.replaceWithText (R"({"opening":{"type":"Bad cards","out":"","in":""}})");
+    fresh = guard.remember (file);
+    CHECK (fresh.size() == 1 && fresh[0].name.isEmpty());
+    type->scanForDevices();
+    CHECK (type->getDeviceNames (false).isEmpty() && ! opens ("Good", ""));
+    guard.retry();
+    guard.remember ({});
+}
+
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
-    if (juce::StringArray args (argv + 1, argc - 1); PluginLibrary::runScanner (args) || CarryOver::runHelper (args))
+    if (juce::StringArray args (argv + 1, argc - 1); PluginLibrary::runScanner (args) || (DeviceGuard::more = [] (auto& all) { all.add (new BadCards()); }, CarryOver::runHelper (args)) || DeviceGuard::runHelper (args))
         std::_Exit (0);
     const String only = argc > 1 ? argv[1] : "";
-    const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "livekeys", testLiveKeys }, { "midisetup", testMidiSetup }, { "pieces", testPieces }, { "ownversion", testOwnVersion }, { "pads", testPads }, { "sidechain", testSidechain }, { "show", testShow }, { "dawproject", testDawProject }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
-                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
+    const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "livekeys", testLiveKeys }, { "midisetup", testMidiSetup }, { "setup", testSetup }, { "deviceguard", testDeviceGuard }, { "pieces", testPieces }, { "ownversion", testOwnVersion }, { "pads", testPads }, { "sidechain", testSidechain }, { "show", testShow }, { "dawproject", testDawProject }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "colours", testTrackColours }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
+                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
     for (auto& [name, run] : suites)
         if (only.isEmpty() || only == name)
         {

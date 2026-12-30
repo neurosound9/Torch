@@ -109,7 +109,7 @@ private:
         const auto now = c != nullptr && audio ? c->num ("pitch") : 0.0;
         if (! amount.isBeingEdited())
             amount.setText (pitchText (now), dontSendNotification);
-        amount.setColour (Label::textColourId, now != 0 ? look::orange : look::text);
+        amount.setColour (Label::textColourId, now != 0 ? look::lit : look::text);
     }
     /** A sound gets this pitch; notes move by it. */
     void typed()
@@ -195,7 +195,7 @@ public:
         {
             const auto r = cell (n).toFloat();
             g.setColour (cell (n).contains (getMouseXYRelative()) ? look::control.brighter (0.15f) : look::control);
-            g.fillRoundedRectangle (r, 4);
+            g.fillRoundedRectangle (r, look::corner);
             const auto inside = r.withTrimmedBottom (14).reduced (12, 6);
             for (const bool out : { true, false })
             {
@@ -209,10 +209,10 @@ public:
                     if (x == 0)     p.startNewSubPath (at);
                     else            p.lineTo (at);
                 }
-                g.setColour (curve == order[n] ? look::orange : look::text);
+                g.setColour (curve == order[n] ? look::lit : look::text);
                 g.strokePath (p, PathStrokeType (1.6f));
             }
-            g.setColour (curve == order[n] ? look::orange : look::dim);
+            g.setColour (curve == order[n] ? look::lit : look::dim);
             g.setFont (look::font (9));
             g.drawText (names[n], r.withTop (r.getBottom() - 15), Justification::centred);
         }

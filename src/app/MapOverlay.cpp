@@ -81,10 +81,10 @@ void MapOverlay::paint (Graphics& g)
         const bool chosen = p.target == session.toMap();
         const auto* source = session.controls().find (p.target);
         const auto r = p.area.toFloat().reduced (0.5f);
-        g.setColour ((chosen ? look::orange : look::cyan).withAlpha (chosen ? 0.45f : source != nullptr ? 0.4f : 0.18f));
-        g.fillRoundedRectangle (r, 4);
-        g.setColour (chosen ? look::orange : look::cyan.withAlpha (0.8f));
-        g.drawRoundedRectangle (r, 4, chosen ? 2.0f : 1.0f);
+        g.setColour (look::lit.withAlpha (chosen ? 0.45f : source != nullptr ? 0.4f : 0.18f));
+        g.fillRoundedRectangle (r, look::corner);
+        g.setColour (chosen ? look::lit : look::lit.withAlpha (0.8f));
+        g.drawRoundedRectangle (r, look::corner, chosen ? 2.0f : 1.0f);
     }
     // on top of the frames, because a small button has no room for it
     g.setFont (look::font (9.5f));
@@ -94,8 +94,8 @@ void MapOverlay::paint (Graphics& g)
             const auto text = source->name();
             const auto width = (int) std::ceil (GlyphArrangement::getStringWidth (look::font (9.5f), text)) + 8;
             const auto tag = Rectangle<int> (width, 13).withCentre (p.area.getCentre()).constrainedWithin (getLocalBounds());
-            g.setColour (look::cyan);
-            g.fillRoundedRectangle (tag.toFloat(), 3);
+            g.setColour (look::lit);
+            g.fillRoundedRectangle (tag.toFloat(), look::corner);
             g.setColour (look::background);
             g.drawText (text, tag, Justification::centred);
         }

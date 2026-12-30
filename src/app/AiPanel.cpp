@@ -20,7 +20,7 @@ public:
             Item i;
             i.line = l;
             const bool small = l.kind == Said::Kind::done || l.kind == Said::Kind::failed;
-            const auto colour = l.kind == Said::Kind::person ? look::text : l.kind == Said::Kind::answer ? look::text : l.kind == Said::Kind::problem ? look::yellow : look::dim;
+            const auto colour = l.kind == Said::Kind::person ? look::text : l.kind == Said::Kind::answer ? look::text : l.kind == Said::Kind::problem ? look::warn : look::dim;
             AttributedString s;
             s.append (l.text, look::font (small ? 11.5f : 13.0f, false), colour);
             s.setLineSpacing (2);
@@ -58,17 +58,17 @@ public:
         {
             const auto a = i.area.toFloat();
             if (i.line.kind == Said::Kind::person)
-                look::drawPanel (g, a.expanded (10, 6), look::raised, 6);
+                look::drawPanel (g, a.expanded (10, 6), look::raised);
             else if (i.line.kind == Said::Kind::done || i.line.kind == Said::Kind::failed)
             {
-                g.setColour (i.line.kind == Said::Kind::done ? look::green : look::red);
+                g.setColour (i.line.kind == Said::Kind::done ? look::good : look::red);
                 g.fillEllipse (17, a.getY() + 5, 5, 5);
             }
             i.layout.draw (g, a);
             if (! i.button.isEmpty())
             {
-                look::drawPanel (g, i.button.toFloat(), look::control, 5);
-                g.setColour (look::orange);
+                look::drawPanel (g, i.button.toFloat(), look::control);
+                g.setColour (look::lit);
                 g.setFont (look::font (11));
                 g.drawText (i.line.help == Said::Help::startServer ? "START LM STUDIO" : i.line.help == Said::Help::moreRoom ? "GIVE THE MODEL MORE ROOM" : "DOWNLOAD, " + String (ai::Speech::megabytes) + " MB",
                             i.button, Justification::centred);
@@ -139,7 +139,7 @@ AiPanel::AiPanel (Session& s, std::function<void()> showDevices) : session (s), 
     input.setTextToShowWhenEmpty ("What should I do?", look::faint);
     input.setColour (TextEditor::backgroundColourId, look::control);
     input.setColour (TextEditor::outlineColourId, look::outline);
-    input.setColour (TextEditor::focusedOutlineColourId, look::orange);
+    input.setColour (TextEditor::focusedOutlineColourId, look::lit);
     input.setIndents (8, 7);
     input.setInputRestrictions (2000);
     input.onEscapeKey = [this]
@@ -207,7 +207,7 @@ void AiPanel::paint (Graphics& g)
     const auto& speech = session.speech();
     auto r = Rectangle<int> (14, viewport.getBottom(), getWidth() - 28, 20);
     String text;
-    auto colour = look::orange;
+    auto colour = look::lit;
     if (session.isTalking())
     {
         text = "I AM LISTENING";
@@ -215,9 +215,9 @@ void AiPanel::paint (Graphics& g)
         const auto level = jlimit (0.0f, 1.0f, std::sqrt (session.loudnessOfTalk()) * 1.6f);
         const auto bar = r.removeFromRight (120).withSizeKeepingCentre (120, 4).toFloat();
         g.setColour (look::control);
-        g.fillRoundedRectangle (bar, 2);
+        g.fillRoundedRectangle (bar, look::corner);
         g.setColour (look::red);
-        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * level), 2);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * level), look::corner);
     }
     else if (speech.isRecognising())            text = "UNDERSTANDING";
     else if (session.assistant().isBusy())      text = session.assistant().status();
