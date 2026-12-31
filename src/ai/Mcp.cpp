@@ -10,6 +10,15 @@ namespace
 constexpr size_t longestHead = 16384, longestBody = 4u << 20;
 constexpr const char* lookAtSong = "look_at_song";
 
+/** One call, on its way to the message thread and back. */
+enum JobState { waiting, begun, dropped };
+struct Job
+{
+    std::atomic<int> state { waiting };
+    juce::WaitableEvent done;
+    var result;
+};
+
 var object (std::initializer_list<std::pair<const char*, var>> values)
 {
     auto* o = new juce::DynamicObject();
@@ -202,13 +211,6 @@ Mcp::Reply Mcp::answer (const Request& r)
 /** Without a name: the list of the tools, which also needs the message thread. */
 var Mcp::call (const String& name, const var& arguments)
 {
-    enum { waiting, begun, dropped };
-    struct Job
-    {
-        std::atomic<int> state { waiting };
-        juce::WaitableEvent done;
-        var result;
-    };
     auto job = std::make_shared<Job>();
     juce::MessageManager::callAsync ([weak = self, job, name, arguments]
     {
