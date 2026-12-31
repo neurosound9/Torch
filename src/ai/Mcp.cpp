@@ -218,8 +218,7 @@ void Mcp::end (std::shared_ptr<Job> job, const String& answer)
             if (weak != nullptr)
                 weak->end (job, answer);
         });
-    const auto trouble = desk.takeTrouble();
-    const auto text = trouble.isNotEmpty() ? "ERROR: " + trouble : answer;
+    const auto text = answerAfter (desk, answer);
     job->result = textResult (text);
     if (told && (text.startsWith ("OK") || text.startsWith ("ERROR")))
         told (text);

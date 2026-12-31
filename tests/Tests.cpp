@@ -8540,12 +8540,20 @@ struct DeskOnPaper : ai::Desk
     void hide (const std::vector<String>& t, bool on) override                  { did.add ((on ? "hide " : "show ") + String (t.size())); }
     bool splitToMono (const std::vector<String>& t) override                    { did.add ("split " + String (t.size())); return true; }
     void quantise (const std::set<String>& c, double grid) override             { did.add ("quantise " + String (c.size()) + " " + String (grid)); }
-    String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd())); return {}; }
+    String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd()) + (r.tracks.empty() ? String() : " " + String (r.tracks.size()) + " tracks")); return {}; }
     void chat (const String& s) override                { did.add ("chat " + s); }
     bool loading = false;
-    String trouble;
+    After after;
     bool isBusy() const override                       { return loading; }
-    String takeTrouble() override                      { return std::exchange (trouble, String()); }
+    After takeAfter() override                         { return std::exchange (after, After()); }
+    juce::StringArray templates() const override       { return { "Bass/Jam Bass", "Rhodes" }; }
+    String addTemplate (const String& t, const String& name) override                   { did.add ("template " + t + " " + name); return {}; }
+    String saveTemplate (const String&, const String& name) override                    { did.add ("keep " + name); return name == "Rhodes" ? "there is already one" : ""; }
+    String addAudio (const juce::File& f, const String& t, double beat, double bpm) override
+    {
+        did.add ("audio " + f.getFileName() + (t.isEmpty() ? " new " : " on it ") + String (beat) + " " + String (bpm));
+        return {};
+    }
     String loadPads (const String&, const std::vector<PadFile>& all) override
     {
         for (auto& x : all)
@@ -8799,8 +8807,10 @@ void testMcp()
         return text;
     };
     CHECK (load().startsWith ("OK, 1 sounds") && seen[seen.size() - 1].startsWith ("OK, 1 sounds"));
-    q.trouble = "kick.wav is broken";
-    CHECK (load() == "ERROR: kick.wav is broken" && q.trouble.isEmpty());
+    q.after.trouble = "kick.wav is broken";
+    CHECK (load() == "ERROR: kick.wav is broken" && q.after.trouble.isEmpty());
+    q.after.news = "It is short";
+    CHECK (load() == "OK, 1 sounds for \"Kit\"\nIt is short");
     seen.clear();
 
     // coming in
@@ -9034,8 +9044,8 @@ void testAssistant()
     CHECK (description.contains ("\"Lead Vox\" audio, -3.0 dB, pan -50, muted") && description.contains ("plugins: COMP (off)") && description.contains ("[SELECTED]") && description.contains ("in \"Guitars\""));
     const auto size = juce::JSON::toString (ai::tools (p), true).length() + ai::instructions (p).length();
     std::cout << "tools and instructions: " << size << " characters" << std::endl;
-    CHECK (size < 15000);
-    CHECK (ai::tools (p).size() == 24);
+    CHECK (size < 16000);
+    CHECK (ai::tools (p).size() == 27);
 
     {
         // a plugin that is not there is not taken for another one that has the letters somewhere
@@ -9069,6 +9079,30 @@ void testAssistant()
         o.perform (edits::soundsOnPads (o.d, rack, { { 36, other, "Deep" }, { 49, file, "Crash", true } }));
         there = pads::of (o.d, rack);
         CHECK (there.size() == 4 && there[49]->num ("choke") == 2 && there[36]->str ("name") == "Deep" && pads::instrumentOf (o.d, there[36]->id)->str ("sample") == other);
+    }
+
+    {
+        // templates, audio and single tracks
+        DeskOnPaper o;
+        const auto last = [&] { return o.did[o.did.size() - 1]; };
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        o.run ("add_track", R"({"kind":"audio","name":"Loop"})");
+        CHECK (o.run ("add_template", "{}") == "Templates: Bass/Jam Bass, Rhodes");
+        CHECK (ok (o.run ("add_template", R"({"template":"jam bass","name":"Low"})")) && last() == "template Bass/Jam Bass Low");
+        CHECK (no (o.run ("add_template", R"({"template":"Tuba"})")) && no (o.run ("add_template", R"({"template":"hodes"})")));
+        CHECK (ok (o.run ("save_template", R"({"track":"Keys"})")) && last() == "keep Keys" && no (o.run ("save_template", R"({"track":"Keys","name":"Rhodes"})")));
+       #if JUCE_WINDOWS
+        const String drive = "C:";
+       #else
+        const String drive;
+       #endif
+        const auto audio = [&] (const String& more) { return o.run ("add_audio", R"({"file":")" + drive + R"(/a/loop.wav")" + more + "}"); };
+        CHECK (ok (audio ({})) && last() == "audio loop.wav new 0 0");
+        CHECK (ok (audio (R"(,"bar":3,"track":"Loop","bpm":82)")) && last() == "audio loop.wav on it 8 82");
+        CHECK (no (audio (R"(,"track":"Keys")")) && no (audio (R"(,"bpm":3)")) && no (o.run ("add_audio", R"({"file":"loop.wav"})")) && no (o.run ("add_audio", R"({"file":"//server/loop.wav"})")));
+        CHECK (ok (o.run ("render", R"({"tracks":"Keys, Loop"})")) && last().endsWith (" 2 tracks") && ok (o.run ("render", "{}")) && ! last().endsWith ("tracks") && no (o.run ("render", R"({"tracks":"Tuba"})")));
+        o.after = { {}, "It is there" };
+        CHECK (ai::answerAfter (o, "OK, done") == "OK, done\nIt is there" && ai::answerAfter (o, "OK, done") == "OK, done");
     }
 
     // ---- what the program can do besides
@@ -11844,6 +11878,24 @@ static void testNeuroRack()
     CHECK (rackFile::read (preset, t.f.getChildFile ("unpacked"), back).wasOk());
     CHECK (back.files.size() == 1 && back.files.count (beatName) == 1 && back.files[beatName].getSize() == beat.getSize() && rackFile::rackIn (back.doc).isNotEmpty() && back.doc.tracks().size() == 5);
     CHECK (rackFile::read (beat, t.f.getChildFile ("unpacked"), back).failed());
+    {
+        // the same as a template, which does not have to be a rack
+        const auto file = t.f.getChildFile ("Kit.torchtrack");
+        const auto fileFor = [&] (const String& n) { return n == beatName ? beat : File(); };
+        StoredProject kept;
+        CHECK (trackFile::write (file, d, rack, fileFor).wasOk() && trackFile::read (file, t.f.getChildFile ("kept"), kept).wasOk() && kept.doc.tracks().size() == 5);
+        CHECK (rackFile::read (file, t.f.getChildFile ("kept"), kept).failed() && trackFile::read (preset, t.f.getChildFile ("kept"), kept).failed());
+        Document keys;
+        String track;
+        keys.apply (tx (edits::addTrack (keys, "midi", "Keys", &track)));
+        keys.apply (tx ({ Change::add ("clip", "midi", { { "parent", track }, { "start", 0 }, { "length", 4 } }), Change::set (track, { { "volume", -5 } }) }));
+        const auto plain = t.f.getChildFile ("Keys.torchtrack");
+        CHECK (trackFile::write (plain, keys, track, fileFor).wasOk() && trackFile::read (plain, t.f.getChildFile ("kept"), kept).wasOk());
+        CHECK (kept.doc.tracks().size() == 1 && kept.doc.find (trackFile::trackIn (kept.doc))->num ("volume") == -5);
+        for (auto& [id, e] : kept.doc.all())
+            CHECK (e.type != "midi");
+        CHECK (trackFile::write (plain, keys, Document::masterId, fileFor).failed() && trackFile::write (plain, d, pads::of (d, rack).begin()->second->id, fileFor).failed());
+    }
     CHECK (rackFile::read (preset, t.f.getChildFile ("unpacked"), back).wasOk());
     {
         Document other;

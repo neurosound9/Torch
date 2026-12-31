@@ -16,11 +16,17 @@ String rackFile::rackIn (const Document& d)
     return {};
 }
 
-juce::Result rackFile::write (const File& target, const Document& d, const String& rackId, const std::function<File (const String&)>& fileFor, int* missing)
+String trackFile::trackIn (const Document& d)
 {
-    auto* rack = d.find (rackId);
-    if (rack == nullptr || ! routing::isRack (*rack))
-        return juce::Result::fail ("This is not a NeuroRack");
+    for (auto* t : d.tracks())
+        if (! pads::isPad (d, t->id))
+            return t->id;
+    return {};
+}
+
+/** What the two kinds of files have in common. "type" is also the name of the text in it. */
+static juce::Result pack (const String& type, const File& target, const Document& d, const String& rackId, const std::function<File (const String&)>& fileFor, int* missing)
+{
     edits::Wishes w;
     const Part part { false, true, true, false };
     w.tracks.push_back ({ rackId, {}, part });
@@ -30,8 +36,8 @@ juce::Result rackFile::write (const File& target, const Document& d, const Strin
     alone.apply ({ "preset", {}, edits::takeOver (alone, d, w, {}) });
 
     juce::ZipFile::Builder zip;
-    const auto text = juce::JSON::toString (message ("neurorack", { { "version", protocolVersion }, { "entities", alone.toVar() } }), true);
-    zip.addEntry (new juce::MemoryInputStream (text.toRawUTF8(), text.getNumBytesAsUTF8(), true), 6, "rack.json", juce::Time::getCurrentTime());
+    const auto text = juce::JSON::toString (message (type == "rack" ? "neurorack" : "track", { { "version", protocolVersion }, { "entities", alone.toVar() } }), true);
+    zip.addEntry (new juce::MemoryInputStream (text.toRawUTF8(), text.getNumBytesAsUTF8(), true), 6, type + ".json", juce::Time::getCurrentTime());
     int gone = 0;
     for (auto& name : edits::filesFor (d, w.tracks))
         if (const auto f = fileFor (name); f.existsAsFile())
@@ -55,18 +61,17 @@ juce::Result rackFile::write (const File& target, const Document& d, const Strin
     return temp.overwriteTargetFileWithTemporary() ? juce::Result::ok() : juce::Result::fail ("The preset cannot be written");
 }
 
-juce::Result rackFile::read (const File& file, const File& folder, StoredProject& out)
+static juce::Result unpack (const String& type, const juce::Result& failed, String (*in) (const Document&), const File& file, const File& folder, StoredProject& out)
 {
     juce::ZipFile zip (file);
-    const auto failed = juce::Result::fail ("This is not a preset of a NeuroRack, or it is damaged");
-    const auto index = zip.getIndexOfFileName ("rack.json");
+    const auto index = zip.getIndexOfFileName (type + ".json");
     if (index < 0 || zip.getEntry (index)->uncompressedSize > 64 * 1024 * 1024)
         return failed;
-    const std::unique_ptr<juce::InputStream> in (zip.createStreamForEntry (index));
-    const auto v = in != nullptr ? juce::JSON::parse (in->readEntireStreamAsString()) : juce::var();
+    const std::unique_ptr<juce::InputStream> text (zip.createStreamForEntry (index));
+    const auto v = text != nullptr ? juce::JSON::parse (text->readEntireStreamAsString()) : juce::var();
     if ((int) v["version"] > protocolVersion)
         return juce::Result::fail ("This preset was made with a newer TORCH");
-    if (! v.isObject() || ! Document::fromVar (v["entities"], out.doc) || rackIn (out.doc).isEmpty())
+    if (! v.isObject() || ! Document::fromVar (v["entities"], out.doc) || in (out.doc).isEmpty())
         return failed;
     out.file = file;
     out.files.clear();
@@ -89,6 +94,32 @@ juce::Result rackFile::read (const File& file, const File& folder, StoredProject
         out.files[name] = to;
     }
     return juce::Result::ok();
+}
+
+juce::Result rackFile::write (const File& target, const Document& d, const String& rackId, const std::function<File (const String&)>& fileFor, int* missing)
+{
+    auto* rack = d.find (rackId);
+    if (rack == nullptr || ! routing::isRack (*rack))
+        return juce::Result::fail ("This is not a NeuroRack");
+    return pack ("rack", target, d, rackId, fileFor, missing);
+}
+
+juce::Result rackFile::read (const File& file, const File& folder, StoredProject& out)
+{
+    return unpack ("rack", juce::Result::fail ("This is not a preset of a NeuroRack, or it is damaged"), rackIn, file, folder, out);
+}
+
+juce::Result trackFile::write (const File& target, const Document& d, const String& trackId, const std::function<File (const String&)>& fileFor, int* missing)
+{
+    auto* t = d.find (trackId);
+    if (t == nullptr || t->type != "track" || trackId == Document::masterId || t->str ("kind") == "folder" || pads::isPad (d, trackId))
+        return juce::Result::fail ("Only a single track can be a template");
+    return pack ("track", target, d, trackId, fileFor, missing);
+}
+
+juce::Result trackFile::read (const File& file, const File& folder, StoredProject& out)
+{
+    return unpack ("track", juce::Result::fail ("This is not a template of a track, or it is damaged"), trackIn, file, folder, out);
 }
 
 Changes edits::intoRack (const Document& here, const Changes& added, const String& rackId)

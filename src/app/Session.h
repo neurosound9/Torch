@@ -802,8 +802,21 @@ public:
     /** The window with the pads of a rack. */
     std::function<void (const juce::String& rackId)> openPads;
     void importFiles (const juce::Array<juce::File>&, const juce::String& trackId, double beat);
-    void importAudio (const juce::Array<juce::File>&, juce::String trackId, double beat);
-    void importProject (const juce::File&);
+    /** For whoever wants to know when something has been brought in. */
+    struct Arrival
+    {
+        juce::String step;                                              ///< one step for undo together with others of this name
+        std::function<void (const juce::String& trouble, const juce::StringArray& notes)> done;    ///< instead of a window with the notes
+    };
+    /** "bpm": the tempo they were made for, if they are to follow the song. */
+    void importAudio (const juce::Array<juce::File>&, juce::String trackId, double beat, double bpm = 0, Arrival = {});
+    void importProject (const juce::File&, Arrival = {});
+
+    /** Templates: a track with its instrument, effects and settings, but without its clips. Projects of other programs work as well. */
+    juce::File templateFolder() const;
+    juce::Array<juce::File> templates() const;
+    juce::Result saveTemplate (const juce::String& trackId, const juce::File& to);
+    void loadTemplate (const juce::File&, Arrival);
     /** Takes tracks over from another TORCH project, with their files. */
     void takeOver (std::shared_ptr<nd::StoredProject>, const nd::edits::Wishes&);
     /** What this project was here just before the session of now took the place of it. Nothing without such a state. */
@@ -1391,9 +1404,11 @@ private:
     mutable bool knowsMovements = false;
     nd::ImportedProject::Insert insertFor (const nd::ImportedProject::Plugin&);
     std::unique_ptr<juce::PluginDescription> successorOf (const nd::ImportedProject::Plugin&) const;     ///< the VST3 of a plugin in another form
-    void addImported (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack);
+    void addImported (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack, Arrival = {});
+    /** The files of something that was unpacked into this folder become shared ones. "done" gets their names here. */
+    void shareUnpacked (std::shared_ptr<nd::StoredProject>, std::shared_ptr<juce::File> folder, const juce::String& title, std::function<void (const std::map<juce::String, juce::String>&)> done);
     void connectImported (const nd::ImportedProject::Places&);
-    void carryOver (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack);
+    void carryOver (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack, Arrival = {});
     static void showReport (const juce::String& title, const juce::String& text, const juce::StringArray& lines);
     juce::ThreadPool importers { juce::jlimit (1, 6, juce::SystemStats::getNumCpus() - 1) };
 

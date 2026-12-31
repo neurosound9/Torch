@@ -14,6 +14,18 @@ juce::Result read (const juce::File&, const juce::File& folder, StoredProject&);
 String rackIn (const Document&);
 }
 
+/** A template of a track: one file with its plugins, their settings, its place in the mix and, for a NeuroRack, its pads. Without its clips. */
+namespace nd::trackFile
+{
+constexpr const char* extension = ".torchtrack";
+
+juce::Result write (const juce::File& target, const Document&, const String& trackId, const std::function<juce::File (const String&)>& fileFor, int* missing = nullptr);
+/** Its files go into this folder, as above. */
+juce::Result read (const juce::File&, const juce::File& folder, StoredProject&);
+/** The track in it, or nothing. */
+String trackIn (const Document&);
+}
+
 namespace nd::edits
 {
 /** "added" would bring a new rack. Instead its pads and effects take the place of those of the rack that is there. The rack keeps its fader,

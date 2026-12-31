@@ -71,17 +71,25 @@ struct Desk
     virtual bool splitToMono (const std::vector<String>&)   { return false; }
     /** The notes of clips, onto a grid of this many beats. */
     virtual void quantise (const std::set<String>& /*clips*/, double /*grid*/) {}
-    struct Render { juce::Range<double> beats; String format; bool plugins = true; };
-    /** Into the folder for renders. Says what went wrong, or nothing. */
+    struct Render { juce::Range<double> beats; String format; bool plugins = true; std::vector<String> tracks; };
+    /** Into the folder for renders: the mix, or a file for each of the tracks. It goes on after this. Says what went wrong, or nothing. */
     virtual String render (const Render&)                   { return "it can't be rendered here"; }
     virtual void chat (const String&)                       {}
     /** Something that a tool has begun still goes on, such as loading sounds. */
     virtual bool isBusy() const                             { return false; }
-    /** What went wrong with it after the tool had answered. Asking takes it away. */
-    virtual String takeTrouble()                            { return {}; }
+    /** What came of it after the tool had answered. Asking takes it away. */
+    struct After { String trouble, news; };
+    virtual After takeAfter()                               { return {}; }
     /** Files of this computer onto the pads of a NeuroRack. It goes on for a while after this, see isBusy(). Says what went wrong, or nothing. */
     struct PadFile { int note = 0; juce::File file; bool chokes = false; };
     virtual String loadPads (const String& /*rack*/, const std::vector<PadFile>&)  { return "sounds can't be loaded here"; }
+
+    /** Tracks with an instrument, effects and settings that somebody has kept. Each of these goes on after it, and says what went wrong, or nothing. */
+    virtual juce::StringArray templates() const             { return {}; }
+    virtual String addTemplate (const String& /*one of them*/, const String& /*name of the track, or nothing*/)    { return "there are no templates here"; }
+    virtual String saveTemplate (const String& /*track*/, const String& /*name*/)       { return "templates can't be kept here"; }
+    /** Onto an audio track, or a new one without it. "bpm": the tempo it was made for, if it is to follow the song. */
+    virtual String addAudio (const juce::File&, const String& /*track*/, double /*beat*/, double /*bpm*/)  { return "audio can't be added here"; }
 
     /** The other projects on this computer, the last one first. */
     struct Project { String title, when; juce::File file; };
@@ -95,6 +103,8 @@ var tools (const Desk&, bool otherProjects = false);
 bool isTool (const String& name);
 /** Does it. The answer is for the model; it begins with "ERROR" if nothing was done. */
 String run (Desk&, const String& tool, const var& arguments);
+/** The answer once the desk is not busy any more. */
+String answerAfter (Desk&, const String& answer);
 
 /** Where a knob shows this, from 0 to 1: "-18", "1.2 kHz" or "Saw". Nothing if it never does, or not nearly. */
 std::optional<double> placeFor (const String& wanted, const std::function<String (double)>& textAt);

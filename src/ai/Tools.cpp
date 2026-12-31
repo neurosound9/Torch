@@ -102,6 +102,15 @@ bool hasWord (const String& name, const String& plainWord)
     return false;
 }
 
+/** A file on this computer. Nothing is fetched from another one by its name. */
+juce::File fileFor (const String& text)
+{
+    const auto path = text.trim().unquoted();
+    if (! juce::File::isAbsolutePath (path) || path.startsWith ("\\\\") || path.startsWith ("//"))
+        refuse ("say the whole path of a file on this computer, such as D:\\Kit\\kick.wav, not \"" + path + "\"");
+    return juce::File (path);
+}
+
 /** The best fit for a name among many, or -1: the same, then the beginning, then all its words.
     With "wholeWords" nothing fits by chance, in the middle of a word: for names that somebody may ask for although they are not there. */
 int bestFit (const String& wanted, const juce::StringArray& names, bool wholeWords = false)
@@ -1202,10 +1211,10 @@ String loadPads (Desk& desk, const Arguments& a)
         if (p.trim().isEmpty())
             continue;
         const auto path = p.fromFirstOccurrenceOf ("=", false, false).trim().unquoted().trimCharactersAtEnd ("; ");
-        if (! p.containsChar ('=') || ! juce::File::isAbsolutePath (path) || path.startsWith ("\\\\") || path.startsWith ("//"))
-            refuse ("say the note and the whole path of a file on this computer, such as C2=D:\\Kit\\kick.wav, not \"" + p.trim() + "\"");
+        if (! p.containsChar ('='))
+            refuse ("say the note and the file, such as C2=D:\\Kit\\kick.wav, not \"" + p.trim() + "\"");
         const auto note = noteFor (p.upToFirstOccurrenceOf ("=", false, false));
-        sounds[note] = { note, juce::File (path), chokes.count (note) != 0 };
+        sounds[note] = { note, fileFor (path), chokes.count (note) != 0 };
     }
     if (sounds.empty())
         refuse ("say which sounds");
@@ -1483,6 +1492,54 @@ String selectTracks (Desk& desk, const Arguments& a)
     return "OK, selected " + list (d, tracks) + (from ? ", bars " + barText (d, beatOf (d, *from)) + " to " + barText (d, beatOf (d, *to)) : String());
 }
 
+String templatesText (const juce::StringArray& all)
+{
+    return all.isEmpty() ? String ("there are none yet. save_template keeps a track as one") : all.joinIntoString (", ", 0, 200);
+}
+
+String addTemplate (Desk& desk, const Arguments& a)
+{
+    const auto all = desk.templates();
+    const auto wanted = a.text ("template");
+    if (wanted.isEmpty())
+        return "Templates: " + templatesText (all);
+    const auto fit = bestFit (wanted, all, true);
+    if (fit < 0)
+        refuse ("there is no template \"" + wanted + "\". Templates: " + templatesText (all));
+    if (const auto problem = desk.addTemplate (all[fit], a.text ("name")); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, template " + all[fit];
+}
+
+String saveTemplate (Desk& desk, const Arguments& a)
+{
+    const auto track = trackFor (desk, a.text ("track"));
+    const auto name = a.text ("name").isNotEmpty() ? a.text ("name") : desk.doc().find (track)->str ("name");
+    if (const auto problem = desk.saveTemplate (track, name); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, " + quoted (desk.doc(), track) + " is kept as the template \"" + name + "\"";
+}
+
+String addAudio (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto file = fileFor (a.text ("file"));
+    String track;
+    if (a.has ("track"))
+    {
+        track = trackFor (desk, a.text ("track"));
+        if (d.find (track)->str ("kind") != "audio")
+            refuse (quoted (d, track) + " is not an audio track. Without track it gets one of its own");
+    }
+    const auto bpm = a.number ("bpm").value_or (0);
+    if (bpm != 0 && (bpm < 20 || bpm > 400))
+        refuse ("bpm is from 20 to 400");
+    const auto start = beatOf (d, a.number ("bar").value_or (1));
+    if (const auto problem = desk.addAudio (file, track, start, bpm); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, " + file.getFileName() + " at bar " + barText (d, start);
+}
+
 String render (Desk& desk, const Arguments& a)
 {
     const auto& d = desk.doc();
@@ -1500,10 +1557,12 @@ String render (Desk& desk, const Arguments& a)
         r.beats = { beatOf (d, *from), beatOf (d, *to) };
     }
     r.plugins = a.flag ("plugins").value_or (true);
+    if (a.has ("tracks"))
+        r.tracks = tracksFor (desk, a.raw ("tracks"));
     const auto problem = desk.render (r);
     if (problem.isNotEmpty())
         refuse (problem);
-    return "OK, rendering " + r.format.toUpperCase() + (r.plugins ? "" : " without plugins") + " into the folder Renders of the project";
+    return "OK, " + r.format.toUpperCase() + (r.plugins ? "" : " without plugins") + " in the folder Renders of the project";
 }
 
 String find (Desk& desk, const Arguments& a)
@@ -1695,8 +1754,12 @@ const std::vector<Tool>& all()
             { "points", "string", "beat=value: \"1=40, 4=110\". 0 to 127, bend -100 to 100", true }, { "glide", "boolean", "" } }, writeController },
         { "marker", "Adds or deletes a marker.", { { "action", "string", "", true, { "add", "delete" } }, { "name", "string", "" }, { "bar", "number", "" } }, marker },
         { "look_at_track", "Tells the clips, plugins with their knobs, and sends of a track.", { track }, [] (Desk& d, const Arguments& a) { return look (d, a); } },
-        { "render", "Renders the song or some bars of it into an audio file at once.",
-          { { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "format", "string", "", false, { "wav", "flac", "mp3" } }, { "plugins", "boolean", "false: without effects" } }, render },
+        { "add_template", "Adds a track from a template, with its instrument loaded. Without template it lists them.", { { "template", "string", "" }, { "name", "string", "of the new track" } }, addTemplate },
+        { "save_template", "Keeps a track with its plugins as a template.", { track, { "name", "string", "" } }, saveTemplate },
+        { "add_audio", "Puts a sound file of this computer into the song.",
+          { { "file", "string", "whole path", true }, { "bar", "number", "" }, { "track", "string", "an audio track; without it a new one" }, { "bpm", "number", "of a loop, to follow the song" } }, addAudio },
+        { "render", "Renders the song or some bars of it into an audio file, and tells how loud it is.",
+          { { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "format", "string", "", false, { "wav", "flac", "mp3" } }, { "plugins", "boolean", "false: without effects" }, { "tracks", "string", "names or all: a file for each instead of the mix" } }, render },
         { "chat", "Writes a message to the other people in the session.", { { "text", "string", "", true } },
           [] (Desk& d, const Arguments& a) { if (! a.has ("text")) refuse ("say the text"); d.chat (a.text ("text")); return String ("OK, sent to the chat"); } },
         { "find", "Tells where something is in the program: buttons, windows, menus, keys. For questions such as \"where is ...?\".",
@@ -1722,6 +1785,14 @@ var object (std::initializer_list<std::pair<const char*, var>> values)
 bool isTool (const String& name)
 {
     return std::any_of (all().begin(), all().end(), [&] (auto& t) { return name == t.name; });
+}
+
+String answerAfter (Desk& desk, const String& answer)
+{
+    const auto a = desk.takeAfter();
+    if (a.trouble.isNotEmpty())
+        return "ERROR: " + a.trouble + (a.news.isNotEmpty() ? "\n" + a.news : String());
+    return a.news.isNotEmpty() ? answer + "\n" + a.news : answer;
 }
 
 var tools (const Desk& desk, bool otherProjects)

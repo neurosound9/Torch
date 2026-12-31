@@ -99,6 +99,9 @@ private:
     String withWhatWasAsked (const String& text);
     void next();
     void answered (int status, const String& body);
+    /** The calls of the answer, from this one on. Each waits until the one before has really ended. */
+    void carryOut (size_t call);
+    void carriedOut (size_t call, const String& result);
     void finish();
     void problem (const String&, Line::Help = Line::Help::none);
     void say (Line::Kind, const String&);
@@ -127,6 +130,7 @@ private:
     bool withoutThinking = false;               ///< some models of OpenAI want tools and thinking only apart
     juce::File file;
     int rounds = 0;
+    int requests = 0;                           ///< so far, to know whether this is still the same one
     bool answersBack = false;                   ///< this request answers a question of the model
     bool acted = false, pushed = false;         ///< it has used a tool; it was told to stop asking
     Answer answer;

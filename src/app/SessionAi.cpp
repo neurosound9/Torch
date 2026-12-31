@@ -1,7 +1,7 @@
 #include "Session.h"
 #include "../core/Pads.h"
 #include "../core/Routing.h"
-#include "../net/StoredProject.h"
+#include "../net/RackFile.h"
 
 using namespace juce;
 using namespace nd;
@@ -167,12 +167,40 @@ struct Session::Desk : ai::Desk
         const auto places = s.folder().renders();
         places.createDirectory();
         const auto title = File::createLegalFileName (s.projectTitle().isNotEmpty() ? s.projectTitle() : String ("Song"));
-        o.items.push_back ({ {}, "The mix", places.getNonexistentChildFile (title, o.finish.extension()) });
-        return s.startRender (std::move (o), [session = &s] (auto& results)
+        if (r.tracks.empty())
+            o.items.push_back ({ {}, "The mix", places.getNonexistentChildFile (title, o.finish.extension()) });
+        std::set<File> taken;
+        for (auto& id : r.tracks)
+            if (auto* t = doc().find (id))
+            {
+                const auto name = title + " - " + File::createLegalFileName (t->str ("name"));
+                auto file = places.getNonexistentChildFile (name, o.finish.extension());
+                for (int n = 2; ! taken.insert (file).second; ++n)      // two tracks can have the same name
+                    file = places.getNonexistentChildFile (name + " " + String (n), o.finish.extension());
+                o.items.push_back ({ id, t->str ("name"), file });
+            }
+        const auto problem = s.startRender (std::move (o), [session = &s, l = loading] (auto& results)
         {
+            StringArray wrong;
             for (auto& x : results)
+            {
                 session->showMessage (x.error.isEmpty() ? "RENDERED: " + x.file.getFileName() : "NOT RENDERED: " + x.error.toUpperCase());
+                auto& m = x.measured;
+                if (x.error.isEmpty())
+                    l->news.add (x.file.getFullPathName() + ": " + String (m.seconds, 1) + " s"
+                                 + (m.peak <= finish::silence ? String (", SILENT") : ", " + String (m.loudness, 1) + " LUFS, true peak " + String (m.truePeak, 1) + " dB" + (x.clipped ? ", CLIPPED" : "")));
+                else
+                    wrong.add (x.name + ": " + x.error);
+            }
+            l->rendering = false;
+            l->end (wrong.joinIntoString ("; "));
         });
+        if (problem.isEmpty())
+        {
+            ++loading->left;
+            loading->rendering = true;
+        }
+        return problem;
     }
 
     void chat (const String& text) override             { s.client().say (text); }
@@ -193,17 +221,140 @@ struct Session::Desk : ai::Desk
         ++loading->left;
         s.soundsOntoPads (rack, all, step, [l = loading] (StringArray missing)
         {
-            --l->left;
-            if (! missing.isEmpty())
-                l->trouble = "these could not be loaded: " + missing.joinIntoString (", ");
+            l->end (missing.isEmpty() ? String() : "these could not be loaded: " + missing.joinIntoString (", "));
         });
         return {};
     }
 
-    struct Loading { int left = 0; String trouble; };
-    const std::shared_ptr<Loading> loading = std::make_shared<Loading>();       ///< the files may take longer than this lives
-    bool isBusy() const override                        { return loading->left > 0; }
-    String takeTrouble() override                       { return std::exchange (loading->trouble, String()); }
+    StringArray templates() const override
+    {
+        StringArray out;
+        for (auto& f : s.templates())
+            out.add (nameOf (f));
+        return out;
+    }
+
+    String addTemplate (const String& name, const String& trackName) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        for (auto& f : s.templates())
+            if (nameOf (f) == name)
+            {
+                std::set<String> before;
+                for (auto* t : doc().tracks())
+                    before.insert (t->id);
+                ++loading->left;
+                s.loadTemplate (f, { step, [l = loading, session = WeakReference<Session> (&s), before, trackName, key = step] (const String& trouble, const StringArray& notes)
+                {
+                    if (session == nullptr || trouble.isNotEmpty())
+                        return l->end (trouble);
+                    StringArray made;
+                    for (auto* t : session->doc().tracks())
+                        if (before.count (t->id) == 0 && ! pads::isPad (session->doc(), t->id))
+                        {
+                            const bool rename = made.isEmpty() && trackName.isNotEmpty();
+                            StringArray with;
+                            for (auto* x : session->doc().insertsOf (t->id))
+                                with.add (effectName (x->str ("effect")));
+                            made.add ("\"" + (rename ? trackName : t->str ("name")) + "\"" + (with.isEmpty() ? String() : " with " + with.joinIntoString (", ")));
+                        }
+                    if (trackName.isNotEmpty())
+                        for (auto* t : session->doc().tracks())
+                            if (before.count (t->id) == 0 && ! pads::isPad (session->doc(), t->id))
+                            {
+                                session->perform ({ Change::set (t->id, { { "name", trackName } }) }, key);
+                                break;
+                            }
+                    if (made.isEmpty())
+                        return l->end ("there was no track in it");
+                    l->news.add ("Added " + made.joinIntoString ("; "));
+                    l->news.addArray (notes);
+                    l->end ({});
+                } });
+                return {};
+            }
+        return "there is no template " + name;
+    }
+
+    String saveTemplate (const String& track, const String& name) override
+    {
+        const auto file = s.templateFolder().getChildFile (File::createLegalFileName (name) + trackFile::extension);
+        if (file.exists())
+            return "there is already a template with this name. Take another one";
+        const auto r = s.saveTemplate (track, file);
+        return r.failed() ? r.getErrorMessage() : String();
+    }
+
+    String addAudio (const File& file, const String& track, double beat, double bpm) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        if (! file.existsAsFile())
+            return "there is no file " + file.getFullPathName();
+        if (! Session::isSound (file))
+            return file.getFileName() + " is no sound. WAV, AIFF, FLAC, OGG and MP3 work";
+        std::set<String> before;
+        for (auto& [id, e] : doc().all())
+            if (e.type == "audio")
+                before.insert (id);
+        ++loading->left;
+        s.importAudio ({ file }, track, beat, bpm, { step, [l = loading, session = WeakReference<Session> (&s), before] (const String& trouble, const StringArray&)
+        {
+            if (session != nullptr && trouble.isEmpty())
+                for (auto& [id, e] : session->doc().all())
+                    if (e.type == "audio" && before.count (id) == 0)
+                    {
+                        auto& d = session->doc();
+                        auto* list = d.find (e.parent());
+                        auto* t = list != nullptr ? d.find (list->parent()) : nullptr;
+                        l->news.add ("It is " + String (e.num ("source"), 2) + " s long" + (t != nullptr ? ", on \"" + t->str ("name") + "\"" : String())
+                                     + (e.flag ("warp") ? ", and follows the tempo, made for " + String (e.num ("tempo"), 1) + " BPM" : String()));
+                    }
+            l->end (trouble);
+        } });
+        return {};
+    }
+
+    /** What still goes on. Files may take longer than this object lives. */
+    struct Loading
+    {
+        int left = 0;
+        bool rendering = false;
+        String trouble;
+        StringArray news;
+        void end (const String& wrong)
+        {
+            --left;
+            if (wrong.isNotEmpty())
+                trouble = wrong;
+        }
+    };
+    const std::shared_ptr<Loading> loading = std::make_shared<Loading>();
+
+    bool isBusy() const override
+    {
+        // the person can stop a render, and then nobody tells
+        if (loading->rendering && s.rendering == nullptr)
+        {
+            loading->rendering = false;
+            loading->end ("the render was stopped");
+        }
+        return loading->left > 0;
+    }
+
+    After takeAfter() override
+    {
+        After a { loading->trouble, loading->news.joinIntoString ("\n") };
+        loading->trouble.clear();
+        loading->news.clear();
+        return a;
+    }
+
+    String nameOf (const File& f) const
+    {
+        return f.getRelativePathFrom (s.templateFolder()).replaceCharacter ('\\', '/').upToLastOccurrenceOf (".", false, false);
+    }
 
     std::vector<Project> projects() const override
     {
