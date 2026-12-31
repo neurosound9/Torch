@@ -1,7 +1,8 @@
 #include "Session.h"
+#include "../core/Freeze.h"
 #include "../core/Pads.h"
 #include "../core/Routing.h"
-#include "../net/StoredProject.h"
+#include "../net/RackFile.h"
 
 using namespace juce;
 using namespace nd;
@@ -11,10 +12,24 @@ struct Session::Desk : ai::Desk
 {
     explicit Desk (Session& x) : s (x) {}
     Session& s;
+    String step;                                        ///< everything during one request is one step for undo
 
-    void begin() override                               { s.aiStep = "ai " + newId(); }
+    void begin() override                               { step = "ai " + newId(); }
     const Document& doc() const override                { return s.doc(); }
-    void perform (Changes c) override                   { s.perform (std::move (c), s.aiStep); }
+    String perform (Changes c) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        if (const auto why = whyFrozen (freeze::frozenTrackOf (doc(), c)); why.isNotEmpty())
+            return why;
+        s.perform (std::move (c), step);
+        return {};
+    }
+    String whyFrozen (const String& track) const
+    {
+        auto* t = doc().find (track);
+        return t != nullptr && t->flag ("freeze") ? "\"" + t->str ("name") + "\" is frozen, so nothing was changed. It has to be unfrozen first" : String();
+    }
     void undo() override                                { s.undo(); begin(); }
 
     Now now() const override
@@ -54,7 +69,7 @@ struct Session::Desk : ai::Desk
             if (e.instrument)                       // the old effects only play on in projects that have them
                 out.push_back ({ e.id, e.name });
         for (auto& i : s.library().all())
-            out.push_back ({ i.ref.toString(), i.ref.name });
+            out.push_back ({ i.ref.toString(), i.ref.name, i.maker, i.kind });
         return out;
     }
 
@@ -128,7 +143,13 @@ struct Session::Desk : ai::Desk
         return true;
     }
 
-    void freeze (const std::vector<String>& tracks, bool on) override      { s.setFrozen (tracks, on); }
+    String freeze (const std::vector<String>& tracks, bool on) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        s.setFrozen (tracks, on);
+        return {};
+    }
     void hide (const std::vector<String>& tracks, bool on) override
     {
         for (auto& t : tracks)
@@ -137,20 +158,23 @@ struct Session::Desk : ai::Desk
         s.viewChanged();
     }
 
-    bool splitToMono (const std::vector<String>& tracks) override
+    String splitToMono (const std::vector<String>& tracks) override
     {
+        if (s.mayNot())
+            return "this person may only listen";
         const bool any = std::any_of (tracks.begin(), tracks.end(), [this] (auto& t) { return s.isStereo (t); });
-        if (any)
-            s.splitToMono (tracks);
-        return any;
+        if (! any)
+            return "there is no stereo audio there";
+        s.splitToMono (tracks);
+        return {};
     }
 
-    void quantise (const std::set<String>& clips, double grid) override
+    String quantise (const std::set<String>& clips, double grid) override
     {
         auto q = s.quantiseSettings();
         if (grid > 0)
             q.step = grid;
-        perform (midi::quantise (doc(), midi::notesIn (doc(), clips), q));
+        return perform (midi::quantise (doc(), midi::notesIn (doc(), clips), q));
     }
 
     String render (const Render& r) override
@@ -166,15 +190,200 @@ struct Session::Desk : ai::Desk
         const auto places = s.folder().renders();
         places.createDirectory();
         const auto title = File::createLegalFileName (s.projectTitle().isNotEmpty() ? s.projectTitle() : String ("Song"));
-        o.items.push_back ({ {}, "The mix", places.getNonexistentChildFile (title, o.finish.extension()) });
-        return s.startRender (std::move (o), [session = &s] (auto& results)
+        if (r.tracks.empty())
+            o.items.push_back ({ {}, "The mix", places.getNonexistentChildFile (title, o.finish.extension()) });
+        std::set<File> taken;
+        for (auto& id : r.tracks)
+            if (auto* t = doc().find (id))
+            {
+                const auto name = title + " - " + File::createLegalFileName (t->str ("name"));
+                auto file = places.getNonexistentChildFile (name, o.finish.extension());
+                for (int n = 2; ! taken.insert (file).second; ++n)      // two tracks can have the same name
+                    file = places.getNonexistentChildFile (name + " " + String (n), o.finish.extension());
+                o.items.push_back ({ id, t->str ("name"), file });
+            }
+        const auto problem = s.startRender (std::move (o), [session = &s, l = loading] (auto& results)
         {
+            StringArray wrong;
             for (auto& x : results)
+            {
                 session->showMessage (x.error.isEmpty() ? "RENDERED: " + x.file.getFileName() : "NOT RENDERED: " + x.error.toUpperCase());
+                auto& m = x.measured;
+                if (x.error.isEmpty())
+                    l->news.add (x.file.getFullPathName() + ": " + String (m.seconds, 1) + " s"
+                                 + (m.peak <= finish::silence ? String (", SILENT") : ", " + String (m.loudness, 1) + " LUFS, true peak " + String (m.truePeak, 1) + " dB" + (x.clipped ? ", CLIPPED" : "")));
+                else
+                    wrong.add (x.name + ": " + x.error);
+            }
+            l->rendering = false;
+            l->end (wrong.joinIntoString ("; "));
         });
+        if (problem.isEmpty())
+        {
+            ++loading->left;
+            loading->rendering = true;
+        }
+        return problem;
     }
 
     void chat (const String& text) override             { s.client().say (text); }
+
+    String loadPads (const String& rack, const std::vector<PadFile>& sounds) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        if (const auto why = whyFrozen (rack); why.isNotEmpty())
+            return why;
+        std::vector<Session::PadFile> all;
+        for (auto& x : sounds)
+        {
+            if (! x.file.existsAsFile())
+                return "there is no file " + x.file.getFullPathName();
+            if (! Session::isSound (x.file))
+                return x.file.getFileName() + " is no sound. WAV, AIFF, FLAC, OGG and MP3 work";
+            all.push_back ({ x.note, x.file, x.chokes });
+        }
+        ++loading->left;
+        s.soundsOntoPads (rack, all, step, [l = loading] (StringArray missing)
+        {
+            l->end (missing.isEmpty() ? String() : "these could not be loaded: " + missing.joinIntoString (", "));
+        });
+        return {};
+    }
+
+    StringArray templates() const override
+    {
+        StringArray out;
+        for (auto& f : s.templates())
+            out.add (nameOf (f));
+        return out;
+    }
+
+    String addTemplate (const String& name, const String& trackName) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        for (auto& f : s.templates())
+            if (nameOf (f) == name)
+            {
+                std::set<String> before;
+                for (auto* t : doc().tracks())
+                    before.insert (t->id);
+                ++loading->left;
+                s.loadTemplate (f, { step, [l = loading, session = WeakReference<Session> (&s), before, trackName, key = step] (const String& trouble, const StringArray& notes)
+                {
+                    if (session == nullptr || trouble.isNotEmpty())
+                        return l->end (trouble);
+                    StringArray made;
+                    for (auto* t : session->doc().tracks())
+                        if (before.count (t->id) == 0 && ! pads::isPad (session->doc(), t->id))
+                        {
+                            const bool rename = made.isEmpty() && trackName.isNotEmpty();
+                            StringArray with;
+                            for (auto* x : session->doc().insertsOf (t->id))
+                                with.add (effectName (x->str ("effect")));
+                            made.add ("\"" + (rename ? trackName : t->str ("name")) + "\"" + (with.isEmpty() ? String() : " with " + with.joinIntoString (", ")));
+                        }
+                    if (trackName.isNotEmpty())
+                        for (auto* t : session->doc().tracks())
+                            if (before.count (t->id) == 0 && ! pads::isPad (session->doc(), t->id))
+                            {
+                                session->perform ({ Change::set (t->id, { { "name", trackName } }) }, key);
+                                break;
+                            }
+                    if (made.isEmpty())
+                        return l->end ("there was no track in it");
+                    l->news.add ("Added " + made.joinIntoString ("; "));
+                    l->news.addArray (notes);
+                    l->end ({});
+                } });
+                return {};
+            }
+        return "there is no template " + name;
+    }
+
+    String saveTemplate (const String& track, const String& name) override
+    {
+        const auto file = s.templateFolder().getChildFile (File::createLegalFileName (name) + trackFile::extension);
+        if (file.exists())
+            return "there is already a template with this name. Take another one";
+        const auto r = s.saveTemplate (track, file);
+        return r.failed() ? r.getErrorMessage() : String();
+    }
+
+    String addAudio (const File& file, const String& track, double beat, double bpm) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        if (const auto why = whyFrozen (track); why.isNotEmpty())
+            return why;                 // before the file is copied and goes to the others
+        if (! file.existsAsFile())
+            return "there is no file " + file.getFullPathName();
+        if (! Session::isSound (file))
+            return file.getFileName() + " is no sound. WAV, AIFF, FLAC, OGG and MP3 work";
+        std::set<String> before;
+        for (auto& [id, e] : doc().all())
+            if (e.type == "audio")
+                before.insert (id);
+        ++loading->left;
+        s.importAudio ({ file }, track, beat, bpm, { step, [l = loading, session = WeakReference<Session> (&s), before] (const String& trouble, const StringArray&)
+        {
+            bool there = false;
+            if (session != nullptr && trouble.isEmpty())
+                for (auto& [id, e] : session->doc().all())
+                    if (e.type == "audio" && before.count (id) == 0)
+                    {
+                        there = true;
+                        auto& d = session->doc();
+                        auto* list = d.find (e.parent());
+                        auto* t = list != nullptr ? d.find (list->parent()) : nullptr;
+                        l->news.add ("It is " + String (e.num ("source"), 2) + " s long" + (t != nullptr ? ", on \"" + t->str ("name") + "\"" : String())
+                                     + (e.flag ("warp") ? ", and follows the tempo, made for " + String (e.num ("tempo"), 1) + " BPM" : String()));
+                    }
+            l->end (trouble.isEmpty() && ! there ? String ("it could not be put there: the track was frozen or taken away in the meantime") : trouble);
+        } });
+        return {};
+    }
+
+    /** What still goes on. Files may take longer than this object lives. */
+    struct Loading
+    {
+        int left = 0;
+        bool rendering = false;
+        String trouble;
+        StringArray news;
+        void end (const String& wrong)
+        {
+            --left;
+            if (wrong.isNotEmpty())
+                trouble = wrong;
+        }
+    };
+    const std::shared_ptr<Loading> loading = std::make_shared<Loading>();
+
+    bool isBusy() const override
+    {
+        // the person can stop a render, and then nobody tells
+        if (loading->rendering && s.rendering == nullptr)
+        {
+            loading->rendering = false;
+            loading->end ("the render was stopped");
+        }
+        return loading->left > 0;
+    }
+
+    After takeAfter() override
+    {
+        After a { loading->trouble, loading->news.joinIntoString ("\n") };
+        loading->trouble.clear();
+        loading->news.clear();
+        return a;
+    }
+
+    String nameOf (const File& f) const
+    {
+        return f.getRelativePathFrom (s.templateFolder()).replaceCharacter ('\\', '/').upToLastOccurrenceOf (".", false, false);
+    }
 
     std::vector<Project> projects() const override
     {
@@ -218,6 +427,52 @@ void Session::startAssistant (const File& folder)
     helper->setSettings (a);
     if (shared->folder().isOpen())
         helper->setFile (assistantFile (shared->folder().root()));
+    if (settings.getBoolValue ("mcpOn"))
+        if (const auto error = startOutsideHelp(); error.isNotEmpty())
+            helper->tell (error);
+}
+
+String Session::startOutsideHelp()
+{
+    auto key = settings.getValue ("mcpKey");
+    if (key.isEmpty())
+    {
+        key = ai::Mcp::newKey();
+        settings.setValue ("mcpKey", key);
+        settings.saveIfNeeded();
+    }
+    outsideDesk = std::make_unique<Desk> (*this);
+    outside = std::make_unique<ai::Mcp> (*outsideDesk, key, ai::Mcp::usualPort, [this] (const String& answer) { helper->showDone (answer); });
+    if (outside->isRunning())
+        return {};
+    outside.reset();
+    return "Other programs can't control this TORCH: port " + String (ai::Mcp::usualPort) + " is taken, perhaps by a second TORCH.";
+}
+
+void Session::setOutsideHelp (bool on)
+{
+    outside.reset();
+    if (on)
+        if (const auto error = startOutsideHelp(); error.isNotEmpty())
+            helper->tell (error);
+    settings.setValue ("mcpOn", outside != nullptr);
+    settings.saveIfNeeded();
+}
+
+void Session::renewOutsideKey()
+{
+    outside.reset();                    // whoever is in with the old one is out
+    settings.setValue ("mcpKey", ai::Mcp::newKey());
+    setOutsideHelp (true);
+    if (outside != nullptr)
+        helper->tell ("There is a new key. The old one does not work any more: copy the command again.");
+}
+
+String Session::outsideHelpText() const
+{
+    if (outside == nullptr)
+        return {};
+    return "claude mcp add --transport http torch " + outside->address() + " --header \"Authorization: Bearer " + settings.getValue ("mcpKey") + "\"";
 }
 
 void Session::setAssistant (const ai::Assistant::Settings& a)

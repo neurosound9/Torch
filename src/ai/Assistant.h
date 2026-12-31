@@ -63,6 +63,9 @@ public:
     /** Something for the person that does not come from the model. */
     void tell (const String&, Line::Help = Line::Help::none);
 
+    /** What a tool answered, as a line. Also for tools that a program outside has used; nothing while this one is at work itself. */
+    void showDone (const String& answer);
+
     /** Asks the server what it has. "ready" gets the names, and which one is in use. */
     void findModels (std::function<void (juce::StringArray, String current)> ready);
     /** The button beside a line. */
@@ -96,9 +99,13 @@ private:
     String withWhatWasAsked (const String& text);
     void next();
     void answered (int status, const String& body);
+    /** The calls of the answer, from this one on. Each waits until the one before has really ended. */
+    void carryOut (size_t call);
+    void carriedOut (size_t call, const String& result);
     void finish();
     void problem (const String&, Line::Help = Line::Help::none);
     void say (Line::Kind, const String&);
+    void sayDone (const String& answer);
     String base() const;
     bool speaksClaude() const;
     juce::Array<var> messages() const;
@@ -123,6 +130,7 @@ private:
     bool withoutThinking = false;               ///< some models of OpenAI want tools and thinking only apart
     juce::File file;
     int rounds = 0;
+    int requests = 0;                           ///< so far, to know whether this is still the same one
     bool answersBack = false;                   ///< this request answers a question of the model
     bool acted = false, pushed = false;         ///< it has used a tool; it was told to stop asking
     Answer answer;

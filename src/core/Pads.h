@@ -45,6 +45,9 @@ Changes addPad (const Document&, const String& rackId, int note, const String& n
 Changes setSample (const Document&, const String& padId, const String& file, const String& soundName);
 /** Each of these files on a pad of its own, from this note on, where there is room. */
 Changes samplesToPads (const Document&, const String& rackId, int note, const std::vector<std::pair<String, String>>& filesAndNames);
+/** Each on the pad of its note, which is made if there is none. Those that choke cut each other off, such as an open and a closed hi-hat. */
+struct PadSound { int note = 0; String file, name; bool chokes = false; };
+Changes soundsOnPads (const Document&, const String& rackId, const std::vector<PadSound>&);
 /** To another note. The pad that is there comes here. */
 Changes movePad (const Document&, const String& padId, int note);
 /** With all it has, to a note of the same rack. The pad that is there makes way. */

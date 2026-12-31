@@ -1,0 +1,48 @@
+name: Windows
+
+# A ready TORCH.exe for trying out a branch. Under "Artifacts" of each run, for 14 days.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ai-mcp]
+    paths-ignore: ['docs/**', '**.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      # long paths break the build, so it is done in a short folder
+      - name: Configure
+        run: cmake -S . -B C:\tb
+      - name: Build
+        run: |
+          cmake --build C:\tb --config Release --parallel --target Torch TorchTests 2>&1 | Tee-Object C:\build.log
+          if ($LASTEXITCODE -ne 0) {
+            # the first errors where everybody can see them, without looking through the whole log
+            Select-String -Path C:\build.log -Pattern '(error [A-Z]+[0-9]+|error MSB|: error)' | Select-Object -ExpandProperty Line -Unique -First 8 | ForEach-Object { "::error::$_" }
+            exit 1
+          }
+      - name: Test the assistant and MCP
+        run: |
+          ctest --test-dir C:\tb -C Release --output-on-failure -R "^(assistant|mcp)$" 2>&1 | Tee-Object C:\test.log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path C:\test.log -Pattern 'FAILED .*Tests.cpp' | Select-Object -ExpandProperty Line -Unique -First 8 | ForEach-Object { "::error::$_" }
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TORCH-Windows-${{ github.ref_name }}
+          path: |
+            C:\tb\Torch_artefacts\Release\*.exe
+            C:\tb\Torch_artefacts\Release\*.dll
+          if-no-files-found: error
+          retention-days: 14

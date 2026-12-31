@@ -299,6 +299,22 @@ void Assistant::tell (const String& text, Line::Help help)
     said.back().help = help;
 }
 
+void Assistant::showDone (const String& result)
+{
+    if (busy)
+        return;
+    sayDone (result);
+    keep();
+}
+
+void Assistant::sayDone (const String& result)
+{
+    if (result.startsWith ("ERROR"))
+        say (Line::Kind::failed, trimmed (result.fromFirstOccurrenceOf (": ", false, false), 160));
+    else if (result.startsWith ("OK"))
+        say (Line::Kind::done, trimmed (result.upToFirstOccurrenceOf ("\n", false, false).fromFirstOccurrenceOf (", ", false, false), 160));
+}
+
 void Assistant::problem (const String& text, Line::Help help)
 {
     say (Line::Kind::problem, text);
@@ -405,6 +421,7 @@ void Assistant::ask (const String& text)
         return;
     say (Line::Kind::person, text.trim());
     busy = true;
+    ++requests;
     rounds = 0;
     acted = pushed = answersBack = false;
     desk.begin();
@@ -865,17 +882,30 @@ void Assistant::answered (int status, const String& body)
         message.getDynamicObject()->setProperty ("blocks", reader.blocks());
     conversation.push_back (message);
     acted = true;
-    for (auto& c : answer.calls)
-    {
-        const auto arguments = c.arguments.trim().isEmpty() ? object ({}) : juce::JSON::parse (c.arguments);
-        const auto result = c.name == "other_projects" && ! mayLookIntoOtherProjects() ? String ("ERROR: the person has not allowed other projects")
-                          : arguments.isObject() ? run (desk, c.name, arguments) : String ("ERROR: the arguments are no JSON object");
-        conversation.push_back (object ({ { "role", "tool" }, { "tool_call_id", c.id }, { "content", result } }));
-        if (result.startsWith ("ERROR"))
-            say (Line::Kind::failed, trimmed (result.fromFirstOccurrenceOf (": ", false, false), 160));
-        else if (result.startsWith ("OK"))
-            say (Line::Kind::done, trimmed (result.upToFirstOccurrenceOf ("\n", false, false).fromFirstOccurrenceOf (", ", false, false), 160));
-    }
-    next();
+    carryOut (0);
+}
+
+void Assistant::carryOut (size_t call)
+{
+    if (call >= answer.calls.size())
+        return next();
+    const auto c = answer.calls[call];
+    const auto arguments = c.arguments.trim().isEmpty() ? object ({}) : juce::JSON::parse (c.arguments);
+    carriedOut (call, c.name == "other_projects" && ! mayLookIntoOtherProjects() ? String ("ERROR: the person has not allowed other projects")
+                      : arguments.isObject() ? run (desk, c.name, arguments) : String ("ERROR: the arguments are no JSON object"));
+}
+
+void Assistant::carriedOut (size_t call, const String& result)
+{
+    if (desk.isBusy())
+        return juce::Timer::callAfterDelay (50, [weak = juce::WeakReference<Assistant> (this), request = requests, call, result]
+        {
+            if (weak != nullptr && weak->busy && weak->requests == request)
+                weak->carriedOut (call, result);
+        });
+    const auto text = answerAfter (desk, result);
+    conversation.push_back (object ({ { "role", "tool" }, { "tool_call_id", answer.calls[call].id }, { "content", text } }));
+    sayDone (text);
+    carryOut (call + 1);
 }
 } // namespace nd::ai

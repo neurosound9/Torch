@@ -10,6 +10,7 @@
 #include "../core/Draw.h"
 #include "../core/Edits.h"
 #include "../ai/Assistant.h"
+#include "../ai/Mcp.h"
 #include "../ai/Speech.h"
 #include "../core/ControlMap.h"
 #include "../core/Effects.h"
@@ -787,6 +788,10 @@ public:
     /** Says how many could not be taken, and why. */
     void tellUnread (const juce::Array<juce::File>&, const std::map<juce::String, nd::ImportedProject::Shared>&);
     void soundsToPads (const juce::String& rackId, int note, const juce::Array<juce::File>&);
+    /** Each of them onto the pad of its note. */
+    struct PadFile { int note = 0; juce::File file; bool chokes = false; };
+    void soundsOntoPads (const juce::String& rackId, const std::vector<PadFile>&, const juce::String& mergeKey = {},
+                         std::function<void (juce::StringArray notLoaded)> done = {});
     /** A preset of a NeuroRack, or a rack of Ableton Live. */
     static bool isRack (const juce::File&);
     /** Where the presets lie, on this computer. */
@@ -797,8 +802,21 @@ public:
     /** The window with the pads of a rack. */
     std::function<void (const juce::String& rackId)> openPads;
     void importFiles (const juce::Array<juce::File>&, const juce::String& trackId, double beat);
-    void importAudio (const juce::Array<juce::File>&, juce::String trackId, double beat);
-    void importProject (const juce::File&);
+    /** For whoever wants to know when something has been brought in. */
+    struct Arrival
+    {
+        juce::String step;                                              ///< one step for undo together with others of this name
+        std::function<void (const juce::String& trouble, const juce::StringArray& notes)> done;    ///< instead of a window with the notes
+    };
+    /** "bpm": the tempo they were made for, if they are to follow the song. */
+    void importAudio (const juce::Array<juce::File>&, juce::String trackId, double beat, double bpm = 0, Arrival = {});
+    void importProject (const juce::File&, Arrival = {});
+
+    /** Templates: a track with its instrument, effects and settings, but without its clips. Projects of other programs work as well. They are beside the project, or with the own projects. */
+    juce::File templateFolder();
+    juce::Array<juce::File> templates();
+    juce::Result saveTemplate (const juce::String& trackId, const juce::File& to);
+    void loadTemplate (const juce::File&, Arrival);
     /** Takes tracks over from another TORCH project, with their files. */
     void takeOver (std::shared_ptr<nd::StoredProject>, const nd::edits::Wishes&);
     /** What this project was here just before the session of now took the place of it. Nothing without such a state. */
@@ -900,6 +918,13 @@ public:
     nd::ai::Assistant& assistant()                  { return *helper; }
     nd::ai::Speech& speech()                        { return *ears; }
     void setAssistant (const nd::ai::Assistant::Settings&);
+    /** Lets programs on this computer, such as Claude Code, use the same tools. Off until somebody switches it on; it stays as it is for all projects. */
+    void setOutsideHelp (bool);
+    bool hasOutsideHelp() const                     { return outside != nullptr; }
+    /** The settings that such a program wants, with the key. Not for others. */
+    /** For when somebody has seen the old one. */
+    void renewOutsideKey();
+    juce::String outsideHelpText() const;
     /** The language somebody speaks to it: "ru", "en", "de", or empty for any. */
     juce::String spokenLanguage() const;
     /** Listens to the microphone of the voice chat, until it is called again or the person has finished. Then it asks. */
@@ -1339,8 +1364,10 @@ private:
     struct Desk;
     std::unique_ptr<nd::ai::Desk> desk;
     std::unique_ptr<nd::ai::Assistant> helper;
+    std::unique_ptr<nd::ai::Desk> outsideDesk;      ///< with steps for undo of its own
+    std::unique_ptr<nd::ai::Mcp> outside;
+    juce::String startOutsideHelp();                ///< what went wrong, or nothing
     std::unique_ptr<nd::ai::Speech> ears;
-    juce::String aiStep;                    ///< everything during one request is one step for undo
     bool talking = false;
     float talkLevel = 0;
     double lastListen = 0;
@@ -1379,9 +1406,11 @@ private:
     mutable bool knowsMovements = false;
     nd::ImportedProject::Insert insertFor (const nd::ImportedProject::Plugin&);
     std::unique_ptr<juce::PluginDescription> successorOf (const nd::ImportedProject::Plugin&) const;     ///< the VST3 of a plugin in another form
-    void addImported (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack);
+    void addImported (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack, Arrival = {});
+    /** The files of something that was unpacked into this folder become shared ones. "done" gets their names here. */
+    void shareUnpacked (std::shared_ptr<nd::StoredProject>, std::shared_ptr<juce::File> folder, const juce::String& title, std::function<void (const std::map<juce::String, juce::String>&)> done);
     void connectImported (const nd::ImportedProject::Places&);
-    void carryOver (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack);
+    void carryOver (std::shared_ptr<nd::ImportedProject>, const juce::String& program, const juce::String& rack, Arrival = {});
     static void showReport (const juce::String& title, const juce::String& text, const juce::StringArray& lines);
     juce::ThreadPool importers { juce::jlimit (1, 6, juce::SystemStats::getNumCpus() - 1) };
 

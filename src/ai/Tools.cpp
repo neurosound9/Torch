@@ -1,6 +1,7 @@
 #include "Tools.h"
 #include "Guide.h"
 #include "../core/Automation.h"
+#include "../core/Draw.h"
 #include "../core/Edits.h"
 #include "../core/Effects.h"
 #include "../core/Midi.h"
@@ -8,6 +9,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace nd::ai
 {
@@ -16,6 +18,13 @@ namespace
 /** Why something can't be done. */
 struct Refused { String why; };
 [[noreturn]] void refuse (const String& why)        { throw Refused { why }; }
+
+/** Every tool changes the song through this, so none of them says OK if it stayed as it was. */
+void change (Desk& desk, Changes c)
+{
+    if (const auto problem = desk.perform (std::move (c)); problem.isNotEmpty())
+        refuse (problem);
+}
 
 //============================================================================== arguments
 class Arguments
@@ -84,8 +93,40 @@ String plain (const String& s)
     return out;
 }
 
-/** The best fit for a name among many, or -1: the same, then the beginning, then all its words. */
-int bestFit (const String& wanted, const juce::StringArray& names)
+/** Where a word begins, all of this is in it, without looking at spaces and the like: "proq" is in "FabFilter Pro-Q 3", but "ssd" not in "bassdude". */
+bool hasWord (const String& name, const String& plainWord)
+{
+    if (plainWord.isEmpty())
+        return false;
+    juce::juce_wchar before = ' ';
+    for (int i = 0; i < name.length(); before = name[i++])
+    {
+        using CF = juce::CharacterFunctions;
+        const auto c = name[i];
+        const bool begins = CF::isLetterOrDigit (c) && (! CF::isLetterOrDigit (before) || CF::isDigit (c) != CF::isDigit (before) || (CF::isUpperCase (c) && ! CF::isUpperCase (before)));
+        if (begins && plain (name.substring (i)).startsWith (plainWord))
+            return true;
+    }
+    return false;
+}
+
+/** A file on this computer. Nothing is fetched from another one by its name. */
+juce::File fileFor (const String& text)
+{
+    const auto path = text.trim().unquoted();
+   #if JUCE_WINDOWS
+    const bool here = staysHere (path, true);
+   #else
+    const bool here = staysHere (path, false);
+   #endif
+    if (! here)
+        refuse ("say the whole path of a file on this computer, such as D:\\Kit\\kick.wav, without \"..\" in it, not \"" + path + "\"");
+    return juce::File (path);
+}
+
+/** The best fit for a name among many, or -1: the same, then the beginning, then all its words.
+    With "wholeWords" nothing fits by chance, in the middle of a word: for names that somebody may ask for although they are not there. */
+int bestFit (const String& wanted, const juce::StringArray& names, bool wholeWords = false)
 {
     const auto w = plain (wanted);
     if (w.isEmpty())
@@ -98,9 +139,9 @@ int bestFit (const String& wanted, const juce::StringArray& names)
         int score = 0;
         if (n == w)                             score = 4000;
         else if (n.startsWith (w))              score = 3000;
-        else if (n.contains (w))                score = 2000;
-        else if (std::all_of (words.begin(), words.end(), [&] (auto& x) { return n.contains (plain (x)); }))     score = 1000;
-        else if (n.length() > 2 && w.contains (n))      score = 500 + n.length();
+        else if (wholeWords ? hasWord (names[i], w) : n.contains (w))       score = 2000;
+        else if (std::all_of (words.begin(), words.end(), [&] (auto& x) { return wholeWords ? hasWord (names[i], plain (x)) : n.contains (plain (x)); }))     score = 1000;
+        else if (n.length() > 2 && (wholeWords ? hasWord (wanted, n) : w.contains (n)))     score = 500 + n.length();
         if (score > 0 && score != 500 + n.length())
             score -= juce::jmin (400, n.length());      // the shorter name is meant
         if (score > bestScore)
@@ -354,7 +395,7 @@ String setTempo (Desk& desk, const Arguments& a)
     }
     if (c.empty())
         refuse ("say bpm or signature");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + done.trim();
 }
 
@@ -386,7 +427,7 @@ String addTrack (Desk& desk, const Arguments& a)
         add (all, c);
         made.add ("\"" + n + "\"");
     }
-    desk.perform (all);
+    change (desk, all);
     return "OK, added " + kind + " track " + made.joinIntoString (", ");
 }
 
@@ -496,7 +537,7 @@ String changeTrack (Desk& desk, const Arguments& a)
         refuse ("say what to change");
 
     const auto who = list (d, ids);
-    desk.perform (c);
+    change (desk, c);
     for (auto& id : ids)
     {
         if (solo)       desk.setSolo (id, *solo);
@@ -522,7 +563,8 @@ String organise (Desk& desk, const Arguments& a)
     const auto who = list (d, ids);
     if (action == "freeze" || action == "unfreeze")
     {
-        desk.freeze (ids, action == "freeze");
+        if (const auto problem = desk.freeze (ids, action == "freeze"); problem.isNotEmpty())
+            refuse (problem);
         return "OK, " + action + ": " + who;
     }
     if (action == "hide" || action == "show")
@@ -531,7 +573,11 @@ String organise (Desk& desk, const Arguments& a)
         return "OK, " + action + ": " + who;
     }
     if (action == "splittomono")
-        return desk.splitToMono (ids) ? "OK, " + who + " was split: the new tracks .L and .R come below it, and the original is muted" : "ERROR: there is no stereo audio on " + who;
+    {
+        if (const auto problem = desk.splitToMono (ids); problem.isNotEmpty())
+            refuse (problem);
+        return "OK, " + who + " was split: the new tracks .L and .R come below it, and the original is muted";
+    }
     Changes c;
     if (action == "move")
     {
@@ -566,7 +612,7 @@ String organise (Desk& desk, const Arguments& a)
     else                                refuse ("there is no such action");
     if (c.empty())
         refuse ("there was nothing to do");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + action + ": " + who;
 }
 
@@ -603,6 +649,29 @@ String knobList (const Desk& desk, const String& insert)
     return s.isEmpty() ? String ("no knobs can be seen, it may not be installed here") : s.joinIntoString (", ");
 }
 
+String findPlugins (Desk& desk, const Arguments& a)
+{
+    const auto what = a.text ("what");
+    const auto words = juce::StringArray::fromTokens (what, " ,", {});
+    juce::StringArray instruments, effects;
+    for (auto& p : desk.plugins())
+        if (std::all_of (words.begin(), words.end(), [&] (auto& w) { const auto x = plain (w); return x.isEmpty() || hasWord (p.name + " " + p.maker + " " + p.kind, x) || (x.endsWithChar ('s') && hasWord (p.kind, x.dropLastCharacters (1))); }))
+            (isInstrument (p.effect) ? instruments : effects).add (p.name);
+    if (instruments.isEmpty() && effects.isEmpty())
+        refuse ("there is no plugin for \"" + what + "\" here. Without what, find_plugins tells all");
+    String s;
+    for (auto& [title, names] : { std::pair { "Instruments", &instruments }, { "Effects", &effects } })
+    {
+        constexpr int most = 150;
+        if (names->isEmpty())
+            continue;
+        s << (s.isEmpty() ? "" : "\n") << title << " (" << names->size() << "): " << names->joinIntoString (", ", 0, most);
+        if (names->size() > most)
+            s << " and " << names->size() - most << " more: say what to look for";
+    }
+    return s;
+}
+
 String addPlugin (Desk& desk, const Arguments& a)
 {
     const auto& d = desk.doc();
@@ -611,14 +680,14 @@ String addPlugin (Desk& desk, const Arguments& a)
     juce::StringArray names;
     for (auto& p : all)
         names.add (p.name);
-    const auto fit = bestFit (a.text ("plugin"), names);
+    const auto fit = bestFit (a.text ("plugin"), names, true);
     if (fit < 0)
-        refuse ("there is no plugin \"" + a.text ("plugin") + "\" here. There are: " + names.joinIntoString (", ").substring (0, 1500));
+        refuse ("there is no plugin \"" + a.text ("plugin") + "\" here. find_plugins tells which there are. Some of them: " + names.joinIntoString (", ").substring (0, 1000));
     String id;
     const auto c = edits::addInsert (d, track, all[(size_t) fit].effect, &id);
     if (c.empty())
         refuse (names[fit] + " can't go on " + quoted (d, track) + ". Instruments need a MIDI track, and there are at most " + String (edits::maxInserts) + " plugins on a track");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + names[fit] + " is on " + quoted (d, track) + ". Knobs: " + knobList (desk, id);
 }
 
@@ -630,7 +699,7 @@ String changePlugin (Desk& desk, const Arguments& a)
     const auto id = insert->id, name = effectName (insert->str ("effect"));
     if (a.flag ("remove").value_or (false))
     {
-        desk.perform ({ Change::del (id) });
+        change (desk, { Change::del (id) });
         return "OK, removed " + name + " from " + quoted (d, track);
     }
     if (a.flag ("open").value_or (false) && ! a.has ("knob"))
@@ -675,7 +744,7 @@ String changePlugin (Desk& desk, const Arguments& a)
     }
     if (c.empty())
         return name + " on " + quoted (d, track) + ": " + knobList (desk, id);
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + name + " on " + quoted (d, track) + ": " + done.joinIntoString (", ");
 }
 
@@ -710,7 +779,7 @@ String send (Desk& desk, const Arguments& a)
             c.push_back (Change::set (id, { { "level", level } }));
         }
     }
-    desk.perform (c);
+    change (desk, c);
     return a.flag ("remove").value_or (false) ? "OK, removed the send to " + quoted (d, to) : "OK, " + list (d, tracks) + " to " + quoted (d, to) + " at " + db (level);
 }
 
@@ -740,7 +809,7 @@ String automate (Desk& desk, const Arguments& a)
         const auto c = automation::clear (d, target);
         if (c.empty())
             refuse ("there is no " + what + " automation on " + quoted (d, track));
-        desk.perform (c);
+        change (desk, c);
         return "OK, the " + what + " of " + quoted (d, track) + " stands still again";
     }
     // "5=-3, 9=-60" or a list of pairs
@@ -789,7 +858,7 @@ String automate (Desk& desk, const Arguments& a)
         add (c, automation::addPoint (target, line.front().beat, line.front().value, newId()));
     else
         add (c, automation::write (scratch, target, line, automation::restingValue (d, target).value_or (line.front().value)));
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + String ((int) line.size()) + " points for the " + what + " of " + quoted (d, track) + " from bar " + barText (d, line.front().beat) + " to " + barText (d, line.back().beat);
 }
 
@@ -936,7 +1005,8 @@ String editClips (Desk& desk, const Arguments& a)
                     midi.insert (id);
             if (midi.empty())
                 refuse ("there are no MIDI clips there");
-            desk.quantise (midi, value ? 4 / juce::jlimit (1.0, 64.0, *value) : 0);
+            if (const auto problem = desk.quantise (midi, value ? 4 / juce::jlimit (1.0, 64.0, *value) : 0); problem.isNotEmpty())
+                refuse (problem);
             return "OK, quantised " + String ((int) midi.size()) + " clips";
         }
         if (! value)
@@ -982,7 +1052,7 @@ String editClips (Desk& desk, const Arguments& a)
     }
     else
         refuse ("there is no such action");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + done;
 }
 
@@ -1072,8 +1142,290 @@ String writeMidi (Desk& desk, const Arguments& a)
         scratch.apply ({ "scratch", {}, c });
     }
     add (c, edits::addPlayed (scratch, track, start, start + times * length, all));
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + String ((int) all.size()) + " notes on " + quoted (d, track) + " from bar " + barText (d, start) + " to " + barText (d, start + times * length);
+}
+
+//============================================================================== notes that are there
+struct Found { const Entity* note; double beat; };
+
+constexpr double early = 0.06;          ///< a note this much before a bar was meant for it, in beats
+
+/** The notes of a MIDI track in these bars, with their places in the song, the first one first. */
+std::vector<Found> notesOf (const Document& d, const String& track, const Arguments& a)
+{
+    if (d.find (track)->str ("kind") != "midi")
+        refuse (quoted (d, track) + " is not a MIDI track");
+    const auto from = a.number ("from_bar"), to = a.number ("to_bar");
+    if (from && to && *to <= *from)
+        refuse ("to_bar has to be after from_bar. Bar 5 lies between 5 and 6");
+    const auto first = from ? beatOf (d, *from) - early : -1.0, last = to ? beatOf (d, *to) - early : from ? beatOf (d, std::floor (*from) + 1) - early : 1.0e9;
+    std::vector<Found> out;
+    for (auto* c : clipsOf (d, track))
+        for (auto* n : d.childrenOfType (c->id, "note"))
+            if (const auto beat = c->num ("start") + n->num ("start"); beat >= first && beat < last)
+                out.push_back ({ n, beat });
+    std::sort (out.begin(), out.end(), [] (auto& x, auto& y) { return x.beat != y.beat ? x.beat < y.beat : x.note->num ("pitch") < y.note->num ("pitch"); });
+    return out;
+}
+
+String pitchText (int pitch)            { return juce::MidiMessage::getMidiNoteName (pitch, true, true, 4); }
+
+/** As short as it can be: 1, 2.5 or 3.021. */
+String shortNumber (double v)
+{
+    auto s = String (v, 3);
+    while (s.endsWithChar ('0'))
+        s = s.dropLastCharacters (1);
+    return s.endsWithChar ('.') ? s.dropLastCharacters (1) : s;
+}
+
+/** "CC1", "bend" or "pressure": how it is called in a clip. */
+String controllerFor (const String& text)
+{
+    const auto t = plain (text);
+    if (t == "bend" || t == "pitchbend")                    return "bend";
+    if (t == "pressure" || t == "aftertouch")               return "pressure";
+    if (t == "sustain" || t == "pedal")                     return "64";
+    if (t == "modulation" || t == "modwheel" || t == "mod") return "1";
+    if (t == "expression")                                  return "11";
+    const auto number = t.startsWith ("cc") ? t.substring (2) : t;
+    if (number.isEmpty() || ! number.containsOnly ("0123456789") || number.getIntValue() > 119)
+        refuse ("controller is CC0 to CC119, bend or pressure, not \"" + text + "\"");
+    return String (number.getIntValue());
+}
+String controllerText (const String& key)               { return key == "bend" || key == "pressure" ? key : "CC" + key; }
+
+/** The bend goes from -100 to 100 of its range, everything else from 0 to 127. */
+double controllerPlace (const String& key, double v)    { return key == "bend" ? juce::jlimit (0.0, 1.0, (v / 100 + 1) / 2) : juce::jlimit (0.0, 1.0, v / 127); }
+double controllerValue (const String& key, double p)    { return key == "bend" ? (p * 2 - 1) * 100 : p * 127; }
+
+String loadPads (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto rack = trackFor (desk, a.text ("track"));
+    if (! routing::isRack (*d.find (rack)))
+        refuse (quoted (d, rack) + " is not a NeuroRack. add_track with the kind pads makes one");
+    const auto noteFor = [] (const String& text)
+    {
+        const auto n = pitchOf (text);
+        if (n < 0 || n > 127)
+            refuse ("\"" + text.trim() + "\" is no note. Notes look like C2, F#2 or 36");
+        return n;
+    };
+    std::set<int> chokes;
+    for (auto& n : juce::StringArray::fromTokens (a.text ("choke"), ", ", {}))
+        if (n.isNotEmpty())
+            chokes.insert (noteFor (n));
+    std::map<int, Desk::PadFile> sounds;
+    // a file may have a comma or a semicolon in its name, but hardly "; C2="
+    juce::StringArray parts;
+    for (auto& p : juce::StringArray::fromTokens (a.text ("sounds"), ";\n", {}))
+        if (parts.isEmpty() || (p.containsChar ('=') && pitchOf (p.upToFirstOccurrenceOf ("=", false, false)) >= 0))
+            parts.add (p);
+        else
+            parts.getReference (parts.size() - 1) << ";" << p;
+    for (auto& p : parts)
+    {
+        if (p.trim().isEmpty())
+            continue;
+        const auto path = p.fromFirstOccurrenceOf ("=", false, false).trim().unquoted().trimCharactersAtEnd ("; ");
+        if (! p.containsChar ('='))
+            refuse ("say the note and the file, such as C2=D:\\Kit\\kick.wav, not \"" + p.trim() + "\"");
+        const auto note = noteFor (p.upToFirstOccurrenceOf ("=", false, false));
+        sounds[note] = { note, fileFor (path), chokes.count (note) != 0 };
+    }
+    if (sounds.empty())
+        refuse ("say which sounds");
+    std::vector<Desk::PadFile> all;
+    for (auto& [note, x] : sounds)
+        all.push_back (x);
+    if (const auto wrong = desk.loadPads (rack, all); wrong.isNotEmpty())
+        refuse (wrong);
+    return "OK, " + String ((int) all.size()) + " sounds for " + quoted (d, rack);
+}
+
+String lookAtNotes (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto track = trackFor (desk, a.text ("track"));
+    const auto all = notesOf (d, track, a);
+    const auto bar = edits::barLength (d);
+    constexpr size_t most = 600;
+    String s;
+    s << quoted (d, track) << ", " << (int) all.size() << " notes: pitch beat length velocity";
+    int now = -1;
+    for (size_t i = 0; i < all.size() && i < most; ++i)
+    {
+        const auto at = (int) std::floor ((all[i].beat + early) / bar);
+        s << (at != now ? "\nbar " + String (at + 1) + ": " : String (", "));
+        now = at;
+        // just before the bar it is less than 1
+        s << pitchText ((int) all[i].note->num ("pitch")) << " " << shortNumber (all[i].beat - at * bar + 1) << " " << shortNumber (all[i].note->num ("length")) << " " << (int) all[i].note->num ("velocity");
+    }
+    if (all.size() > most)
+        s << "\nand " << (int) (all.size() - most) << " more: ask for fewer bars";
+
+    // the controllers in the same bars
+    const auto from = a.number ("from_bar"), to = a.number ("to_bar");
+    const auto first = from ? beatOf (d, *from) : 0.0, last = to ? beatOf (d, *to) : from ? beatOf (d, std::floor (*from) + 1) : 1.0e9;
+    std::map<String, std::map<double, double>> moves;
+    for (auto* c : clipsOf (d, track))
+        for (auto* e : d.childrenOfType (c->id, "cc"))
+            if (const auto beat = c->num ("start") + e->num ("start"); beat >= first - 1.0e-6 && beat < last)
+                moves[e->str ("key")][beat] = e->num ("value");
+    for (auto& [key, values] : moves)
+    {
+        // a glide is many small steps: some of them say enough
+        const auto step = juce::jmax ((size_t) 1, (values.size() + 39) / 40);
+        s << "\n" << controllerText (key) << ", bar:beat=value" << (step > 1 ? ", " + String ((int) values.size()) + " values, not all named" : String()) << ": ";
+        size_t i = 0;
+        bool comma = false;
+        for (auto& [beat, value] : values)
+        {
+            if (i++ % step != 0 && i != values.size())
+                continue;
+            const auto at = (int) std::floor (beat / bar + 1.0e-6);
+            s << (comma ? ", " : "") << at + 1 << ":" << shortNumber (beat - at * bar + 1) << "=" << juce::roundToInt (controllerValue (key, value));
+            comma = true;
+        }
+    }
+    return s;
+}
+
+String editNotes (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto track = trackFor (desk, a.text ("track"));
+    auto all = notesOf (d, track, a);
+    if (a.has ("pitch"))
+    {
+        std::set<int> pitches;
+        for (auto& p : juce::StringArray::fromTokens (a.text ("pitch"), ", ", {}))
+            if (p.isNotEmpty())
+            {
+                const auto n = pitchOf (p);
+                if (n < 0 || n > 127)
+                    refuse ("\"" + p + "\" is no note. Notes look like C4, F#3 or 36");
+                pitches.insert (n);
+            }
+        all.erase (std::remove_if (all.begin(), all.end(), [&] (auto& f) { return pitches.count ((int) f.note->num ("pitch")) == 0; }), all.end());
+    }
+    if (const auto beat = a.number ("beat"))
+    {
+        const auto bar = edits::barLength (d);
+        all.erase (std::remove_if (all.begin(), all.end(), [&] (auto& f)
+        {
+            const auto at = std::floor ((f.beat + early) / bar);
+            return std::abs (f.beat - at * bar + 1 - *beat) > early;
+        }), all.end());
+    }
+    if (all.empty())
+        refuse ("there are no such notes on " + quoted (d, track) + ". look_at_notes tells which there are");
+
+    juce::StringArray done;
+    Changes c;
+    if (a.flag ("remove").value_or (false))
+    {
+        for (auto& f : all)
+            c.push_back (Change::del (f.note->id));
+        change (desk, c);
+        return "OK, removed " + String ((int) all.size()) + " notes from " + quoted (d, track);
+    }
+    const auto semitones = a.number ("transpose"), move = a.number ("move_beats"), length = a.number ("length"), longer = a.number ("change_length"),
+               velocity = a.number ("velocity"), louder = a.number ("change_velocity");
+    const auto looseTime = a.number ("loosen_beats"), looseVelocity = a.number ("loosen_velocity");
+    if (length && *length <= 0)
+        refuse ("a length is more than 0");
+    auto random = juce::Random::getSystemRandom();
+    // two together are close to how people play: small differences are more frequent
+    const auto about = [&] { return random.nextDouble() + random.nextDouble() - 1; };
+    for (auto& f : all)
+    {
+        Props p;
+        if (semitones)
+        {
+            const auto pitch = f.note->num ("pitch") + std::round (*semitones);
+            if (pitch < 0 || pitch > 127)
+                refuse ("that would lead out of the range of the notes");
+            p["pitch"] = pitch;
+        }
+        if (move || looseTime)
+            p["start"] = juce::jmax (0.0, f.note->num ("start") + move.value_or (0) + (looseTime ? about() * std::abs (*looseTime) : 0.0));
+        if (length || longer)
+            p["length"] = juce::jmax (1.0 / 64, length.value_or (f.note->num ("length")) + longer.value_or (0));
+        if (velocity || louder || looseVelocity)
+            p["velocity"] = juce::jlimit (1.0, 127.0, std::round (velocity.value_or (f.note->num ("velocity")) + louder.value_or (0) + (looseVelocity ? about() * std::abs (*looseVelocity) : 0.0)));
+        if (p.count ("start") + p.count ("length") > 0)
+            p["was"] = p["wasLength"] = -1;             // this is how it is meant now
+        if (! p.empty())
+            c.push_back (Change::set (f.note->id, p));
+    }
+    if (c.empty())
+        refuse ("say what to change");
+    for (auto& [what, value] : std::initializer_list<std::pair<const char*, std::optional<double>>> { { "transposed by ", semitones }, { "moved by ", move }, { "length ", length }, { "length changed by ", longer },
+                                                                                                      { "velocity ", velocity }, { "velocity changed by ", louder }, { "timing loosened by ", looseTime }, { "velocity loosened by ", looseVelocity } })
+        if (value)
+            done.add (what + shortNumber (*value));
+    change (desk, c);
+    return "OK, " + String ((int) all.size()) + " notes on " + quoted (d, track) + ": " + done.joinIntoString (", ");
+}
+
+String writeController (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto track = trackFor (desk, a.text ("track"));
+    if (d.find (track)->str ("kind") != "midi")
+        refuse (quoted (d, track) + " is not a MIDI track");
+    const auto key = controllerFor (a.text ("controller"));
+    const auto start = beatOf (d, a.number ("bar").value_or (1));
+
+    std::vector<draw::Dot> dots;
+    for (auto& p : juce::StringArray::fromTokens (a.text ("points"), ",;\n", {}))
+        if (p.containsChar ('='))
+        {
+            const auto beat = Arguments::numberIn (p.upToFirstOccurrenceOf ("=", false, false), "beat");
+            if (beat < 1)
+                refuse ("beats begin with 1");
+            dots.push_back ({ start + beat - 1, controllerPlace (key, Arguments::numberIn (p.fromFirstOccurrenceOf ("=", false, false), "value")) });
+        }
+    if (dots.empty())
+        refuse ("points look like \"1=40, 3=100\": beat=value");
+    std::stable_sort (dots.begin(), dots.end(), [] (auto& x, auto& y) { return x.beat < y.beat; });
+
+    const Entity* clip = nullptr;
+    for (auto* c : clipsOf (d, track))
+        if (const auto from = c->num ("start"); dots.front().beat >= from - 1.0e-6 && dots.back().beat <= from + c->num ("length") + 1.0e-6)
+            clip = c;
+    if (clip == nullptr)
+        refuse ("there is no single clip on " + quoted (d, track) + " for all these beats. Write the notes first, or one clip at a time");
+
+    // a glide is made of steps that nobody hears
+    const auto step = key == "bend" ? 1.0 / 48 : 1.0 / 24;
+    if ((dots.back().beat - dots.front().beat) / step > 6000)
+        refuse ("that is too long for one call");
+    const bool glides = a.flag ("glide").value_or (true) && key != "64";
+    std::vector<draw::Dot> values;
+    for (size_t i = 0; i < dots.size(); ++i)
+    {
+        values.push_back (dots[i]);
+        if (glides && i + 1 < dots.size() && dots[i].value != dots[i + 1].value)
+        {
+            const auto length = dots[i + 1].beat - dots[i].beat;
+            const auto steps = juce::roundToInt (std::ceil (length / step));
+            for (int k = 1; k < steps; ++k)
+                values.push_back ({ dots[i].beat + length * k / steps, dots[i].value + (dots[i + 1].value - dots[i].value) * k / steps });
+        }
+    }
+    Changes c;
+    const auto origin = clip->num ("start");
+    for (auto* e : d.childrenOfType (clip->id, "cc"))
+        if (const auto at = origin + e->num ("start"); e->str ("key") == key && at >= dots.front().beat - 1.0e-6 && at <= dots.back().beat + 1.0e-6)
+            c.push_back (Change::del (e->id));
+    for (auto& v : values)
+        c.push_back (edits::addControl (clip->id, { key, juce::jmax (0.0, v.beat - origin), v.value }));
+    change (desk, c);
+    return "OK, " + controllerText (key) + " on " + quoted (d, track) + " from bar " + barText (d, dots.front().beat) + " to " + barText (d, dots.back().beat) + ". It stays at the last value";
 }
 
 String marker (Desk& desk, const Arguments& a)
@@ -1094,11 +1446,11 @@ String marker (Desk& desk, const Arguments& a)
                 c.push_back (Change::del (m->id));
         if (c.empty())
             refuse ("there is no such marker");
-        desk.perform (c);
+        change (desk, c);
         return "OK, deleted " + String ((int) c.size()) + " markers";
     }
     const auto beat = a.has ("bar") ? beatOf (d, *a.number ("bar")) : desk.now().beat;
-    desk.perform ({ Change::add (newId(), "marker", { { "name", name.isNotEmpty() ? name : "Marker " + String ((int) all.size() + 1) }, { "start", beat }, { "colour", (double) (all.size() % 6) } }) });
+    change (desk, { Change::add (newId(), "marker", { { "name", name.isNotEmpty() ? name : "Marker " + String ((int) all.size() + 1) }, { "start", beat }, { "colour", (double) (all.size() % 6) } }) });
     return "OK, marker at bar " + barText (d, beat);
 }
 
@@ -1159,6 +1511,54 @@ String selectTracks (Desk& desk, const Arguments& a)
     return "OK, selected " + list (d, tracks) + (from ? ", bars " + barText (d, beatOf (d, *from)) + " to " + barText (d, beatOf (d, *to)) : String());
 }
 
+String templatesText (const juce::StringArray& all)
+{
+    return all.isEmpty() ? String ("there are none yet. save_template keeps a track as one") : all.joinIntoString (", ", 0, 200);
+}
+
+String addTemplate (Desk& desk, const Arguments& a)
+{
+    const auto all = desk.templates();
+    const auto wanted = a.text ("template");
+    if (wanted.isEmpty())
+        return "Templates: " + templatesText (all);
+    const auto fit = bestFit (wanted, all, true);
+    if (fit < 0)
+        refuse ("there is no template \"" + wanted + "\". Templates: " + templatesText (all));
+    if (const auto problem = desk.addTemplate (all[fit], a.text ("name")); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, template " + all[fit];
+}
+
+String saveTemplate (Desk& desk, const Arguments& a)
+{
+    const auto track = trackFor (desk, a.text ("track"));
+    const auto name = a.text ("name").isNotEmpty() ? a.text ("name") : desk.doc().find (track)->str ("name");
+    if (const auto problem = desk.saveTemplate (track, name); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, " + quoted (desk.doc(), track) + " is kept as the template \"" + name + "\"";
+}
+
+String addAudio (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto file = fileFor (a.text ("file"));
+    String track;
+    if (a.has ("track"))
+    {
+        track = trackFor (desk, a.text ("track"));
+        if (d.find (track)->str ("kind") != "audio")
+            refuse (quoted (d, track) + " is not an audio track. Without track it gets one of its own");
+    }
+    const auto bpm = a.number ("bpm").value_or (0);
+    if (bpm != 0 && (bpm < 20 || bpm > 400))
+        refuse ("bpm is from 20 to 400");
+    const auto start = beatOf (d, a.number ("bar").value_or (1));
+    if (const auto problem = desk.addAudio (file, track, start, bpm); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, " + file.getFileName() + " at bar " + barText (d, start);
+}
+
 String render (Desk& desk, const Arguments& a)
 {
     const auto& d = desk.doc();
@@ -1176,10 +1576,12 @@ String render (Desk& desk, const Arguments& a)
         r.beats = { beatOf (d, *from), beatOf (d, *to) };
     }
     r.plugins = a.flag ("plugins").value_or (true);
+    if (a.has ("tracks"))
+        r.tracks = tracksFor (desk, a.raw ("tracks"));
     const auto problem = desk.render (r);
     if (problem.isNotEmpty())
         refuse (problem);
-    return "OK, rendering " + r.format.toUpperCase() + (r.plugins ? "" : " without plugins") + " into the folder Renders of the project";
+    return "OK, " + r.format.toUpperCase() + (r.plugins ? "" : " without plugins") + " in the folder Renders of the project";
 }
 
 String find (Desk& desk, const Arguments& a)
@@ -1215,7 +1617,7 @@ struct StoredDesk : Desk
 {
     Document d;
     const Document& doc() const override                    { return d; }
-    void perform (Changes) override                         {}
+    String perform (Changes) override                       { return "this project is only looked at"; }
     void undo() override                                    {}
     Now now() const override                                { return {}; }
     void play() override                                    {}
@@ -1337,6 +1739,7 @@ const std::vector<Tool>& all()
             { "tracks", "string", "names or numbers with commas between them", true }, { "name", "string", "of the new folder or group" }, { "before", "string", "for move: the track that comes after them" } }, organise },
         { "select", "Selects tracks, or bars on them. Many commands of the menu work on what is selected.",
           { { "tracks", "string", "names or numbers with commas between them, or \"all\"", true }, { "from_bar", "number", "" }, { "to_bar", "number", "" } }, selectTracks },
+        { "find_plugins", "Which plugins there are.", { { "what", "string", "a name, maker or kind, such as synth" } }, findPlugins },
         { "add_plugin", "Puts an effect or instrument on a track and tells its knobs.", { track, { "plugin", "string", "name", true } }, addPlugin },
         { "change_plugin", "Turns a knob of a plugin on a track, switches it on or off, opens its window, or removes it. Without knob it tells all knobs.",
           { track, { "plugin", "string", "name", true }, { "knob", "string", "name of the knob" }, { "value", "string", "with the unit of the knob, such as -18 or 35" },
@@ -1356,10 +1759,26 @@ const std::vector<Tool>& all()
           { track, { "bar", "number", "where it begins", true },
             { "notes", "string", "\"pitch beat length velocity\" with commas, beat 1 is the first quarter note. \"C1 1 0.5 110, D1 2 0.5 100\". Middle C is C4. Drums: kick C2, snare D2, hi-hat F#2", true },
             { "repeat", "number", "how many times in a row" }, { "replace", "boolean", "delete the notes that are there" } }, writeMidi },
+        { "load_pads", "Puts sound files of this computer on the pads of a NeuroRack (a track of the kind pads).",
+          { track, { "sounds", "string", "\"C2=D:\\\\Kit\\\\kick.wav; D2=...\"", true }, { "choke", "string", "notes that cut each other off, as hi-hats: \"F#2, A#2\"" } }, loadPads },
+        { "look_at_notes", "The notes and controllers of a MIDI track, bar by bar, as write_midi takes them.",
+          { track, { "from_bar", "number", "alone: only this bar" }, { "to_bar", "number", "" } }, lookAtNotes },
+        { "edit_notes", "Changes or removes notes: all of the track, or those in some bars, of a pitch or on a beat.",
+          { track, { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "pitch", "string", "only these: \"C2, F#2\"" }, { "beat", "number", "only on this beat of the bar" },
+            { "transpose", "number", "semitones" }, { "move_beats", "number", "0.02 is laid back" }, { "length", "number", "" }, { "change_length", "number", "" },
+            { "velocity", "number", "" }, { "change_velocity", "number", "" }, { "loosen_beats", "number", "at random up to this: 0.02 is human" }, { "loosen_velocity", "number", "" },
+            { "remove", "boolean", "" } }, editNotes },
+        { "write_controller", "Writes a controller or bend into a MIDI clip that is there, gliding between the points.",
+          { track, { "controller", "string", "CC1, CC64, bend or pressure", true }, { "bar", "number", "where beat 1 is", true },
+            { "points", "string", "beat=value: \"1=40, 4=110\". 0 to 127, bend -100 to 100", true }, { "glide", "boolean", "" } }, writeController },
         { "marker", "Adds or deletes a marker.", { { "action", "string", "", true, { "add", "delete" } }, { "name", "string", "" }, { "bar", "number", "" } }, marker },
         { "look_at_track", "Tells the clips, plugins with their knobs, and sends of a track.", { track }, [] (Desk& d, const Arguments& a) { return look (d, a); } },
-        { "render", "Renders the song or some bars of it into an audio file at once.",
-          { { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "format", "string", "", false, { "wav", "flac", "mp3" } }, { "plugins", "boolean", "false: without effects" } }, render },
+        { "add_template", "Adds a track from a template, with its instrument loaded. Without template it lists them.", { { "template", "string", "" }, { "name", "string", "of the new track" } }, addTemplate },
+        { "save_template", "Keeps a track with its plugins as a template.", { track, { "name", "string", "" } }, saveTemplate },
+        { "add_audio", "Puts a sound file of this computer into the song.",
+          { { "file", "string", "whole path", true }, { "bar", "number", "" }, { "track", "string", "an audio track; without it a new one" }, { "bpm", "number", "of a loop, to follow the song" } }, addAudio },
+        { "render", "Renders the song or some bars of it into an audio file, and tells how loud it is.",
+          { { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "format", "string", "", false, { "wav", "flac", "mp3" } }, { "plugins", "boolean", "false: without effects" }, { "tracks", "string", "names or all: a file for each instead of the mix" } }, render },
         { "chat", "Writes a message to the other people in the session.", { { "text", "string", "", true } },
           [] (Desk& d, const Arguments& a) { if (! a.has ("text")) refuse ("say the text"); d.chat (a.text ("text")); return String ("OK, sent to the chat"); } },
         { "find", "Tells where something is in the program: buttons, windows, menus, keys. For questions such as \"where is ...?\".",
@@ -1385,6 +1804,36 @@ var object (std::initializer_list<std::pair<const char*, var>> values)
 bool isTool (const String& name)
 {
     return std::any_of (all().begin(), all().end(), [&] (auto& t) { return name == t.name; });
+}
+
+bool staysHere (const String& path, bool onWindows)
+{
+    const auto isSlash = [] (juce::juce_wchar c) { return c == '/' || c == '\\'; };
+    if (path.containsAnyOf ("\r\n\t") || path.length() < 2)
+        return false;
+    // a drive and nothing else: names of other computers and of devices begin with two slashes, whichever way they lean
+    const auto drive = juce::CharacterFunctions::toLowerCase (path[0]);
+    if (onWindows ? ! (drive >= 'a' && drive <= 'z' && path[1] == ':' && isSlash (path[2]) && path.indexOfChar (2, ':') < 0) : path[0] != '/')
+        return false;
+    // every part is a real name: with ".." or two slashes anywhere the drive can be cut off, and another computer is left.
+    // Windows drops dots and spaces at the end of a name, so nothing but those is no name either
+    bool named = false;
+    for (int i = onWindows ? 3 : 1; i < path.length(); ++i)
+    {
+        if (! isSlash (path[i]))
+            named = named || (path[i] != '.' && path[i] != ' ');
+        else if (! std::exchange (named, false))
+            return false;
+    }
+    return named;
+}
+
+String answerAfter (Desk& desk, const String& answer)
+{
+    const auto a = desk.takeAfter();
+    if (a.trouble.isNotEmpty())
+        return "ERROR: " + a.trouble + (a.news.isNotEmpty() ? "\n" + a.news : String());
+    return a.news.isNotEmpty() ? answer + "\n" + a.news : answer;
 }
 
 var tools (const Desk& desk, bool otherProjects)

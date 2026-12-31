@@ -1,5 +1,6 @@
 #include "aaf/AafExport.h"
 #include "ai/Assistant.h"
+#include "ai/Mcp.h"
 #include "core/LiveKeys.h"
 #include "app/Keymap.h"
 #include "app/KeyPiano.h"
@@ -6326,7 +6327,7 @@ static void testPlugins()
     const auto only = juce::SystemStats::getEnvironmentVariable ("TORCH_ONLY", {});
     const bool display = juce::SystemStats::getEnvironmentVariable ("DISPLAY", {}).isNotEmpty() || juce::SystemStats::getOperatingSystemType() != juce::SystemStats::Linux;
     int tried = 0;
-    for (auto& [plugin, maker] : library.all())
+    for (auto& [plugin, maker, kind] : library.all())
     {
         if (only.isNotEmpty() && only != plugin.name)
             continue;
@@ -8479,13 +8480,16 @@ struct DeskOnPaper : ai::Desk
 
     void begin() override                               { step = newId(); }
     const Document& doc() const override                { return d; }
-    void perform (Changes c) override
+    String perform (Changes c) override
     {
+        if (auto* f = d.find (freeze::frozenTrackOf (d, c)))
+            return f->str ("name") + " is frozen";
         if (c.empty())
-            return;
+            return {};
         const auto t = tx (std::move (c));
         history.record (d, t, step);
         d.apply (t);
+        return {};
     }
     void undo() override                                { if (auto c = history.undo (d, "A"); ! c.empty()) d.apply (tx (c)); }
     Now now() const override                            { return n; }
@@ -8504,7 +8508,7 @@ struct DeskOnPaper : ai::Desk
         for (auto& e : Effect::all())
             out.push_back ({ e.id, e.name });
         out.push_back ({ comp1, "Comp: One" });
-        out.push_back ({ synth1, "Synth" });
+        out.push_back ({ synth1, "Synth", "Acme", "Instrument|Synth" });
         out.push_back ({ PluginRef { 77, "NeuroComp", false }.toString(), "NeuroComp" });
         return out;
     }
@@ -8535,12 +8539,38 @@ struct DeskOnPaper : ai::Desk
         n.clips = c;
     }
     bool openPlugin (const String&) override            { did.add ("open"); return true; }
-    void freeze (const std::vector<String>& t, bool on) override                { did.add ((on ? "freeze " : "unfreeze ") + String (t.size())); }
+    String freeze (const std::vector<String>& t, bool on) override              { did.add ((on ? "freeze " : "unfreeze ") + String (t.size())); return {}; }
     void hide (const std::vector<String>& t, bool on) override                  { did.add ((on ? "hide " : "show ") + String (t.size())); }
-    bool splitToMono (const std::vector<String>& t) override                    { did.add ("split " + String (t.size())); return true; }
-    void quantise (const std::set<String>& c, double grid) override             { did.add ("quantise " + String (c.size()) + " " + String (grid)); }
-    String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd())); return {}; }
+    String splitToMono (const std::vector<String>& t) override                  { did.add ("split " + String (t.size())); return {}; }
+    String quantise (const std::set<String>& c, double grid) override
+    {
+        for (auto& id : c)
+            for (auto* e = d.find (id); e != nullptr; e = d.find (e->parent()))
+                if (e->flag ("freeze"))
+                    return "it is frozen";
+        did.add ("quantise " + String (c.size()) + " " + String (grid));
+        return {};
+    }
+    String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd()) + (r.tracks.empty() ? String() : " " + String (r.tracks.size()) + " tracks")); return {}; }
     void chat (const String& s) override                { did.add ("chat " + s); }
+    bool loading = false;
+    After after;
+    bool isBusy() const override                       { return loading; }
+    After takeAfter() override                         { return std::exchange (after, After()); }
+    juce::StringArray templates() const override       { return { "Bass/Jam Bass", "Rhodes" }; }
+    String addTemplate (const String& t, const String& name) override                   { did.add ("template " + t + " " + name); return {}; }
+    String saveTemplate (const String&, const String& name) override                    { did.add ("keep " + name); return name == "Rhodes" ? "there is already one" : ""; }
+    String addAudio (const juce::File& f, const String& t, double beat, double bpm) override
+    {
+        did.add ("audio " + f.getFileName() + (t.isEmpty() ? " new " : " on it ") + String (beat) + " " + String (bpm));
+        return {};
+    }
+    String loadPads (const String&, const std::vector<PadFile>& all) override
+    {
+        for (auto& x : all)
+            did.add ("pad " + String (x.note) + " " + x.file.getFullPathName() + (x.chokes ? " chokes" : ""));
+        return {};
+    }
 
     String run (const String& tool, const String& arguments)    { return ai::run (*this, tool, juce::JSON::parse (arguments)); }
     const Entity* track (const String& name) const
@@ -8730,6 +8760,143 @@ void testClicks()
     CHECK (countStrangeWindows() == 0);
 }
 
+/** Programs outside that use the tools themselves. */
+void testMcp()
+{
+    DeskOnPaper q;
+    juce::StringArray seen;
+    const auto key = ai::Mcp::newKey();
+    CHECK (key.length() == 64 && key != ai::Mcp::newKey());
+    auto mcp = std::make_unique<ai::Mcp> (q, key, 0, [&] (const String& s) { seen.add (s); });
+    CHECK (mcp->isRunning());
+
+    // over the network, while this thread carries out the tools
+    struct Answer { int status = 0; var json; };
+    const auto post = [&] (const String& body, const String& headers)
+    {
+        Answer a;
+        std::atomic<bool> done { false };
+        std::thread t ([&]
+        {
+            juce::WebInputStream s (juce::URL (mcp->address()).withPOSTData (body + "  "), true);
+            s.withConnectionTimeout (5000).withExtraHeaders ("Content-Type: application/json\r\n" + headers);
+            if (s.connect (nullptr))
+            {
+                a.status = s.getStatusCode();
+                a.json = juce::JSON::parse (s.readEntireStreamAsString());
+            }
+            done = true;
+        });
+        while (! done)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (3);
+        t.join();
+        return a;
+    };
+    const auto good = "Authorization: Bearer " + key;
+    const auto call = [&] (const String& tool, const String& arguments)
+    {
+        const auto a = post (R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":")" + tool + R"(","arguments":)" + arguments + "}}", good);
+        CHECK (a.status == 200 && (int) a.json["id"] == 7);
+        return a.json["result"];
+    };
+    const auto textOf = [] (const var& result) { return result["content"][0]["text"].toString(); };
+
+    // it answers when the sounds are there, not before, and tells what went wrong meanwhile
+    q.run ("add_track", R"({"kind":"pads","name":"Kit"})");
+    const auto load = [&]
+    {
+       #if JUCE_WINDOWS
+        const String kick = "C:/kit/kick.wav";
+       #else
+        const String kick = "/kit/kick.wav";
+       #endif
+        q.loading = true;
+        const auto begun = juce::Time::getMillisecondCounterHiRes();
+        juce::Timer::callAfterDelay (300, [&q] { q.loading = false; });
+        const auto text = textOf (call ("load_pads", R"({"track":"Kit","sounds":"C2=)" + kick + R"("})"));
+        CHECK (juce::Time::getMillisecondCounterHiRes() - begun > 250);
+        return text;
+    };
+    CHECK (load().startsWith ("OK, 1 sounds") && seen[seen.size() - 1].startsWith ("OK, 1 sounds"));
+    q.after.trouble = "kick.wav is broken";
+    CHECK (load() == "ERROR: kick.wav is broken" && q.after.trouble.isEmpty());
+    q.after.news = "It is short";
+    CHECK (load() == "OK, 1 sounds for \"Kit\"\nIt is short");
+    seen.clear();
+
+    // coming in
+    const String hello (R"({"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}})");
+    const auto in = post (hello, good);
+    CHECK (in.status == 200 && in.json["id"].toString() == "a" && in.json["result"]["protocolVersion"].toString() == "2025-03-26");
+    CHECK (in.json["result"]["capabilities"]["tools"].isObject() && in.json["result"]["serverInfo"]["name"].toString() == "torch");
+    CHECK (post (hello.replace ("2025-03-26", "1999-01-01"), good).json["result"]["protocolVersion"].toString() == "2025-06-18");
+    CHECK (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", good).status == 202);
+
+    // or not
+    CHECK (post (hello, "Authorization: Bearer wrong").status == 401 && post (hello, {}).status == 401);
+    CHECK (post (hello, good + "\r\nOrigin: https://example.com").status == 403);
+    CHECK (post (hello, good + "\r\nOrigin: http://localhost:3000").status == 200);
+    const auto status = [&] (ai::Mcp::Request r) { return mcp->answer (r).status; };
+    CHECK (status ({ "POST", "/mcp", {}, "Bearer " + key, hello, "evil.example:8613" }) == 403);
+    CHECK (status ({ "POST", "/mcp", {}, "Bearer " + key, hello, "localhost.example" }) == 403);
+    CHECK (status ({ "GET", "/mcp", {}, "Bearer " + key, {}, "127.0.0.1:8613" }) == 405);
+    CHECK (status ({ "POST", "/", {}, "Bearer " + key, hello, "127.0.0.1" }) == 404);
+
+    // the tools
+    const auto list = post (R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})", good).json["result"]["tools"];
+    juce::StringArray names;
+    for (auto& t : *list.getArray())
+    {
+        names.add (t["name"].toString());
+        CHECK (t["inputSchema"]["type"].toString() == "object" && t["inputSchema"]["properties"].isObject() && t["description"].toString().isNotEmpty());
+    }
+    CHECK (names[0] == "look_at_song" && names.contains ("write_midi") && names.contains ("undo") && ! names.contains ("other_projects"));
+
+    CHECK (! (bool) call ("add_track", R"({"kind":"midi","name":"Drums"})")["isError"] && q.track ("Drums") != nullptr);
+    CHECK (textOf (call ("write_midi", R"({"track":"Drums","bar":1,"notes":"C2 1 0.25 120, D2 2.02 0.25 100"})")).startsWith ("OK, 2 notes"));
+    CHECK (textOf (call ("look_at_song", "{}")).contains ("\"Drums\" midi"));
+    CHECK (seen.size() == 2 && seen[0].startsWith ("OK"));                 // looking is not worth a line
+    const auto wrong = call ("change_track", R"({"track":"Nobody","mute":true})");
+    CHECK ((bool) wrong["isError"] && textOf (wrong).contains ("Nobody") && seen.size() == 3);
+    CHECK (textOf (call ("other_projects", "{}")).startsWith ("ERROR"));
+
+    // each call is a step of its own
+    call ("undo", "{}");
+    CHECK (q.track ("Drums") != nullptr && textOf (call ("look_at_track", R"({"track":"Drums"})")).contains ("no clips"));
+    call ("undo", "{}");
+    CHECK (q.track ("Drums") == nullptr);
+
+    // names in other alphabets
+    call ("add_track", String (juce::CharPointer_UTF8 (R"({"kind":"audio","name":"Гітара"})")));
+    CHECK (q.track (String (juce::CharPointer_UTF8 ("Гітара"))) != nullptr && textOf (call ("look_at_song", "{}")).contains (String (juce::CharPointer_UTF8 ("Гітара"))));
+
+    // nonsense
+    CHECK ((int) post ("nonsense", good).json["error"]["code"] == -32700);
+    CHECK ((int) post (R"({"jsonrpc":"2.0","id":1,"method":"sing"})", good).json["error"]["code"] == -32601);
+    CHECK ((int) post (R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sing"}})", good).json["error"]["code"] == -32602);
+
+    // it ends while somebody waits for the message thread
+    {
+        juce::StreamingSocket s;
+        const String body (R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_track","arguments":{"kind":"audio","name":"Late"}}})");
+        const auto address = mcp->address().fromFirstOccurrenceOf ("127.0.0.1:", false, false).getIntValue();
+        CHECK (s.connect ("127.0.0.1", address, 3000));
+        const auto all = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + key + "\r\nContent-Length: " + String ((int) body.getNumBytesAsUTF8()) + "\r\n\r\n" + body;
+        s.write (all.toRawUTF8(), (int) all.getNumBytesAsUTF8());
+        juce::Thread::sleep (300);
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        mcp.reset();
+        CHECK (juce::Time::getMillisecondCounterHiRes() - began < 2000);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        CHECK (q.track ("Late") == nullptr);
+    }
+
+    // without a key it does not begin, and two can't have the same port
+    CHECK (! ai::Mcp (q, {}, 0).isRunning());
+    ai::Mcp one (q, key, 0);
+    CHECK (! ai::Mcp (q, key, one.address().fromFirstOccurrenceOf ("127.0.0.1:", false, false).getIntValue()).isRunning());
+}
+
 /** What a neural network can do, how it is talked to, and the ears. */
 void testAssistant()
 {
@@ -8812,6 +8979,52 @@ void testAssistant()
     CHECK (ok (p.run ("write_midi", R"({"track":"Beat","bar":5,"notes":[{"pitch":"F#3","beat":1.5,"length":0.25},{"pitch":60,"beat":"2"},"Bb4 3 1"]})")) && notes() == 19);
     CHECK (ok (p.run ("write_midi", R"({"track":"Beat","bar":1,"notes":"C2 1 1","replace":true})")) && notes() == 16);
     CHECK (no (p.run ("write_midi", R"({"track":"Lead Vox","bar":1,"notes":"C4 1 1"})")) && no (p.run ("write_midi", R"({"track":"Beat","bar":1,"notes":"H4 1 1"})")) && no (p.run ("write_midi", R"({"track":"Beat","bar":1})")));
+    {
+        // reading and changing notes, and controllers
+        DeskOnPaper o;
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        o.run ("write_midi", R"({"track":"Keys","bar":1,"notes":"C2 1 0.5 110, D2 2.021 0.25 100, F#2 2.5 0.5 60, D2 4 0.25 90","repeat":2})");
+        const auto look = [&] (const String& more = {}) { return o.run ("look_at_notes", R"({"track":"Keys")" + more + "}"); };
+        CHECK (look().contains ("8 notes") && look().contains ("bar 1: C2 1 0.5 110, D2 2.021 0.25 100, F#2 2.5 0.5 60, D2 4 0.25 90\nbar 2: C2 1 0.5 110"));
+        CHECK (look (R"(,"from_bar":2)").contains ("4 notes") && ! look (R"(,"from_bar":2)").contains ("bar 1") && look (R"(,"from_bar":1,"to_bar":3)").contains ("8 notes"));
+
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","from_bar":1,"beat":2.5,"length":1.25,"change_velocity":10})")));
+        CHECK (look (R"(,"from_bar":1)").contains ("F#2 2.5 1.25 70") && look (R"(,"from_bar":2)").contains ("F#2 2.5 0.5 60"));
+        o.begin();
+        CHECK (o.run ("edit_notes", R"({"track":"Keys","pitch":"D2","move_beats":0.02,"velocity":80})").startsWith ("OK, 4 notes"));
+        CHECK (look (R"(,"from_bar":2)").contains ("D2 2.041 0.25 80") && look (R"(,"from_bar":2)").contains ("D2 4.02 0.25 80"));
+        CHECK (ok (o.run ("undo", "{}")) && look (R"(,"from_bar":2)").contains ("D2 2.021 0.25 100"));
+
+        // just before the bar, but meant for it
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","from_bar":2,"beat":1,"move_beats":-0.03,"transpose":12})")));
+        CHECK (look (R"(,"from_bar":2)").contains ("bar 2: C3 0.97 0.5 110") && ! look (R"(,"from_bar":1)").contains ("C3"));
+
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","loosen_beats":0.02,"loosen_velocity":6})")) && look().contains ("8 notes"));
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","pitch":"F#2, C3","remove":true})")) && look().contains ("5 notes"));
+        for (auto* wrong : { R"({"track":"Keys","pitch":"G7","velocity":3})", R"({"track":"Keys","pitch":"H1","velocity":3})", R"({"track":"Keys"})", R"({"track":"Keys","transpose":120})", R"({"track":"Keys","length":0})" })
+            CHECK (no (o.run ("edit_notes", wrong)));
+        CHECK (look().contains ("5 notes"));
+
+        // it glides from point to point, and what was there before goes
+        const auto controls = [&] (const String& key)
+        {
+            std::map<double, double> all;
+            for (auto& [id, e] : o.d.all())
+                if (e.type == "cc" && e.str ("key") == key)
+                    all[e.num ("start")] = e.num ("value");
+            return all;
+        };
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"CC1","bar":1,"points":"1=0, 3=127, 5=64"})")));
+        CHECK (controls ("1").size() > 60 && isNear (controls ("1")[0], 0) && isNear (controls ("1")[1], 0.5, 1.0e-3) && isNear (controls ("1")[2], 1) && isNear (controls ("1")[4], 64.0 / 127));
+        CHECK (look().contains ("CC1, bar:beat=value") && look().contains ("1:1=0") && look().contains ("2:1=64"));
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"mod wheel","bar":1,"points":"1=10, 5=20","glide":false})")) && controls ("1").size() == 2);
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"pitch bend","bar":2,"points":"1=-50, 1.5=0"})")) && isNear (controls ("bend")[4], 0.25) && isNear (controls ("bend")[4.5], 0.5));
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"sustain","bar":1,"points":"1=127, 4=0"})")) && controls ("64").size() == 2);
+        for (auto* wrong : { R"({"track":"Keys","controller":"CC200","bar":1,"points":"1=1"})", R"({"track":"Keys","controller":"CC1","bar":9,"points":"1=1"})", R"({"track":"Keys","controller":"CC1","bar":1,"points":"loud"})" })
+            CHECK (no (o.run ("write_controller", wrong)));
+        o.run ("add_track", R"({"kind":"audio","name":"Vox"})");
+        CHECK (no (o.run ("look_at_notes", R"({"track":"Vox"})")) && no (o.run ("write_controller", R"({"track":"Vox","controller":"CC1","bar":1,"points":"1=1"})")));
+    }
 
     d.apply (tx ({ Change::add ("take", "audio", { { "parent", d.activePlaylist (p.track ("Guitar 1")->id)->id }, { "name", "take" }, { "start", 0.0 }, { "length", 8.0 }, { "source", 8.0 }, { "file", String::repeatedString ("a", 64) + ".wav" } }) }));
     CHECK (ok (p.run ("edit_clips", R"({"action":"split","track":"Guitar 1","target_bar":2})")) && clips ("Guitar 1").size() == 2 && isNear (d.find ("take")->num ("length"), 2));
@@ -8842,8 +9055,99 @@ void testAssistant()
     CHECK (description.contains ("\"Lead Vox\" audio, -3.0 dB, pan -50, muted") && description.contains ("plugins: COMP (off)") && description.contains ("[SELECTED]") && description.contains ("in \"Guitars\""));
     const auto size = juce::JSON::toString (ai::tools (p), true).length() + ai::instructions (p).length();
     std::cout << "tools and instructions: " << size << " characters" << std::endl;
-    CHECK (size < 14000);
-    CHECK (ai::tools (p).size() == 19);
+    CHECK (size < 16000);
+    CHECK (ai::tools (p).size() == 27);
+
+    {
+        // a plugin that is not there is not taken for another one that has the letters somewhere
+        CHECK (no (p.run ("add_plugin", R"({"track":"Beat","plugin":"rocom"})")) && no (p.run ("add_plugin", R"({"track":"Beat","plugin":"nth"})")));
+        CHECK (p.run ("find_plugins", "{}").contains ("Instruments (") && p.run ("find_plugins", "{}").contains ("NeuroComp"));
+        CHECK (p.run ("find_plugins", R"({"what":"comp"})").contains ("NeuroComp") && ! p.run ("find_plugins", R"({"what":"comp"})").contains ("Synth") && no (p.run ("find_plugins", R"({"what":"rocom"})")));
+        CHECK (p.run ("find_plugins", R"({"what":"synths acme"})") == "Instruments (1): Synth");
+    }
+    {
+        // sounds for the pads. A whole path begins with a drive on Windows
+       #if JUCE_WINDOWS
+        const String drive = "C:";
+       #else
+        const String drive;
+       #endif
+        DeskOnPaper o;
+        const auto load = [&] (const String& arguments) { return o.run ("load_pads", arguments.replace ("=/kit", "=" + drive + "/kit")); };
+        o.run ("add_track", R"({"kind":"pads","name":"Kit"})");
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        CHECK (ok (load (R"({"track":"Kit","sounds":"C2=/kit/kick; one.wav; F#2=/kit/hat.wav;46=/kit/open.wav","choke":"F#2, A#2"})")));
+        CHECK (o.did.joinIntoString ("|").replaceCharacter ('\\', '/').replace (" " + drive + "/kit", " /kit") == "pad 36 /kit/kick; one.wav|pad 42 /kit/hat.wav chokes|pad 46 /kit/open.wav chokes");
+        for (auto* wrong : { R"({"track":"Keys","sounds":"C2=/kit/kick.wav"})", R"({"track":"Kit","sounds":"C2=kick.wav"})", R"({"track":"Kit","sounds":"C2=//server/kick.wav"})", R"({"track":"Kit","sounds":"X2=/kit/kick.wav"})", R"({"track":"Kit","sounds":""})" })
+            CHECK (no (load (wrong)));
+
+        const auto rack = o.track ("Kit")->id;
+        const auto file = String::repeatedString ("a", 64) + ".wav", other = String::repeatedString ("b", 64) + ".wav";
+        o.perform (edits::soundsOnPads (o.d, rack, { { 36, file, "Kick" }, { 42, file, "Closed", true }, { 46, file, "Open", true } }));
+        auto there = pads::of (o.d, rack);
+        CHECK (there.size() == 3 && there[36]->num ("choke") == 0 && there[42]->num ("choke") == 1 && there[46]->num ("choke") == 1);
+        // the next ones choke only each other, and a pad that is there keeps its place
+        o.perform (edits::soundsOnPads (o.d, rack, { { 36, other, "Deep" }, { 49, file, "Crash", true } }));
+        there = pads::of (o.d, rack);
+        CHECK (there.size() == 4 && there[49]->num ("choke") == 2 && there[36]->str ("name") == "Deep" && pads::instrumentOf (o.d, there[36]->id)->str ("sample") == other);
+    }
+
+    {
+        // templates, audio and single tracks
+        DeskOnPaper o;
+        const auto last = [&] { return o.did[o.did.size() - 1]; };
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        o.run ("add_track", R"({"kind":"audio","name":"Loop"})");
+        CHECK (o.run ("add_template", "{}") == "Templates: Bass/Jam Bass, Rhodes");
+        CHECK (ok (o.run ("add_template", R"({"template":"jam bass","name":"Low"})")) && last() == "template Bass/Jam Bass Low");
+        CHECK (no (o.run ("add_template", R"({"template":"Tuba"})")) && no (o.run ("add_template", R"({"template":"hodes"})")));
+        CHECK (ok (o.run ("save_template", R"({"track":"Keys"})")) && last() == "keep Keys" && no (o.run ("save_template", R"({"track":"Keys","name":"Rhodes"})")));
+       #if JUCE_WINDOWS
+        const String drive = "C:";
+       #else
+        const String drive;
+       #endif
+        const auto audio = [&] (const String& more) { return o.run ("add_audio", R"({"file":")" + drive + R"(/a/loop.wav")" + more + "}"); };
+        CHECK (ok (audio ({})) && last() == "audio loop.wav new 0 0");
+        CHECK (ok (audio (R"(,"bar":3,"track":"Loop","bpm":82)")) && last() == "audio loop.wav on it 8 82");
+        CHECK (no (audio (R"(,"track":"Keys")")) && no (audio (R"(,"bpm":3)")) && no (o.run ("add_audio", R"({"file":"loop.wav"})")) && no (o.run ("add_audio", R"({"file":"//server/loop.wav"})")));
+        CHECK (ok (o.run ("render", R"({"tracks":"Keys, Loop"})")) && last().endsWith (" 2 tracks") && ok (o.run ("render", "{}")) && ! last().endsWith ("tracks") && no (o.run ("render", R"({"tracks":"Tuba"})")));
+        o.after = { {}, "It is there" };
+        CHECK (ai::answerAfter (o, "OK, done") == "OK, done\nIt is there" && ai::answerAfter (o, "OK, done") == "OK, done");
+    }
+
+    {
+        // a frozen track stays as it is, and nobody says OK
+        DeskOnPaper o;
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        const auto write = R"({"track":"Keys","bar":1,"notes":"C4 1 1 100"})", louder = R"({"track":"Keys","change_velocity":5})", bend = R"({"track":"Keys","controller":"pitch bend","points":"1=0, 2=50"})";
+        CHECK (ok (o.run ("write_midi", write)) && ok (o.run ("edit_notes", louder)));
+        const auto track = o.d.tracks().front()->id;
+        o.d.apply (tx ({ Change::set (track, { { "freeze", true } }) }));
+        const auto before = juce::JSON::toString (o.d.toVar());
+        for (auto& [tool, how] : std::initializer_list<std::pair<const char*, const char*>> { { "write_midi", write }, { "edit_notes", louder }, { "edit_notes", R"({"track":"Keys","remove":true})" },
+                                                                                             { "write_controller", bend }, { "edit_clips", R"({"action":"delete","track":"Keys","clip":"all"})" },
+                                                                                             { "edit_clips", R"({"action":"quantise","track":"Keys","clip":"all","value":16})" } })
+            CHECK (no (o.run (tool, how)));
+        CHECK (juce::JSON::toString (o.d.toVar()) == before && ok (o.run ("change_track", R"({"track":"Keys","volume_db":-3})")));
+        o.d.apply (tx ({ Change::set (track, { { "freeze", false } }) }));
+        CHECK (ok (o.run ("edit_notes", louder)) && ok (o.run ("write_controller", bend)));
+
+        // no way of writing a path leads to another computer
+        for (auto* p : { "\\\\server\\a.wav", "//server/a.wav", "\\/server/a.wav", "/\\server\\a.wav", "\\\\?\\UNC\\server\\a.wav", "\\\\.\\C:\\a.wav", "\\server\\a.wav", "/server/a.wav", "C:a.wav", "C:", "C:\\\\server\\a.wav",
+                         "C:/\\server/a.wav", "C:\\a.wav:more", "file://server/a.wav", "http://server/a.wav", "a.wav",
+                         "C:/..///server/share/a.wav", "C:/x/../..///server/share/a.wav", "C:/../a.wav", "C:\\x\\..\\a.wav", "C:/x//a.wav", "C:/x\\/a.wav", "C:/.. /a.wav", "C:/./a.wav", "C:/x/..", "C:/x/",
+                         "/..///server/a.wav", "/x/../..///server/a.wav", "/x//a.wav", "/x/../a.wav", " \\\\server\\a.wav", "\n\\/server/a.wav", "" })
+        {
+            CHECK (! ai::staysHere (p, true));
+            if (String (p) != "/server/a.wav")
+                CHECK (! ai::staysHere (p, false));
+        }
+        CHECK (ai::staysHere ("D:\\Kit\\kick.wav", true) && ai::staysHere ("d:/Kit/kick.wav", true) && ai::staysHere ("/home/kit/kick.wav", false));
+        CHECK (ai::staysHere ("D:\\My Kit\\.old\\kick..1.wav", true) && ai::staysHere ("/home/my kit/.old/kick..1.wav", false));
+        for (auto* p : { R"(\\/server/share/a.wav)", R"(\"\\/server/share/a.wav\")", R"(/\\server\\share\\a.wav)", "C:/..///server/share/a.wav", "C:/x/../..///server/share/a.wav", "/x/../..///server/a.wav" })
+            CHECK (no (o.run ("add_audio", R"({"file":")" + String (p) + R"("})")) && no (o.run ("load_pads", R"({"track":"Kit","sounds":"C2=)" + String (p) + R"("})")) && o.did.isEmpty());
+    }
 
     // ---- what the program can do besides
     {
@@ -11618,6 +11922,24 @@ static void testNeuroRack()
     CHECK (rackFile::read (preset, t.f.getChildFile ("unpacked"), back).wasOk());
     CHECK (back.files.size() == 1 && back.files.count (beatName) == 1 && back.files[beatName].getSize() == beat.getSize() && rackFile::rackIn (back.doc).isNotEmpty() && back.doc.tracks().size() == 5);
     CHECK (rackFile::read (beat, t.f.getChildFile ("unpacked"), back).failed());
+    {
+        // the same as a template, which does not have to be a rack
+        const auto file = t.f.getChildFile ("Kit.torchtrack");
+        const auto fileFor = [&] (const String& n) { return n == beatName ? beat : File(); };
+        StoredProject kept;
+        CHECK (trackFile::write (file, d, rack, fileFor).wasOk() && trackFile::read (file, t.f.getChildFile ("kept"), kept).wasOk() && kept.doc.tracks().size() == 5);
+        CHECK (rackFile::read (file, t.f.getChildFile ("kept"), kept).failed() && trackFile::read (preset, t.f.getChildFile ("kept"), kept).failed());
+        Document keys;
+        String track;
+        keys.apply (tx (edits::addTrack (keys, "midi", "Keys", &track)));
+        keys.apply (tx ({ Change::add ("clip", "midi", { { "parent", track }, { "start", 0 }, { "length", 4 } }), Change::set (track, { { "volume", -5 } }) }));
+        const auto plain = t.f.getChildFile ("Keys.torchtrack");
+        CHECK (trackFile::write (plain, keys, track, fileFor).wasOk() && trackFile::read (plain, t.f.getChildFile ("kept"), kept).wasOk());
+        CHECK (kept.doc.tracks().size() == 1 && kept.doc.find (trackFile::trackIn (kept.doc))->num ("volume") == -5);
+        for (auto& [id, e] : kept.doc.all())
+            CHECK (e.type != "midi");
+        CHECK (trackFile::write (plain, keys, Document::masterId, fileFor).failed() && trackFile::write (plain, d, pads::of (d, rack).begin()->second->id, fileFor).failed());
+    }
     CHECK (rackFile::read (preset, t.f.getChildFile ("unpacked"), back).wasOk());
     {
         Document other;
@@ -11939,7 +12261,7 @@ int main (int argc, char** argv)
         std::_Exit (0);
     const String only = argc > 1 ? argv[1] : "";
     const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "livekeys", testLiveKeys }, { "midisetup", testMidiSetup }, { "setup", testSetup }, { "deviceguard", testDeviceGuard }, { "pieces", testPieces }, { "ownversion", testOwnVersion }, { "pads", testPads }, { "sidechain", testSidechain }, { "show", testShow }, { "dawproject", testDawProject }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "colours", testTrackColours }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
-                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
+                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "mcp", testMcp }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
     for (auto& [name, run] : suites)
         if (only.isEmpty() || only == name)
         {

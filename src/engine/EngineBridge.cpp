@@ -3736,10 +3736,34 @@ bool EngineBridge::isFrozen (const String& id) const                            
 
 namespace
 {
+/** Plugins learn only while they are being prepared that there is time to wait, and Tracktion says it afterwards, or never.
+    Then a sampler such as Kontakt leaves out notes that are not read from the disk yet, as if somebody were playing. */
+struct WithTimeToWait
+{
+    explicit WithTimeToWait (te::Edit& e) : edit (e)    { prepare (true); }
+    ~WithTimeToWait()                                   { prepare (false); }
+
+    void prepare (bool time)
+    {
+        for (auto* x : te::getAllPlugins (edit, true))
+            if (auto* external = dynamic_cast<te::ExternalPlugin*> (x); external != nullptr && external->isEnabled())
+                if (auto* plugin = external->getAudioPluginInstance(); plugin != nullptr && plugin->getSampleRate() > 0)
+                {
+                    const auto rate = plugin->getSampleRate();
+                    const auto block = plugin->getBlockSize();
+                    plugin->releaseResources();
+                    plugin->setNonRealtime (time);
+                    plugin->prepareToPlay (rate, block);
+                }
+    }
+
+    te::Edit& edit;
+};
+
 struct PieceByPiece : EngineBridge::Rendering
 {
     PieceByPiece (te::Edit& e, const te::Renderer::Parameters& p, std::shared_ptr<void> r)
-        : edit (e), reading (std::move (r)), status (e, true), task ("Freeze", p, nullptr, nullptr) {}
+        : edit (e), reading (std::move (r)), status (e, true), patience (e), task ("Freeze", p, nullptr, nullptr) {}
 
     bool next() override
     {
@@ -3754,6 +3778,7 @@ struct PieceByPiece : EngineBridge::Rendering
     te::Edit& edit;
     std::shared_ptr<void> reading;
     const te::Edit::ScopedRenderStatus status;
+    const WithTimeToWait patience;          // until the task is gone, and before anything plays again
     te::Renderer::RenderTask task;
     std::atomic<bool> atEnd { false };
 };

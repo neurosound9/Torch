@@ -479,6 +479,7 @@ Session::~Session()
 {
     stopTimer();
     rendering.reset();
+    outside.reset();
     helper.reset();
     ears.reset();
     importers.removeAllJobs (true, 60000);
@@ -2692,6 +2693,35 @@ void Session::soundsToPads (const String& rack, int note, const Array<File>& fil
     }, "LOADING THE SOUNDS");
 }
 
+void Session::soundsOntoPads (const String& rack, const std::vector<PadFile>& sounds, const String& mergeKey, std::function<void (StringArray)> done)
+{
+    if (mayNot() || sounds.empty())
+        return;
+    Array<File> files;
+    for (auto& x : sounds)
+        files.addIfNotAlreadyThere (x.file);
+    share (files, [this, rack, sounds, files, mergeKey, done] (auto shared)
+    {
+        std::vector<edits::PadSound> all;
+        for (auto& x : sounds)
+            if (const auto s = shared.find (x.file.getFullPathName()); s != shared.end())
+                all.push_back ({ x.note, s->second.name, x.file.getFileNameWithoutExtension(), x.chokes });
+        if (! all.empty())
+            if (const auto changes = edits::soundsOnPads (doc(), rack, all); ! changes.empty())
+                perform (changes, mergeKey);
+        tellUnread (files, shared);
+        if (done)
+        {
+            const auto there = pads::of (doc(), rack);
+            StringArray missing;
+            for (auto& x : sounds)
+                if (shared.count (x.file.getFullPathName()) == 0 || there.count (x.note) == 0)
+                    missing.addIfNotAlreadyThere (x.file.getFileName());
+            done (missing);
+        }
+    }, "LOADING THE SOUNDS");
+}
+
 void Session::tellUnread (const Array<File>& files, const std::map<String, ImportedProject::Shared>& shared)
 {
     int failed = 0, locked = 0;
@@ -2744,9 +2774,9 @@ void Session::importFiles (const Array<File>& files, const String& trackId, doub
         importAudio (audio, trackId, beat);
 }
 
-void Session::importAudio (const Array<File>& files, String trackId, double beat)
+void Session::importAudio (const Array<File>& files, String trackId, double beat, double bpm, Arrival arrival)
 {
-    share (files, [this, files, trackId, beat] (auto shared)
+    share (files, [this, files, trackId, beat, bpm, arrival] (auto shared)
     {
         keepOrigins (shared);
         // Onto an audio track, one after the other. Anywhere else, a new track for each file.
@@ -2770,13 +2800,23 @@ void Session::importAudio (const Array<File>& files, String trackId, double beat
                 scratch.apply ({ "scratch", {}, add });
                 out.insert (out.end(), add.begin(), add.end());
             }
-            out.push_back (Change::add (newId(), "audio", { { "parent", scratch.activePlaylist (track)->id }, { "name", name }, { "file", s->second.name },
-                                                            { "start", at }, { "length", s->second.seconds }, { "source", s->second.seconds } }));
+            const auto clip = newId();
+            out.push_back (Change::add (clip, "audio", { { "parent", scratch.activePlaylist (track)->id }, { "name", name }, { "file", s->second.name },
+                                                         { "start", at }, { "length", s->second.seconds }, { "source", s->second.seconds } }));
+            if (bpm > 0)
+            {
+                scratch.apply ({ "scratch", {}, { out.back() } });
+                const auto follow = warp::setTempo (scratch, clip, bpm);
+                scratch.apply ({ "scratch", {}, follow });
+                out.insert (out.end(), follow.begin(), follow.end());
+            }
             if (ontoTrack)
                 at = edits::secondsToBeats (doc(), edits::beatsToSeconds (doc(), at) + s->second.seconds);
         }
-        perform (out);
+        perform (out, arrival.step);
         tellUnread (files, shared);
+        if (arrival.done)
+            arrival.done (shared.empty() ? String ("this file can't be read. WAV, AIFF, FLAC, OGG and MP3 work") : String(), {});
     });
 }
 
@@ -2924,22 +2964,33 @@ void Session::showReport (const String& title, const String& text, const StringA
     w->enterModalState (true, ModalCallbackFunction::create ([keep = std::shared_ptr<TextEditor> (list)] (int) {}), true);
 }
 
-void Session::importProject (const File& file)
+void Session::importProject (const File& file, Arrival arrival)
 {
+    const auto failed = [&] (const String& text)
+    {
+        showMessage (text);
+        if (arrival.done)
+            arrival.done (text.toLowerCase(), {});
+    };
     const auto program = ImportedProject::programOf (file);
     auto p = std::make_shared<ImportedProject>();
     if (! ImportedProject::read (file, *p))
-        return showMessage ("THIS " + program.toUpperCase() + " PROJECT CANNOT BE READ" + (file.hasFileExtension ("ptx") ? ". PRO TOOLS 10 AND LATER WORK" : ""));
+        return failed ("THIS " + program.toUpperCase() + " PROJECT CANNOT BE READ" + (file.hasFileExtension ("ptx") ? ". PRO TOOLS 10 AND LATER WORK" : ""));
     if (p->tracks.empty())
-        return showMessage ("THERE ARE NO TRACKS IN THIS " + program.toUpperCase() + " PROJECT");
-    carryOver (p, program, {});
+        return failed ("THERE ARE NO TRACKS IN THIS " + program.toUpperCase() + " PROJECT");
+    carryOver (p, program, {}, arrival);
 }
 
 /** With "rack", the pads of the first track take the place of those there. */
-void Session::carryOver (std::shared_ptr<ImportedProject> p, const String& program, const String& rack)
+void Session::carryOver (std::shared_ptr<ImportedProject> p, const String& program, const String& rack, Arrival arrival)
 {
     if (carrying != nullptr)
-        return showMessage ("ANOTHER IMPORT IS STILL RUNNING");
+    {
+        showMessage ("ANOTHER IMPORT IS STILL RUNNING");
+        if (arrival.done)
+            arrival.done ("another import is still running", {});
+        return;
+    }
 
     // settings of VST2 plugins become those of their VST3 first, and automated knobs are looked up
     std::vector<CarryOver::Order> orders;
@@ -2962,13 +3013,13 @@ void Session::carryOver (std::shared_ptr<ImportedProject> p, const String& progr
     }
     collect (p->masterPlugins);
     if (orders.empty())
-        return addImported (p, program, rack);
+        return addImported (p, program, rack, arrival);
     showMessage ("TAKING OVER PLUGIN SETTINGS...");
     carrying = std::make_unique<CarryOver> (std::move (orders), [this] (int done, int all)
     {
         showMessage ("TAKING OVER PLUGIN SETTINGS " + String (done) + "/" + String (all));
     },
-    [this, p, slots, program, rack] (std::vector<CarryOver::Order>& ready)
+    [this, p, slots, program, rack, arrival] (std::vector<CarryOver::Order>& ready)
     {
         for (size_t i = 0; i < ready.size(); ++i)
         {
@@ -2977,16 +3028,17 @@ void Session::carryOver (std::shared_ptr<ImportedProject> p, const String& progr
         }
         const auto keepProject = p;             // what was captured goes away with the object
         const auto keepProgram = program, keepRack = rack;
+        const auto keepArrival = arrival;
         auto* const session = this;
         carrying.reset();
-        session->addImported (keepProject, keepProgram, keepRack);
+        session->addImported (keepProject, keepProgram, keepRack, keepArrival);
     });
 }
 
-void Session::addImported (std::shared_ptr<ImportedProject> p, const String& program, const String& rack)
+void Session::addImported (std::shared_ptr<ImportedProject> p, const String& program, const String& rack, Arrival arrival)
 {
     // The tracks are there at once, and every file's clips as soon as it has been copied. All of it is one step for undo.
-    const auto step = "import " + newId();
+    const auto step = arrival.step.isNotEmpty() ? arrival.step : "import " + newId();
     auto places = std::make_shared<ImportedProject::Places>();
     const auto tracks = p->tracksFor (doc(), *places, [this] (auto& x) { return insertFor (x); }, &p->skipped);
     perform (rack.isNotEmpty() ? edits::intoRack (doc(), tracks, rack) : tracks, step);
@@ -3000,7 +3052,7 @@ void Session::addImported (std::shared_ptr<ImportedProject> p, const String& pro
     struct Waiting { Changes changes; uint32 since = 0; };
     auto waiting = std::make_shared<Waiting>();
 
-    share (files, [this, p, program, waiting, step, rack] (auto shared)
+    share (files, [this, p, program, waiting, step, rack, arrival] (auto shared)
     {
         perform (std::exchange (waiting->changes, {}), step);
         keepOrigins (shared);
@@ -3013,7 +3065,9 @@ void Session::addImported (std::shared_ptr<ImportedProject> p, const String& pro
         const auto pads = p->tracks.size() == 1 ? p->tracks.front().pads.size() : 0;
         showMessage (rack.isNotEmpty() || (pads > 0 && p->numItems() == 0) ? "LOADED " + p->tracks.front().name.toUpperCase() + " WITH " + String ((int) pads) + " PADS"
                                                                           : "IMPORTED " + String ((int) p->tracks.size()) + " TRACKS WITH " + String (p->numItems()) + " CLIPS");
-        if (! left.isEmpty())
+        if (arrival.done)
+            arrival.done ({}, left);
+        else if (! left.isEmpty())
             showReport (program + " import", (rack.isNotEmpty() ? "Loaded " + p->tracks.front().name : "Imported " + String ((int) p->tracks.size()) + (p->tracks.size() == 1 ? " track" : " tracks")) + ". Not everything could be taken over as it was:", left);
     }, "IMPORTING THE " + program.toUpperCase() + " PROJECT:", [this, p, places, step, waiting] (auto& sound, auto& shared)
     {
