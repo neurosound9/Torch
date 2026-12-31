@@ -790,7 +790,8 @@ public:
     void soundsToPads (const juce::String& rackId, int note, const juce::Array<juce::File>&);
     /** Each of them onto the pad of its note. */
     struct PadFile { int note = 0; juce::File file; bool chokes = false; };
-    void soundsOntoPads (const juce::String& rackId, const std::vector<PadFile>&, const juce::String& mergeKey = {});
+    void soundsOntoPads (const juce::String& rackId, const std::vector<PadFile>&, const juce::String& mergeKey = {},
+                         std::function<void (juce::StringArray notLoaded)> done = {});
     /** A preset of a NeuroRack, or a rack of Ableton Live. */
     static bool isRack (const juce::File&);
     /** Where the presets lie, on this computer. */

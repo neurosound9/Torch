@@ -2693,14 +2693,14 @@ void Session::soundsToPads (const String& rack, int note, const Array<File>& fil
     }, "LOADING THE SOUNDS");
 }
 
-void Session::soundsOntoPads (const String& rack, const std::vector<PadFile>& sounds, const String& mergeKey)
+void Session::soundsOntoPads (const String& rack, const std::vector<PadFile>& sounds, const String& mergeKey, std::function<void (StringArray)> done)
 {
     if (mayNot() || sounds.empty())
         return;
     Array<File> files;
     for (auto& x : sounds)
         files.addIfNotAlreadyThere (x.file);
-    share (files, [this, rack, sounds, files, mergeKey] (auto shared)
+    share (files, [this, rack, sounds, files, mergeKey, done] (auto shared)
     {
         std::vector<edits::PadSound> all;
         for (auto& x : sounds)
@@ -2710,6 +2710,15 @@ void Session::soundsOntoPads (const String& rack, const std::vector<PadFile>& so
             if (const auto changes = edits::soundsOnPads (doc(), rack, all); ! changes.empty())
                 perform (changes, mergeKey);
         tellUnread (files, shared);
+        if (done)
+        {
+            const auto there = pads::of (doc(), rack);
+            StringArray missing;
+            for (auto& x : sounds)
+                if (shared.count (x.file.getFullPathName()) == 0 || there.count (x.note) == 0)
+                    missing.addIfNotAlreadyThere (x.file.getFileName());
+            done (missing);
+        }
     }, "LOADING THE SOUNDS");
 }
 

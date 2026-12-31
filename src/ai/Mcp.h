@@ -45,6 +45,9 @@ private:
     void serve (juce::StreamingSocket&);
     /** The result of "tools/call". */
     var call (const String& tool, const var& arguments);
+    struct Job;
+    /** On the message thread. The next tool only comes when this one has really ended, so that each of them is a step of its own for undo. */
+    void end (std::shared_ptr<Job>, const String& answer);
 
     Desk& desk;
     const String key;

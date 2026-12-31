@@ -47,7 +47,7 @@ struct Desk
     virtual bool canChangeTempo() = 0;
 
     /** Everything that can be put into a slot: the "effect" of an insert and its name. */
-    struct Plugin { String effect, name; };
+    struct Plugin { String effect, name, maker, kind; };
     virtual std::vector<Plugin> plugins() const = 0;
     struct Knob { String key, name, text; };
     virtual std::vector<Knob> knobs (const String& insert) const = 0;
@@ -75,7 +75,11 @@ struct Desk
     /** Into the folder for renders. Says what went wrong, or nothing. */
     virtual String render (const Render&)                   { return "it can't be rendered here"; }
     virtual void chat (const String&)                       {}
-    /** Files of this computer onto the pads of a NeuroRack. It goes on for a while after this. Says what went wrong, or nothing. */
+    /** Something that a tool has begun still goes on, such as loading sounds. */
+    virtual bool isBusy() const                             { return false; }
+    /** What went wrong with it after the tool had answered. Asking takes it away. */
+    virtual String takeTrouble()                            { return {}; }
+    /** Files of this computer onto the pads of a NeuroRack. It goes on for a while after this, see isBusy(). Says what went wrong, or nothing. */
     struct PadFile { int note = 0; juce::File file; bool chokes = false; };
     virtual String loadPads (const String& /*rack*/, const std::vector<PadFile>&)  { return "sounds can't be loaded here"; }
 

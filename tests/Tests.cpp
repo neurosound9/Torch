@@ -6327,7 +6327,7 @@ static void testPlugins()
     const auto only = juce::SystemStats::getEnvironmentVariable ("TORCH_ONLY", {});
     const bool display = juce::SystemStats::getEnvironmentVariable ("DISPLAY", {}).isNotEmpty() || juce::SystemStats::getOperatingSystemType() != juce::SystemStats::Linux;
     int tried = 0;
-    for (auto& [plugin, maker] : library.all())
+    for (auto& [plugin, maker, kind] : library.all())
     {
         if (only.isNotEmpty() && only != plugin.name)
             continue;
@@ -8505,7 +8505,7 @@ struct DeskOnPaper : ai::Desk
         for (auto& e : Effect::all())
             out.push_back ({ e.id, e.name });
         out.push_back ({ comp1, "Comp: One" });
-        out.push_back ({ synth1, "Synth" });
+        out.push_back ({ synth1, "Synth", "Acme", "Instrument|Synth" });
         out.push_back ({ PluginRef { 77, "NeuroComp", false }.toString(), "NeuroComp" });
         return out;
     }
@@ -8542,6 +8542,10 @@ struct DeskOnPaper : ai::Desk
     void quantise (const std::set<String>& c, double grid) override             { did.add ("quantise " + String (c.size()) + " " + String (grid)); }
     String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd())); return {}; }
     void chat (const String& s) override                { did.add ("chat " + s); }
+    bool loading = false;
+    String trouble;
+    bool isBusy() const override                       { return loading; }
+    String takeTrouble() override                      { return std::exchange (trouble, String()); }
     String loadPads (const String&, const std::vector<PadFile>& all) override
     {
         for (auto& x : all)
@@ -8778,6 +8782,27 @@ void testMcp()
     };
     const auto textOf = [] (const var& result) { return result["content"][0]["text"].toString(); };
 
+    // it answers when the sounds are there, not before, and tells what went wrong meanwhile
+    q.run ("add_track", R"({"kind":"pads","name":"Kit"})");
+    const auto load = [&]
+    {
+       #if JUCE_WINDOWS
+        const String kick = "C:/kit/kick.wav";
+       #else
+        const String kick = "/kit/kick.wav";
+       #endif
+        q.loading = true;
+        const auto begun = juce::Time::getMillisecondCounterHiRes();
+        juce::Timer::callAfterDelay (300, [&q] { q.loading = false; });
+        const auto text = textOf (call ("load_pads", R"({"track":"Kit","sounds":"C2=)" + kick + R"("})"));
+        CHECK (juce::Time::getMillisecondCounterHiRes() - begun > 250);
+        return text;
+    };
+    CHECK (load().startsWith ("OK, 1 sounds") && seen[seen.size() - 1].startsWith ("OK, 1 sounds"));
+    q.trouble = "kick.wav is broken";
+    CHECK (load() == "ERROR: kick.wav is broken" && q.trouble.isEmpty());
+    seen.clear();
+
     // coming in
     const String hello (R"({"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}})");
     const auto in = post (hello, good);
@@ -9009,9 +9034,16 @@ void testAssistant()
     CHECK (description.contains ("\"Lead Vox\" audio, -3.0 dB, pan -50, muted") && description.contains ("plugins: COMP (off)") && description.contains ("[SELECTED]") && description.contains ("in \"Guitars\""));
     const auto size = juce::JSON::toString (ai::tools (p), true).length() + ai::instructions (p).length();
     std::cout << "tools and instructions: " << size << " characters" << std::endl;
-    CHECK (size < 14500);
-    CHECK (ai::tools (p).size() == 23);
+    CHECK (size < 15000);
+    CHECK (ai::tools (p).size() == 24);
 
+    {
+        // a plugin that is not there is not taken for another one that has the letters somewhere
+        CHECK (no (p.run ("add_plugin", R"({"track":"Beat","plugin":"rocom"})")) && no (p.run ("add_plugin", R"({"track":"Beat","plugin":"nth"})")));
+        CHECK (p.run ("find_plugins", "{}").contains ("Instruments (") && p.run ("find_plugins", "{}").contains ("NeuroComp"));
+        CHECK (p.run ("find_plugins", R"({"what":"comp"})").contains ("NeuroComp") && ! p.run ("find_plugins", R"({"what":"comp"})").contains ("Synth") && no (p.run ("find_plugins", R"({"what":"rocom"})")));
+        CHECK (p.run ("find_plugins", R"({"what":"synths acme"})") == "Instruments (1): Synth");
+    }
     {
         // sounds for the pads. A whole path begins with a drive on Windows
        #if JUCE_WINDOWS

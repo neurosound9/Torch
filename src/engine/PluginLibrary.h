@@ -24,6 +24,7 @@ public:
     {
         PluginRef ref;
         String maker;
+        String kind;                                            ///< what the maker calls it, such as "Instrument|Synth"
     };
     std::vector<Item> all() const;                              ///< by maker, then name
 

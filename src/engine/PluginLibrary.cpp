@@ -87,7 +87,7 @@ std::vector<PluginLibrary::Item> PluginLibrary::all() const
 {
     std::vector<Item> out;
     for (auto& d : list.getTypes())
-        out.push_back ({ refOf (d), d.manufacturerName.trim() });
+        out.push_back ({ refOf (d), d.manufacturerName.trim(), d.category });
     std::sort (out.begin(), out.end(), [] (auto& a, auto& b)
     {
         const auto c = a.maker.compareIgnoreCase (b.maker);

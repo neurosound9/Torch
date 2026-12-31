@@ -10,14 +10,7 @@ namespace
 constexpr size_t longestHead = 16384, longestBody = 4u << 20;
 constexpr const char* lookAtSong = "look_at_song";
 
-/** One call, on its way to the message thread and back. */
 enum JobState { waiting, begun, dropped };
-struct Job
-{
-    std::atomic<int> state { waiting };
-    juce::WaitableEvent done;
-    var result;
-};
 
 var object (std::initializer_list<std::pair<const char*, var>> values)
 {
@@ -209,6 +202,30 @@ Mcp::Reply Mcp::answer (const Request& r)
 }
 
 /** Without a name: the list of the tools, which also needs the message thread. */
+/** One call, on its way to the message thread and back. */
+struct Mcp::Job
+{
+    std::atomic<int> state { waiting };
+    juce::WaitableEvent done;
+    var result;
+};
+
+void Mcp::end (std::shared_ptr<Job> job, const String& answer)
+{
+    if (desk.isBusy())
+        return juce::Timer::callAfterDelay (30, [weak = self, job, answer]
+        {
+            if (weak != nullptr)
+                weak->end (job, answer);
+        });
+    const auto trouble = desk.takeTrouble();
+    const auto text = trouble.isNotEmpty() ? "ERROR: " + trouble : answer;
+    job->result = textResult (text);
+    if (told && (text.startsWith ("OK") || text.startsWith ("ERROR")))
+        told (text);
+    job->done.signal();
+}
+
 var Mcp::call (const String& name, const var& arguments)
 {
     auto job = std::make_shared<Job>();
@@ -228,9 +245,9 @@ var Mcp::call (const String& name, const var& arguments)
         {
             d.begin();
             const auto text = ai::run (d, name, arguments);
-            job->result = textResult (text);
-            if (weak != nullptr && weak->told && (text.startsWith ("OK") || text.startsWith ("ERROR")))
-                weak->told (text);
+            if (weak != nullptr)
+                weak->end (job, text);
+            return;
         }
         job->done.signal();
     });

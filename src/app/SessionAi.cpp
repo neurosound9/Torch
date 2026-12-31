@@ -55,7 +55,7 @@ struct Session::Desk : ai::Desk
             if (e.instrument)                       // the old effects only play on in projects that have them
                 out.push_back ({ e.id, e.name });
         for (auto& i : s.library().all())
-            out.push_back ({ i.ref.toString(), i.ref.name });
+            out.push_back ({ i.ref.toString(), i.ref.name, i.maker, i.kind });
         return out;
     }
 
@@ -190,9 +190,20 @@ struct Session::Desk : ai::Desk
                 return x.file.getFileName() + " is no sound. WAV, AIFF, FLAC, OGG and MP3 work";
             all.push_back ({ x.note, x.file, x.chokes });
         }
-        s.soundsOntoPads (rack, all, step);
+        ++loading->left;
+        s.soundsOntoPads (rack, all, step, [l = loading] (StringArray missing)
+        {
+            --l->left;
+            if (! missing.isEmpty())
+                l->trouble = "these could not be loaded: " + missing.joinIntoString (", ");
+        });
         return {};
     }
+
+    struct Loading { int left = 0; String trouble; };
+    const std::shared_ptr<Loading> loading = std::make_shared<Loading>();       ///< the files may take longer than this lives
+    bool isBusy() const override                        { return loading->left > 0; }
+    String takeTrouble() override                       { return std::exchange (loading->trouble, String()); }
 
     std::vector<Project> projects() const override
     {

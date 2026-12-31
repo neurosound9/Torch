@@ -85,8 +85,26 @@ String plain (const String& s)
     return out;
 }
 
-/** The best fit for a name among many, or -1: the same, then the beginning, then all its words. */
-int bestFit (const String& wanted, const juce::StringArray& names)
+/** Where a word begins, all of this is in it, without looking at spaces and the like: "proq" is in "FabFilter Pro-Q 3", but "ssd" not in "bassdude". */
+bool hasWord (const String& name, const String& plainWord)
+{
+    if (plainWord.isEmpty())
+        return false;
+    juce::juce_wchar before = ' ';
+    for (int i = 0; i < name.length(); before = name[i++])
+    {
+        using CF = juce::CharacterFunctions;
+        const auto c = name[i];
+        const bool begins = CF::isLetterOrDigit (c) && (! CF::isLetterOrDigit (before) || CF::isDigit (c) != CF::isDigit (before) || (CF::isUpperCase (c) && ! CF::isUpperCase (before)));
+        if (begins && plain (name.substring (i)).startsWith (plainWord))
+            return true;
+    }
+    return false;
+}
+
+/** The best fit for a name among many, or -1: the same, then the beginning, then all its words.
+    With "wholeWords" nothing fits by chance, in the middle of a word: for names that somebody may ask for although they are not there. */
+int bestFit (const String& wanted, const juce::StringArray& names, bool wholeWords = false)
 {
     const auto w = plain (wanted);
     if (w.isEmpty())
@@ -99,9 +117,9 @@ int bestFit (const String& wanted, const juce::StringArray& names)
         int score = 0;
         if (n == w)                             score = 4000;
         else if (n.startsWith (w))              score = 3000;
-        else if (n.contains (w))                score = 2000;
-        else if (std::all_of (words.begin(), words.end(), [&] (auto& x) { return n.contains (plain (x)); }))     score = 1000;
-        else if (n.length() > 2 && w.contains (n))      score = 500 + n.length();
+        else if (wholeWords ? hasWord (names[i], w) : n.contains (w))       score = 2000;
+        else if (std::all_of (words.begin(), words.end(), [&] (auto& x) { return wholeWords ? hasWord (names[i], plain (x)) : n.contains (plain (x)); }))     score = 1000;
+        else if (n.length() > 2 && (wholeWords ? hasWord (wanted, n) : w.contains (n)))     score = 500 + n.length();
         if (score > 0 && score != 500 + n.length())
             score -= juce::jmin (400, n.length());      // the shorter name is meant
         if (score > bestScore)
@@ -604,6 +622,29 @@ String knobList (const Desk& desk, const String& insert)
     return s.isEmpty() ? String ("no knobs can be seen, it may not be installed here") : s.joinIntoString (", ");
 }
 
+String findPlugins (Desk& desk, const Arguments& a)
+{
+    const auto what = a.text ("what");
+    const auto words = juce::StringArray::fromTokens (what, " ,", {});
+    juce::StringArray instruments, effects;
+    for (auto& p : desk.plugins())
+        if (std::all_of (words.begin(), words.end(), [&] (auto& w) { const auto x = plain (w); return x.isEmpty() || hasWord (p.name + " " + p.maker + " " + p.kind, x) || (x.endsWithChar ('s') && hasWord (p.kind, x.dropLastCharacters (1))); }))
+            (isInstrument (p.effect) ? instruments : effects).add (p.name);
+    if (instruments.isEmpty() && effects.isEmpty())
+        refuse ("there is no plugin for \"" + what + "\" here. Without what, find_plugins tells all");
+    String s;
+    for (auto& [title, names] : { std::pair { "Instruments", &instruments }, { "Effects", &effects } })
+    {
+        constexpr int most = 150;
+        if (names->isEmpty())
+            continue;
+        s << (s.isEmpty() ? "" : "\n") << title << " (" << names->size() << "): " << names->joinIntoString (", ", 0, most);
+        if (names->size() > most)
+            s << " and " << names->size() - most << " more: say what to look for";
+    }
+    return s;
+}
+
 String addPlugin (Desk& desk, const Arguments& a)
 {
     const auto& d = desk.doc();
@@ -612,9 +653,9 @@ String addPlugin (Desk& desk, const Arguments& a)
     juce::StringArray names;
     for (auto& p : all)
         names.add (p.name);
-    const auto fit = bestFit (a.text ("plugin"), names);
+    const auto fit = bestFit (a.text ("plugin"), names, true);
     if (fit < 0)
-        refuse ("there is no plugin \"" + a.text ("plugin") + "\" here. There are: " + names.joinIntoString (", ").substring (0, 1500));
+        refuse ("there is no plugin \"" + a.text ("plugin") + "\" here. find_plugins tells which there are. Some of them: " + names.joinIntoString (", ").substring (0, 1000));
     String id;
     const auto c = edits::addInsert (d, track, all[(size_t) fit].effect, &id);
     if (c.empty())
@@ -1173,7 +1214,7 @@ String loadPads (Desk& desk, const Arguments& a)
         all.push_back (x);
     if (const auto wrong = desk.loadPads (rack, all); wrong.isNotEmpty())
         refuse (wrong);
-    return "OK, " + String ((int) all.size()) + " sounds are being loaded on " + quoted (d, rack) + ". They are there in a moment";
+    return "OK, " + String ((int) all.size()) + " sounds for " + quoted (d, rack);
 }
 
 String lookAtNotes (Desk& desk, const Arguments& a)
@@ -1620,6 +1661,7 @@ const std::vector<Tool>& all()
             { "tracks", "string", "names or numbers with commas between them", true }, { "name", "string", "of the new folder or group" }, { "before", "string", "for move: the track that comes after them" } }, organise },
         { "select", "Selects tracks, or bars on them. Many commands of the menu work on what is selected.",
           { { "tracks", "string", "names or numbers with commas between them, or \"all\"", true }, { "from_bar", "number", "" }, { "to_bar", "number", "" } }, selectTracks },
+        { "find_plugins", "Which plugins there are.", { { "what", "string", "a name, maker or kind, such as synth" } }, findPlugins },
         { "add_plugin", "Puts an effect or instrument on a track and tells its knobs.", { track, { "plugin", "string", "name", true } }, addPlugin },
         { "change_plugin", "Turns a knob of a plugin on a track, switches it on or off, opens its window, or removes it. Without knob it tells all knobs.",
           { track, { "plugin", "string", "name", true }, { "knob", "string", "name of the knob" }, { "value", "string", "with the unit of the knob, such as -18 or 35" },
