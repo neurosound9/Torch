@@ -1,6 +1,7 @@
 #include "Tools.h"
 #include "Guide.h"
 #include "../core/Automation.h"
+#include "../core/Draw.h"
 #include "../core/Edits.h"
 #include "../core/Effects.h"
 #include "../core/Midi.h"
@@ -1076,6 +1077,243 @@ String writeMidi (Desk& desk, const Arguments& a)
     return "OK, " + String ((int) all.size()) + " notes on " + quoted (d, track) + " from bar " + barText (d, start) + " to " + barText (d, start + times * length);
 }
 
+//============================================================================== notes that are there
+struct Found { const Entity* note; double beat; };
+
+constexpr double early = 0.06;          ///< a note this much before a bar was meant for it, in beats
+
+/** The notes of a MIDI track in these bars, with their places in the song, the first one first. */
+std::vector<Found> notesOf (const Document& d, const String& track, const Arguments& a)
+{
+    if (d.find (track)->str ("kind") != "midi")
+        refuse (quoted (d, track) + " is not a MIDI track");
+    const auto from = a.number ("from_bar"), to = a.number ("to_bar");
+    if (from && to && *to <= *from)
+        refuse ("to_bar has to be after from_bar. Bar 5 lies between 5 and 6");
+    const auto first = from ? beatOf (d, *from) - early : -1.0, last = to ? beatOf (d, *to) - early : from ? beatOf (d, std::floor (*from) + 1) - early : 1.0e9;
+    std::vector<Found> out;
+    for (auto* c : clipsOf (d, track))
+        for (auto* n : d.childrenOfType (c->id, "note"))
+            if (const auto beat = c->num ("start") + n->num ("start"); beat >= first && beat < last)
+                out.push_back ({ n, beat });
+    std::sort (out.begin(), out.end(), [] (auto& x, auto& y) { return x.beat != y.beat ? x.beat < y.beat : x.note->num ("pitch") < y.note->num ("pitch"); });
+    return out;
+}
+
+String pitchText (int pitch)            { return juce::MidiMessage::getMidiNoteName (pitch, true, true, 4); }
+
+/** As short as it can be: 1, 2.5 or 3.021. */
+String shortNumber (double v)
+{
+    auto s = String (v, 3);
+    while (s.endsWithChar ('0'))
+        s = s.dropLastCharacters (1);
+    return s.endsWithChar ('.') ? s.dropLastCharacters (1) : s;
+}
+
+/** "CC1", "bend" or "pressure": how it is called in a clip. */
+String controllerFor (const String& text)
+{
+    const auto t = plain (text);
+    if (t == "bend" || t == "pitchbend")                    return "bend";
+    if (t == "pressure" || t == "aftertouch")               return "pressure";
+    if (t == "sustain" || t == "pedal")                     return "64";
+    if (t == "modulation" || t == "modwheel" || t == "mod") return "1";
+    if (t == "expression")                                  return "11";
+    const auto number = t.startsWith ("cc") ? t.substring (2) : t;
+    if (number.isEmpty() || ! number.containsOnly ("0123456789") || number.getIntValue() > 119)
+        refuse ("controller is CC0 to CC119, bend or pressure, not \"" + text + "\"");
+    return String (number.getIntValue());
+}
+String controllerText (const String& key)               { return key == "bend" || key == "pressure" ? key : "CC" + key; }
+
+/** The bend goes from -100 to 100 of its range, everything else from 0 to 127. */
+double controllerPlace (const String& key, double v)    { return key == "bend" ? juce::jlimit (0.0, 1.0, (v / 100 + 1) / 2) : juce::jlimit (0.0, 1.0, v / 127); }
+double controllerValue (const String& key, double p)    { return key == "bend" ? (p * 2 - 1) * 100 : p * 127; }
+
+String lookAtNotes (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto track = trackFor (desk, a.text ("track"));
+    const auto all = notesOf (d, track, a);
+    const auto bar = edits::barLength (d);
+    constexpr size_t most = 600;
+    String s;
+    s << quoted (d, track) << ", " << (int) all.size() << " notes: pitch beat length velocity";
+    int now = -1;
+    for (size_t i = 0; i < all.size() && i < most; ++i)
+    {
+        const auto at = (int) std::floor ((all[i].beat + early) / bar);
+        s << (at != now ? "\nbar " + String (at + 1) + ": " : String (", "));
+        now = at;
+        // just before the bar it is less than 1
+        s << pitchText ((int) all[i].note->num ("pitch")) << " " << shortNumber (all[i].beat - at * bar + 1) << " " << shortNumber (all[i].note->num ("length")) << " " << (int) all[i].note->num ("velocity");
+    }
+    if (all.size() > most)
+        s << "\nand " << (int) (all.size() - most) << " more: ask for fewer bars";
+
+    // the controllers in the same bars
+    const auto from = a.number ("from_bar"), to = a.number ("to_bar");
+    const auto first = from ? beatOf (d, *from) : 0.0, last = to ? beatOf (d, *to) : from ? beatOf (d, std::floor (*from) + 1) : 1.0e9;
+    std::map<String, std::map<double, double>> moves;
+    for (auto* c : clipsOf (d, track))
+        for (auto* e : d.childrenOfType (c->id, "cc"))
+            if (const auto beat = c->num ("start") + e->num ("start"); beat >= first - 1.0e-6 && beat < last)
+                moves[e->str ("key")][beat] = e->num ("value");
+    for (auto& [key, values] : moves)
+    {
+        // a glide is many small steps: some of them say enough
+        const auto step = juce::jmax ((size_t) 1, (values.size() + 39) / 40);
+        s << "\n" << controllerText (key) << ", bar:beat=value" << (step > 1 ? ", " + String ((int) values.size()) + " values, not all named" : String()) << ": ";
+        size_t i = 0;
+        bool comma = false;
+        for (auto& [beat, value] : values)
+        {
+            if (i++ % step != 0 && i != values.size())
+                continue;
+            const auto at = (int) std::floor (beat / bar + 1.0e-6);
+            s << (comma ? ", " : "") << at + 1 << ":" << shortNumber (beat - at * bar + 1) << "=" << juce::roundToInt (controllerValue (key, value));
+            comma = true;
+        }
+    }
+    return s;
+}
+
+String editNotes (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto track = trackFor (desk, a.text ("track"));
+    auto all = notesOf (d, track, a);
+    if (a.has ("pitch"))
+    {
+        std::set<int> pitches;
+        for (auto& p : juce::StringArray::fromTokens (a.text ("pitch"), ", ", {}))
+            if (p.isNotEmpty())
+            {
+                const auto n = pitchOf (p);
+                if (n < 0 || n > 127)
+                    refuse ("\"" + p + "\" is no note. Notes look like C4, F#3 or 36");
+                pitches.insert (n);
+            }
+        all.erase (std::remove_if (all.begin(), all.end(), [&] (auto& f) { return pitches.count ((int) f.note->num ("pitch")) == 0; }), all.end());
+    }
+    if (const auto beat = a.number ("beat"))
+    {
+        const auto bar = edits::barLength (d);
+        all.erase (std::remove_if (all.begin(), all.end(), [&] (auto& f)
+        {
+            const auto at = std::floor ((f.beat + early) / bar);
+            return std::abs (f.beat - at * bar + 1 - *beat) > early;
+        }), all.end());
+    }
+    if (all.empty())
+        refuse ("there are no such notes on " + quoted (d, track) + ". look_at_notes tells which there are");
+
+    juce::StringArray done;
+    Changes c;
+    if (a.flag ("remove").value_or (false))
+    {
+        for (auto& f : all)
+            c.push_back (Change::del (f.note->id));
+        desk.perform (c);
+        return "OK, removed " + String ((int) all.size()) + " notes from " + quoted (d, track);
+    }
+    const auto semitones = a.number ("transpose"), move = a.number ("move_beats"), length = a.number ("length"), longer = a.number ("change_length"),
+               velocity = a.number ("velocity"), louder = a.number ("change_velocity");
+    const auto looseTime = a.number ("loosen_beats"), looseVelocity = a.number ("loosen_velocity");
+    if (length && *length <= 0)
+        refuse ("a length is more than 0");
+    auto random = juce::Random::getSystemRandom();
+    // two together are close to how people play: small differences are more frequent
+    const auto about = [&] { return random.nextDouble() + random.nextDouble() - 1; };
+    for (auto& f : all)
+    {
+        Props p;
+        if (semitones)
+        {
+            const auto pitch = f.note->num ("pitch") + std::round (*semitones);
+            if (pitch < 0 || pitch > 127)
+                refuse ("that would lead out of the range of the notes");
+            p["pitch"] = pitch;
+        }
+        if (move || looseTime)
+            p["start"] = juce::jmax (0.0, f.note->num ("start") + move.value_or (0) + (looseTime ? about() * std::abs (*looseTime) : 0.0));
+        if (length || longer)
+            p["length"] = juce::jmax (1.0 / 64, length.value_or (f.note->num ("length")) + longer.value_or (0));
+        if (velocity || louder || looseVelocity)
+            p["velocity"] = juce::jlimit (1.0, 127.0, std::round (velocity.value_or (f.note->num ("velocity")) + louder.value_or (0) + (looseVelocity ? about() * std::abs (*looseVelocity) : 0.0)));
+        if (p.count ("start") + p.count ("length") > 0)
+            p["was"] = p["wasLength"] = -1;             // this is how it is meant now
+        if (! p.empty())
+            c.push_back (Change::set (f.note->id, p));
+    }
+    if (c.empty())
+        refuse ("say what to change");
+    for (auto& [what, value] : std::initializer_list<std::pair<const char*, std::optional<double>>> { { "transposed by ", semitones }, { "moved by ", move }, { "length ", length }, { "length changed by ", longer },
+                                                                                                      { "velocity ", velocity }, { "velocity changed by ", louder }, { "timing loosened by ", looseTime }, { "velocity loosened by ", looseVelocity } })
+        if (value)
+            done.add (what + shortNumber (*value));
+    desk.perform (c);
+    return "OK, " + String ((int) all.size()) + " notes on " + quoted (d, track) + ": " + done.joinIntoString (", ");
+}
+
+String writeController (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto track = trackFor (desk, a.text ("track"));
+    if (d.find (track)->str ("kind") != "midi")
+        refuse (quoted (d, track) + " is not a MIDI track");
+    const auto key = controllerFor (a.text ("controller"));
+    const auto start = beatOf (d, a.number ("bar").value_or (1));
+
+    std::vector<draw::Dot> dots;
+    for (auto& p : juce::StringArray::fromTokens (a.text ("points"), ",;\n", {}))
+        if (p.containsChar ('='))
+        {
+            const auto beat = Arguments::numberIn (p.upToFirstOccurrenceOf ("=", false, false), "beat");
+            if (beat < 1)
+                refuse ("beats begin with 1");
+            dots.push_back ({ start + beat - 1, controllerPlace (key, Arguments::numberIn (p.fromFirstOccurrenceOf ("=", false, false), "value")) });
+        }
+    if (dots.empty())
+        refuse ("points look like \"1=40, 3=100\": beat=value");
+    std::stable_sort (dots.begin(), dots.end(), [] (auto& x, auto& y) { return x.beat < y.beat; });
+
+    const Entity* clip = nullptr;
+    for (auto* c : clipsOf (d, track))
+        if (const auto from = c->num ("start"); dots.front().beat >= from - 1.0e-6 && dots.back().beat <= from + c->num ("length") + 1.0e-6)
+            clip = c;
+    if (clip == nullptr)
+        refuse ("there is no single clip on " + quoted (d, track) + " for all these beats. Write the notes first, or one clip at a time");
+
+    // a glide is made of steps that nobody hears
+    const auto step = key == "bend" ? 1.0 / 48 : 1.0 / 24;
+    if ((dots.back().beat - dots.front().beat) / step > 6000)
+        refuse ("that is too long for one call");
+    const bool glides = a.flag ("glide").value_or (true) && key != "64";
+    std::vector<draw::Dot> values;
+    for (size_t i = 0; i < dots.size(); ++i)
+    {
+        values.push_back (dots[i]);
+        if (glides && i + 1 < dots.size() && dots[i].value != dots[i + 1].value)
+        {
+            const auto length = dots[i + 1].beat - dots[i].beat;
+            const auto steps = juce::roundToInt (std::ceil (length / step));
+            for (int k = 1; k < steps; ++k)
+                values.push_back ({ dots[i].beat + length * k / steps, dots[i].value + (dots[i + 1].value - dots[i].value) * k / steps });
+        }
+    }
+    Changes c;
+    const auto origin = clip->num ("start");
+    for (auto* e : d.childrenOfType (clip->id, "cc"))
+        if (const auto at = origin + e->num ("start"); e->str ("key") == key && at >= dots.front().beat - 1.0e-6 && at <= dots.back().beat + 1.0e-6)
+            c.push_back (Change::del (e->id));
+    for (auto& v : values)
+        c.push_back (edits::addControl (clip->id, { key, juce::jmax (0.0, v.beat - origin), v.value }));
+    desk.perform (c);
+    return "OK, " + controllerText (key) + " on " + quoted (d, track) + " from bar " + barText (d, dots.front().beat) + " to " + barText (d, dots.back().beat) + ". It stays at the last value";
+}
+
 String marker (Desk& desk, const Arguments& a)
 {
     const auto& d = desk.doc();
@@ -1356,6 +1594,16 @@ const std::vector<Tool>& all()
           { track, { "bar", "number", "where it begins", true },
             { "notes", "string", "\"pitch beat length velocity\" with commas, beat 1 is the first quarter note. \"C1 1 0.5 110, D1 2 0.5 100\". Middle C is C4. Drums: kick C2, snare D2, hi-hat F#2", true },
             { "repeat", "number", "how many times in a row" }, { "replace", "boolean", "delete the notes that are there" } }, writeMidi },
+        { "look_at_notes", "The notes and controllers of a MIDI track, bar by bar, as write_midi takes them.",
+          { track, { "from_bar", "number", "alone: only this bar" }, { "to_bar", "number", "" } }, lookAtNotes },
+        { "edit_notes", "Changes or removes notes: all of the track, or those in some bars, of a pitch or on a beat.",
+          { track, { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "pitch", "string", "only these: \"C2, F#2\"" }, { "beat", "number", "only on this beat of the bar" },
+            { "transpose", "number", "semitones" }, { "move_beats", "number", "0.02 is laid back" }, { "length", "number", "" }, { "change_length", "number", "" },
+            { "velocity", "number", "" }, { "change_velocity", "number", "" }, { "loosen_beats", "number", "at random up to this: 0.02 is human" }, { "loosen_velocity", "number", "" },
+            { "remove", "boolean", "" } }, editNotes },
+        { "write_controller", "Writes a controller or bend into a MIDI clip that is there, gliding between the points.",
+          { track, { "controller", "string", "CC1, CC64, bend or pressure", true }, { "bar", "number", "where beat 1 is", true },
+            { "points", "string", "beat=value: \"1=40, 4=110\". 0 to 127, bend -100 to 100", true }, { "glide", "boolean", "" } }, writeController },
         { "marker", "Adds or deletes a marker.", { { "action", "string", "", true, { "add", "delete" } }, { "name", "string", "" }, { "bar", "number", "" } }, marker },
         { "look_at_track", "Tells the clips, plugins with their knobs, and sends of a track.", { track }, [] (Desk& d, const Arguments& a) { return look (d, a); } },
         { "render", "Renders the song or some bars of it into an audio file at once.",

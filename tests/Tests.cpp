@@ -8927,6 +8927,52 @@ void testAssistant()
     CHECK (ok (p.run ("write_midi", R"({"track":"Beat","bar":5,"notes":[{"pitch":"F#3","beat":1.5,"length":0.25},{"pitch":60,"beat":"2"},"Bb4 3 1"]})")) && notes() == 19);
     CHECK (ok (p.run ("write_midi", R"({"track":"Beat","bar":1,"notes":"C2 1 1","replace":true})")) && notes() == 16);
     CHECK (no (p.run ("write_midi", R"({"track":"Lead Vox","bar":1,"notes":"C4 1 1"})")) && no (p.run ("write_midi", R"({"track":"Beat","bar":1,"notes":"H4 1 1"})")) && no (p.run ("write_midi", R"({"track":"Beat","bar":1})")));
+    {
+        // reading and changing notes, and controllers
+        DeskOnPaper o;
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        o.run ("write_midi", R"({"track":"Keys","bar":1,"notes":"C2 1 0.5 110, D2 2.021 0.25 100, F#2 2.5 0.5 60, D2 4 0.25 90","repeat":2})");
+        const auto look = [&] (const String& more = {}) { return o.run ("look_at_notes", R"({"track":"Keys")" + more + "}"); };
+        CHECK (look().contains ("8 notes") && look().contains ("bar 1: C2 1 0.5 110, D2 2.021 0.25 100, F#2 2.5 0.5 60, D2 4 0.25 90\nbar 2: C2 1 0.5 110"));
+        CHECK (look (R"(,"from_bar":2)").contains ("4 notes") && ! look (R"(,"from_bar":2)").contains ("bar 1") && look (R"(,"from_bar":1,"to_bar":3)").contains ("8 notes"));
+
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","from_bar":1,"beat":2.5,"length":1.25,"change_velocity":10})")));
+        CHECK (look (R"(,"from_bar":1)").contains ("F#2 2.5 1.25 70") && look (R"(,"from_bar":2)").contains ("F#2 2.5 0.5 60"));
+        o.begin();
+        CHECK (o.run ("edit_notes", R"({"track":"Keys","pitch":"D2","move_beats":0.02,"velocity":80})").startsWith ("OK, 4 notes"));
+        CHECK (look (R"(,"from_bar":2)").contains ("D2 2.041 0.25 80") && look (R"(,"from_bar":2)").contains ("D2 4.02 0.25 80"));
+        CHECK (ok (o.run ("undo", "{}")) && look (R"(,"from_bar":2)").contains ("D2 2.021 0.25 100"));
+
+        // just before the bar, but meant for it
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","from_bar":2,"beat":1,"move_beats":-0.03,"transpose":12})")));
+        CHECK (look (R"(,"from_bar":2)").contains ("bar 2: C3 0.97 0.5 110") && ! look (R"(,"from_bar":1)").contains ("C3"));
+
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","loosen_beats":0.02,"loosen_velocity":6})")) && look().contains ("8 notes"));
+        CHECK (ok (o.run ("edit_notes", R"({"track":"Keys","pitch":"F#2, C3","remove":true})")) && look().contains ("5 notes"));
+        for (auto* wrong : { R"({"track":"Keys","pitch":"G7","velocity":3})", R"({"track":"Keys","pitch":"H1","velocity":3})", R"({"track":"Keys"})", R"({"track":"Keys","transpose":120})", R"({"track":"Keys","length":0})" })
+            CHECK (no (o.run ("edit_notes", wrong)));
+        CHECK (look().contains ("5 notes"));
+
+        // it glides from point to point, and what was there before goes
+        const auto controls = [&] (const String& key)
+        {
+            std::map<double, double> all;
+            for (auto& [id, e] : o.d.all())
+                if (e.type == "cc" && e.str ("key") == key)
+                    all[e.num ("start")] = e.num ("value");
+            return all;
+        };
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"CC1","bar":1,"points":"1=0, 3=127, 5=64"})")));
+        CHECK (controls ("1").size() > 60 && isNear (controls ("1")[0], 0) && isNear (controls ("1")[1], 0.5, 1.0e-3) && isNear (controls ("1")[2], 1) && isNear (controls ("1")[4], 64.0 / 127));
+        CHECK (look().contains ("CC1, bar:beat=value") && look().contains ("1:1=0") && look().contains ("2:1=64"));
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"mod wheel","bar":1,"points":"1=10, 5=20","glide":false})")) && controls ("1").size() == 2);
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"pitch bend","bar":2,"points":"1=-50, 1.5=0"})")) && isNear (controls ("bend")[4], 0.25) && isNear (controls ("bend")[4.5], 0.5));
+        CHECK (ok (o.run ("write_controller", R"({"track":"Keys","controller":"sustain","bar":1,"points":"1=127, 4=0"})")) && controls ("64").size() == 2);
+        for (auto* wrong : { R"({"track":"Keys","controller":"CC200","bar":1,"points":"1=1"})", R"({"track":"Keys","controller":"CC1","bar":9,"points":"1=1"})", R"({"track":"Keys","controller":"CC1","bar":1,"points":"loud"})" })
+            CHECK (no (o.run ("write_controller", wrong)));
+        o.run ("add_track", R"({"kind":"audio","name":"Vox"})");
+        CHECK (no (o.run ("look_at_notes", R"({"track":"Vox"})")) && no (o.run ("write_controller", R"({"track":"Vox","controller":"CC1","bar":1,"points":"1=1"})")));
+    }
 
     d.apply (tx ({ Change::add ("take", "audio", { { "parent", d.activePlaylist (p.track ("Guitar 1")->id)->id }, { "name", "take" }, { "start", 0.0 }, { "length", 8.0 }, { "source", 8.0 }, { "file", String::repeatedString ("a", 64) + ".wav" } }) }));
     CHECK (ok (p.run ("edit_clips", R"({"action":"split","track":"Guitar 1","target_bar":2})")) && clips ("Guitar 1").size() == 2 && isNear (d.find ("take")->num ("length"), 2));
@@ -8958,7 +9004,7 @@ void testAssistant()
     const auto size = juce::JSON::toString (ai::tools (p), true).length() + ai::instructions (p).length();
     std::cout << "tools and instructions: " << size << " characters" << std::endl;
     CHECK (size < 14000);
-    CHECK (ai::tools (p).size() == 19);
+    CHECK (ai::tools (p).size() == 22);
 
     // ---- what the program can do besides
     {
