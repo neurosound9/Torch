@@ -788,6 +788,9 @@ public:
     /** Says how many could not be taken, and why. */
     void tellUnread (const juce::Array<juce::File>&, const std::map<juce::String, nd::ImportedProject::Shared>&);
     void soundsToPads (const juce::String& rackId, int note, const juce::Array<juce::File>&);
+    /** Each of them onto the pad of its note. */
+    struct PadFile { int note = 0; juce::File file; bool chokes = false; };
+    void soundsOntoPads (const juce::String& rackId, const std::vector<PadFile>&, const juce::String& mergeKey = {});
     /** A preset of a NeuroRack, or a rack of Ableton Live. */
     static bool isRack (const juce::File&);
     /** Where the presets lie, on this computer. */

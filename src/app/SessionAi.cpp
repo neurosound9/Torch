@@ -177,6 +177,23 @@ struct Session::Desk : ai::Desk
 
     void chat (const String& text) override             { s.client().say (text); }
 
+    String loadPads (const String& rack, const std::vector<PadFile>& sounds) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        std::vector<Session::PadFile> all;
+        for (auto& x : sounds)
+        {
+            if (! x.file.existsAsFile())
+                return "there is no file " + x.file.getFullPathName();
+            if (! Session::isSound (x.file))
+                return x.file.getFileName() + " is no sound. WAV, AIFF, FLAC, OGG and MP3 work";
+            all.push_back ({ x.note, x.file, x.chokes });
+        }
+        s.soundsOntoPads (rack, all, step);
+        return {};
+    }
+
     std::vector<Project> projects() const override
     {
         std::vector<Project> out;

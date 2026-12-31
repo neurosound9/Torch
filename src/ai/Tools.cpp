@@ -1131,6 +1131,51 @@ String controllerText (const String& key)               { return key == "bend" |
 double controllerPlace (const String& key, double v)    { return key == "bend" ? juce::jlimit (0.0, 1.0, (v / 100 + 1) / 2) : juce::jlimit (0.0, 1.0, v / 127); }
 double controllerValue (const String& key, double p)    { return key == "bend" ? (p * 2 - 1) * 100 : p * 127; }
 
+String loadPads (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    const auto rack = trackFor (desk, a.text ("track"));
+    if (! routing::isRack (*d.find (rack)))
+        refuse (quoted (d, rack) + " is not a NeuroRack. add_track with the kind pads makes one");
+    const auto noteFor = [] (const String& text)
+    {
+        const auto n = pitchOf (text);
+        if (n < 0 || n > 127)
+            refuse ("\"" + text.trim() + "\" is no note. Notes look like C2, F#2 or 36");
+        return n;
+    };
+    std::set<int> chokes;
+    for (auto& n : juce::StringArray::fromTokens (a.text ("choke"), ", ", {}))
+        if (n.isNotEmpty())
+            chokes.insert (noteFor (n));
+    std::map<int, Desk::PadFile> sounds;
+    // a file may have a comma or a semicolon in its name, but hardly "; C2="
+    juce::StringArray parts;
+    for (auto& p : juce::StringArray::fromTokens (a.text ("sounds"), ";\n", {}))
+        if (parts.isEmpty() || (p.containsChar ('=') && pitchOf (p.upToFirstOccurrenceOf ("=", false, false)) >= 0))
+            parts.add (p);
+        else
+            parts.getReference (parts.size() - 1) << ";" << p;
+    for (auto& p : parts)
+    {
+        if (p.trim().isEmpty())
+            continue;
+        const auto path = p.fromFirstOccurrenceOf ("=", false, false).trim().unquoted().trimCharactersAtEnd ("; ");
+        if (! p.containsChar ('=') || ! juce::File::isAbsolutePath (path) || path.startsWith ("\\\\") || path.startsWith ("//"))
+            refuse ("say the note and the whole path of a file on this computer, such as C2=D:\\Kit\\kick.wav, not \"" + p.trim() + "\"");
+        const auto note = noteFor (p.upToFirstOccurrenceOf ("=", false, false));
+        sounds[note] = { note, juce::File (path), chokes.count (note) != 0 };
+    }
+    if (sounds.empty())
+        refuse ("say which sounds");
+    std::vector<Desk::PadFile> all;
+    for (auto& [note, x] : sounds)
+        all.push_back (x);
+    if (const auto wrong = desk.loadPads (rack, all); wrong.isNotEmpty())
+        refuse (wrong);
+    return "OK, " + String ((int) all.size()) + " sounds are being loaded on " + quoted (d, rack) + ". They are there in a moment";
+}
+
 String lookAtNotes (Desk& desk, const Arguments& a)
 {
     const auto& d = desk.doc();
@@ -1594,6 +1639,8 @@ const std::vector<Tool>& all()
           { track, { "bar", "number", "where it begins", true },
             { "notes", "string", "\"pitch beat length velocity\" with commas, beat 1 is the first quarter note. \"C1 1 0.5 110, D1 2 0.5 100\". Middle C is C4. Drums: kick C2, snare D2, hi-hat F#2", true },
             { "repeat", "number", "how many times in a row" }, { "replace", "boolean", "delete the notes that are there" } }, writeMidi },
+        { "load_pads", "Puts sound files of this computer on the pads of a NeuroRack (a track of the kind pads).",
+          { track, { "sounds", "string", "\"C2=D:\\\\Kit\\\\kick.wav; D2=...\"", true }, { "choke", "string", "notes that cut each other off, as hi-hats: \"F#2, A#2\"" } }, loadPads },
         { "look_at_notes", "The notes and controllers of a MIDI track, bar by bar, as write_midi takes them.",
           { track, { "from_bar", "number", "alone: only this bar" }, { "to_bar", "number", "" } }, lookAtNotes },
         { "edit_notes", "Changes or removes notes: all of the track, or those in some bars, of a pitch or on a beat.",

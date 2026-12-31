@@ -183,6 +183,35 @@ Changes samplesToPads (const Document& d, const String& rackId, int note, const 
     return s.all;
 }
 
+Changes soundsOnPads (const Document& d, const String& rackId, const std::vector<PadSound>& sounds)
+{
+    // a group that nobody uses yet
+    std::set<int> used, notes;
+    for (auto& x : sounds)
+        notes.insert (x.note);
+    for (auto* p : pads::all (d, rackId))
+        if (notes.count (noteOf (*p)) == 0)
+            used.insert (juce::roundToInt (p->num ("choke")));
+    int group = 1;
+    while (group < 16 && used.count (group) != 0)
+        ++group;
+    Steps s { d, {} };
+    for (auto& x : sounds)
+    {
+        String pad;
+        if (const auto there = pads::of (s.now, rackId); there.count (x.note) != 0)
+            pad = there.at (x.note)->id;
+        else
+            s.add (addPad (s.now, rackId, x.note, x.name, &pad));
+        if (pad.isEmpty())
+            continue;
+        s.add (setSample (s.now, pad, x.file, x.name));
+        if (x.chokes)
+            s.add ({ Change::set (pad, { { "choke", group } }) });
+    }
+    return s.all;
+}
+
 Changes movePad (const Document& d, const String& padId, int note)
 {
     auto* pad = d.find (padId);

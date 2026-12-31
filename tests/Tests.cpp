@@ -8542,6 +8542,12 @@ struct DeskOnPaper : ai::Desk
     void quantise (const std::set<String>& c, double grid) override             { did.add ("quantise " + String (c.size()) + " " + String (grid)); }
     String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd())); return {}; }
     void chat (const String& s) override                { did.add ("chat " + s); }
+    String loadPads (const String&, const std::vector<PadFile>& all) override
+    {
+        for (auto& x : all)
+            did.add ("pad " + String (x.note) + " " + x.file.getFullPathName() + (x.chokes ? " chokes" : ""));
+        return {};
+    }
 
     String run (const String& tool, const String& arguments)    { return ai::run (*this, tool, juce::JSON::parse (arguments)); }
     const Entity* track (const String& name) const
@@ -9003,8 +9009,29 @@ void testAssistant()
     CHECK (description.contains ("\"Lead Vox\" audio, -3.0 dB, pan -50, muted") && description.contains ("plugins: COMP (off)") && description.contains ("[SELECTED]") && description.contains ("in \"Guitars\""));
     const auto size = juce::JSON::toString (ai::tools (p), true).length() + ai::instructions (p).length();
     std::cout << "tools and instructions: " << size << " characters" << std::endl;
-    CHECK (size < 14000);
-    CHECK (ai::tools (p).size() == 22);
+    CHECK (size < 14500);
+    CHECK (ai::tools (p).size() == 23);
+
+    {
+        // sounds for the pads
+        DeskOnPaper o;
+        o.run ("add_track", R"({"kind":"pads","name":"Kit"})");
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        CHECK (ok (o.run ("load_pads", R"({"track":"Kit","sounds":"C2=/kit/kick; one.wav; F#2=/kit/hat.wav;46=/kit/open.wav","choke":"F#2, A#2"})")));
+        CHECK (o.did.joinIntoString ("|") == "pad 36 /kit/kick; one.wav|pad 42 /kit/hat.wav chokes|pad 46 /kit/open.wav chokes");
+        for (auto* wrong : { R"({"track":"Keys","sounds":"C2=/kit/kick.wav"})", R"({"track":"Kit","sounds":"C2=kick.wav"})", R"({"track":"Kit","sounds":"C2=//server/kick.wav"})", R"({"track":"Kit","sounds":"X2=/kit/kick.wav"})", R"({"track":"Kit","sounds":""})" })
+            CHECK (no (o.run ("load_pads", wrong)));
+
+        const auto rack = o.track ("Kit")->id;
+        const auto file = String::repeatedString ("a", 64) + ".wav", other = String::repeatedString ("b", 64) + ".wav";
+        o.perform (edits::soundsOnPads (o.d, rack, { { 36, file, "Kick" }, { 42, file, "Closed", true }, { 46, file, "Open", true } }));
+        auto there = pads::of (o.d, rack);
+        CHECK (there.size() == 3 && there[36]->num ("choke") == 0 && there[42]->num ("choke") == 1 && there[46]->num ("choke") == 1);
+        // the next ones choke only each other, and a pad that is there keeps its place
+        o.perform (edits::soundsOnPads (o.d, rack, { { 36, other, "Deep" }, { 49, file, "Crash", true } }));
+        there = pads::of (o.d, rack);
+        CHECK (there.size() == 4 && there[49]->num ("choke") == 2 && there[36]->str ("name") == "Deep" && pads::instrumentOf (o.d, there[36]->id)->str ("sample") == other);
+    }
 
     // ---- what the program can do besides
     {

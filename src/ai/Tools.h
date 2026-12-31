@@ -75,6 +75,9 @@ struct Desk
     /** Into the folder for renders. Says what went wrong, or nothing. */
     virtual String render (const Render&)                   { return "it can't be rendered here"; }
     virtual void chat (const String&)                       {}
+    /** Files of this computer onto the pads of a NeuroRack. It goes on for a while after this. Says what went wrong, or nothing. */
+    struct PadFile { int note = 0; juce::File file; bool chokes = false; };
+    virtual String loadPads (const String& /*rack*/, const std::vector<PadFile>&)  { return "sounds can't be loaded here"; }
 
     /** The other projects on this computer, the last one first. */
     struct Project { String title, when; juce::File file; };

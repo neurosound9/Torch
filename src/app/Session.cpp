@@ -2693,6 +2693,26 @@ void Session::soundsToPads (const String& rack, int note, const Array<File>& fil
     }, "LOADING THE SOUNDS");
 }
 
+void Session::soundsOntoPads (const String& rack, const std::vector<PadFile>& sounds, const String& mergeKey)
+{
+    if (mayNot() || sounds.empty())
+        return;
+    Array<File> files;
+    for (auto& x : sounds)
+        files.addIfNotAlreadyThere (x.file);
+    share (files, [this, rack, sounds, files, mergeKey] (auto shared)
+    {
+        std::vector<edits::PadSound> all;
+        for (auto& x : sounds)
+            if (const auto s = shared.find (x.file.getFullPathName()); s != shared.end())
+                all.push_back ({ x.note, s->second.name, x.file.getFileNameWithoutExtension(), x.chokes });
+        if (! all.empty())
+            if (const auto changes = edits::soundsOnPads (doc(), rack, all); ! changes.empty())
+                perform (changes, mergeKey);
+        tellUnread (files, shared);
+    }, "LOADING THE SOUNDS");
+}
+
 void Session::tellUnread (const Array<File>& files, const std::map<String, ImportedProject::Shared>& shared)
 {
     int failed = 0, locked = 0;
