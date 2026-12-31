@@ -338,6 +338,7 @@ void AiPanel::openMenu()
     PopupMenu others;
     others.addItem ("Allow them to control TORCH", true, session.hasOutsideHelp(), [this] { session.setOutsideHelp (! session.hasOutsideHelp()); });
     others.addItem ("Copy the command for Claude Code (contains the key)", session.hasOutsideHelp(), false, [this] { SystemClipboard::copyTextToClipboard (session.outsideHelpText()); });
+    others.addItem ("Make a new key, the old one stops working", session.hasOutsideHelp(), false, [this] { session.renewOutsideKey(); });
     m.addSubMenu ("Other programs on this computer (MCP)", others);
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (model));
 }

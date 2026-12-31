@@ -18,6 +18,13 @@ namespace
 struct Refused { String why; };
 [[noreturn]] void refuse (const String& why)        { throw Refused { why }; }
 
+/** Every tool changes the song through this, so none of them says OK if it stayed as it was. */
+void change (Desk& desk, Changes c)
+{
+    if (const auto problem = desk.perform (std::move (c)); problem.isNotEmpty())
+        refuse (problem);
+}
+
 //============================================================================== arguments
 class Arguments
 {
@@ -106,7 +113,12 @@ bool hasWord (const String& name, const String& plainWord)
 juce::File fileFor (const String& text)
 {
     const auto path = text.trim().unquoted();
-    if (! juce::File::isAbsolutePath (path) || path.startsWith ("\\\\") || path.startsWith ("//"))
+   #if JUCE_WINDOWS
+    const bool here = staysHere (path, true);
+   #else
+    const bool here = staysHere (path, false);
+   #endif
+    if (! here)
         refuse ("say the whole path of a file on this computer, such as D:\\Kit\\kick.wav, not \"" + path + "\"");
     return juce::File (path);
 }
@@ -382,7 +394,7 @@ String setTempo (Desk& desk, const Arguments& a)
     }
     if (c.empty())
         refuse ("say bpm or signature");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + done.trim();
 }
 
@@ -414,7 +426,7 @@ String addTrack (Desk& desk, const Arguments& a)
         add (all, c);
         made.add ("\"" + n + "\"");
     }
-    desk.perform (all);
+    change (desk, all);
     return "OK, added " + kind + " track " + made.joinIntoString (", ");
 }
 
@@ -524,7 +536,7 @@ String changeTrack (Desk& desk, const Arguments& a)
         refuse ("say what to change");
 
     const auto who = list (d, ids);
-    desk.perform (c);
+    change (desk, c);
     for (auto& id : ids)
     {
         if (solo)       desk.setSolo (id, *solo);
@@ -594,7 +606,7 @@ String organise (Desk& desk, const Arguments& a)
     else                                refuse ("there is no such action");
     if (c.empty())
         refuse ("there was nothing to do");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + action + ": " + who;
 }
 
@@ -669,7 +681,7 @@ String addPlugin (Desk& desk, const Arguments& a)
     const auto c = edits::addInsert (d, track, all[(size_t) fit].effect, &id);
     if (c.empty())
         refuse (names[fit] + " can't go on " + quoted (d, track) + ". Instruments need a MIDI track, and there are at most " + String (edits::maxInserts) + " plugins on a track");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + names[fit] + " is on " + quoted (d, track) + ". Knobs: " + knobList (desk, id);
 }
 
@@ -681,7 +693,7 @@ String changePlugin (Desk& desk, const Arguments& a)
     const auto id = insert->id, name = effectName (insert->str ("effect"));
     if (a.flag ("remove").value_or (false))
     {
-        desk.perform ({ Change::del (id) });
+        change (desk, { Change::del (id) });
         return "OK, removed " + name + " from " + quoted (d, track);
     }
     if (a.flag ("open").value_or (false) && ! a.has ("knob"))
@@ -726,7 +738,7 @@ String changePlugin (Desk& desk, const Arguments& a)
     }
     if (c.empty())
         return name + " on " + quoted (d, track) + ": " + knobList (desk, id);
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + name + " on " + quoted (d, track) + ": " + done.joinIntoString (", ");
 }
 
@@ -761,7 +773,7 @@ String send (Desk& desk, const Arguments& a)
             c.push_back (Change::set (id, { { "level", level } }));
         }
     }
-    desk.perform (c);
+    change (desk, c);
     return a.flag ("remove").value_or (false) ? "OK, removed the send to " + quoted (d, to) : "OK, " + list (d, tracks) + " to " + quoted (d, to) + " at " + db (level);
 }
 
@@ -791,7 +803,7 @@ String automate (Desk& desk, const Arguments& a)
         const auto c = automation::clear (d, target);
         if (c.empty())
             refuse ("there is no " + what + " automation on " + quoted (d, track));
-        desk.perform (c);
+        change (desk, c);
         return "OK, the " + what + " of " + quoted (d, track) + " stands still again";
     }
     // "5=-3, 9=-60" or a list of pairs
@@ -840,7 +852,7 @@ String automate (Desk& desk, const Arguments& a)
         add (c, automation::addPoint (target, line.front().beat, line.front().value, newId()));
     else
         add (c, automation::write (scratch, target, line, automation::restingValue (d, target).value_or (line.front().value)));
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + String ((int) line.size()) + " points for the " + what + " of " + quoted (d, track) + " from bar " + barText (d, line.front().beat) + " to " + barText (d, line.back().beat);
 }
 
@@ -1033,7 +1045,7 @@ String editClips (Desk& desk, const Arguments& a)
     }
     else
         refuse ("there is no such action");
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + done;
 }
 
@@ -1123,7 +1135,7 @@ String writeMidi (Desk& desk, const Arguments& a)
         scratch.apply ({ "scratch", {}, c });
     }
     add (c, edits::addPlayed (scratch, track, start, start + times * length, all));
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + String ((int) all.size()) + " notes on " + quoted (d, track) + " from bar " + barText (d, start) + " to " + barText (d, start + times * length);
 }
 
@@ -1310,7 +1322,7 @@ String editNotes (Desk& desk, const Arguments& a)
     {
         for (auto& f : all)
             c.push_back (Change::del (f.note->id));
-        desk.perform (c);
+        change (desk, c);
         return "OK, removed " + String ((int) all.size()) + " notes from " + quoted (d, track);
     }
     const auto semitones = a.number ("transpose"), move = a.number ("move_beats"), length = a.number ("length"), longer = a.number ("change_length"),
@@ -1348,7 +1360,7 @@ String editNotes (Desk& desk, const Arguments& a)
                                                                                                       { "velocity ", velocity }, { "velocity changed by ", louder }, { "timing loosened by ", looseTime }, { "velocity loosened by ", looseVelocity } })
         if (value)
             done.add (what + shortNumber (*value));
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + String ((int) all.size()) + " notes on " + quoted (d, track) + ": " + done.joinIntoString (", ");
 }
 
@@ -1405,7 +1417,7 @@ String writeController (Desk& desk, const Arguments& a)
             c.push_back (Change::del (e->id));
     for (auto& v : values)
         c.push_back (edits::addControl (clip->id, { key, juce::jmax (0.0, v.beat - origin), v.value }));
-    desk.perform (c);
+    change (desk, c);
     return "OK, " + controllerText (key) + " on " + quoted (d, track) + " from bar " + barText (d, dots.front().beat) + " to " + barText (d, dots.back().beat) + ". It stays at the last value";
 }
 
@@ -1427,11 +1439,11 @@ String marker (Desk& desk, const Arguments& a)
                 c.push_back (Change::del (m->id));
         if (c.empty())
             refuse ("there is no such marker");
-        desk.perform (c);
+        change (desk, c);
         return "OK, deleted " + String ((int) c.size()) + " markers";
     }
     const auto beat = a.has ("bar") ? beatOf (d, *a.number ("bar")) : desk.now().beat;
-    desk.perform ({ Change::add (newId(), "marker", { { "name", name.isNotEmpty() ? name : "Marker " + String ((int) all.size() + 1) }, { "start", beat }, { "colour", (double) (all.size() % 6) } }) });
+    change (desk, { Change::add (newId(), "marker", { { "name", name.isNotEmpty() ? name : "Marker " + String ((int) all.size() + 1) }, { "start", beat }, { "colour", (double) (all.size() % 6) } }) });
     return "OK, marker at bar " + barText (d, beat);
 }
 
@@ -1598,7 +1610,7 @@ struct StoredDesk : Desk
 {
     Document d;
     const Document& doc() const override                    { return d; }
-    void perform (Changes) override                         {}
+    String perform (Changes) override                       { return "this project is only looked at"; }
     void undo() override                                    {}
     Now now() const override                                { return {}; }
     void play() override                                    {}
@@ -1785,6 +1797,18 @@ var object (std::initializer_list<std::pair<const char*, var>> values)
 bool isTool (const String& name)
 {
     return std::any_of (all().begin(), all().end(), [&] (auto& t) { return name == t.name; });
+}
+
+bool staysHere (const String& path, bool onWindows)
+{
+    const auto isSlash = [] (juce::juce_wchar c) { return c == '/' || c == '\\'; };
+    if (path.containsAnyOf ("\r\n\t") || path.length() < 2)
+        return false;
+    if (! onWindows)
+        return path[0] == '/' && ! isSlash (path[1]);
+    // a drive and nothing else: names of other computers and of devices begin with two slashes, whichever way they lean
+    const auto drive = juce::CharacterFunctions::toLowerCase (path[0]);
+    return drive >= 'a' && drive <= 'z' && path[1] == ':' && isSlash (path[2]) && ! isSlash (path[3]) && path.indexOfChar (2, ':') < 0;
 }
 
 String answerAfter (Desk& desk, const String& answer)

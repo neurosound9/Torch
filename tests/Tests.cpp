@@ -8480,13 +8480,16 @@ struct DeskOnPaper : ai::Desk
 
     void begin() override                               { step = newId(); }
     const Document& doc() const override                { return d; }
-    void perform (Changes c) override
+    String perform (Changes c) override
     {
+        if (auto* f = d.find (freeze::frozenTrackOf (d, c)))
+            return f->str ("name") + " is frozen";
         if (c.empty())
-            return;
+            return {};
         const auto t = tx (std::move (c));
         history.record (d, t, step);
         d.apply (t);
+        return {};
     }
     void undo() override                                { if (auto c = history.undo (d, "A"); ! c.empty()) d.apply (tx (c)); }
     Now now() const override                            { return n; }
@@ -9103,6 +9106,35 @@ void testAssistant()
         CHECK (ok (o.run ("render", R"({"tracks":"Keys, Loop"})")) && last().endsWith (" 2 tracks") && ok (o.run ("render", "{}")) && ! last().endsWith ("tracks") && no (o.run ("render", R"({"tracks":"Tuba"})")));
         o.after = { {}, "It is there" };
         CHECK (ai::answerAfter (o, "OK, done") == "OK, done\nIt is there" && ai::answerAfter (o, "OK, done") == "OK, done");
+    }
+
+    {
+        // a frozen track stays as it is, and nobody says OK
+        DeskOnPaper o;
+        o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
+        const auto write = R"({"track":"Keys","bar":1,"notes":"C4 1 1 100"})", louder = R"({"track":"Keys","change_velocity":5})", bend = R"({"track":"Keys","controller":"pitch bend","points":"1=0, 2=50"})";
+        CHECK (ok (o.run ("write_midi", write)) && ok (o.run ("edit_notes", louder)));
+        const auto track = o.d.tracks().front()->id;
+        o.d.apply (tx ({ Change::set (track, { { "freeze", true } }) }));
+        const auto before = juce::JSON::toString (o.d.toVar());
+        for (auto& [tool, how] : std::initializer_list<std::pair<const char*, const char*>> { { "write_midi", write }, { "edit_notes", louder }, { "edit_notes", R"({"track":"Keys","remove":true})" },
+                                                                                             { "write_controller", bend }, { "edit_clips", R"({"action":"delete","track":"Keys","clip":"all"})" } })
+            CHECK (no (o.run (tool, how)));
+        CHECK (juce::JSON::toString (o.d.toVar()) == before && ok (o.run ("change_track", R"({"track":"Keys","volume_db":-3})")));
+        o.d.apply (tx ({ Change::set (track, { { "freeze", false } }) }));
+        CHECK (ok (o.run ("edit_notes", louder)) && ok (o.run ("write_controller", bend)));
+
+        // no way of writing a path leads to another computer
+        for (auto* p : { "\\\\server\\a.wav", "//server/a.wav", "\\/server/a.wav", "/\\server\\a.wav", "\\\\?\\UNC\\server\\a.wav", "\\\\.\\C:\\a.wav", "\\server\\a.wav", "/server/a.wav", "C:a.wav", "C:", "C:\\\\server\\a.wav",
+                         "C:/\\server/a.wav", "C:\\a.wav:more", "file://server/a.wav", "http://server/a.wav", "a.wav", " \\\\server\\a.wav", "\n\\/server/a.wav", "" })
+        {
+            CHECK (! ai::staysHere (p, true));
+            if (String (p) != "/server/a.wav")
+                CHECK (! ai::staysHere (p, false));
+        }
+        CHECK (ai::staysHere ("D:\\Kit\\kick.wav", true) && ai::staysHere ("d:/Kit/kick.wav", true) && ai::staysHere ("/home/kit/kick.wav", false));
+        for (auto* p : { R"(\\/server/share/a.wav)", R"(\"\\/server/share/a.wav\")", R"(/\\server\\share\\a.wav)" })
+            CHECK (no (o.run ("add_audio", R"({"file":")" + String (p) + R"("})")) && no (o.run ("load_pads", R"({"track":"Kit","sounds":"C2=)" + String (p) + R"("})")) && o.did.isEmpty());
     }
 
     // ---- what the program can do besides

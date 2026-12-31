@@ -922,6 +922,8 @@ public:
     void setOutsideHelp (bool);
     bool hasOutsideHelp() const                     { return outside != nullptr; }
     /** The settings that such a program wants, with the key. Not for others. */
+    /** For when somebody has seen the old one. */
+    void renewOutsideKey();
     juce::String outsideHelpText() const;
     /** The language somebody speaks to it: "ru", "en", "de", or empty for any. */
     juce::String spokenLanguage() const;

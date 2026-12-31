@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "../core/Freeze.h"
 #include "../core/Pads.h"
 #include "../core/Routing.h"
 #include "../net/RackFile.h"
@@ -15,7 +16,20 @@ struct Session::Desk : ai::Desk
 
     void begin() override                               { step = "ai " + newId(); }
     const Document& doc() const override                { return s.doc(); }
-    void perform (Changes c) override                   { s.perform (std::move (c), step); }
+    String perform (Changes c) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        if (const auto why = whyFrozen (freeze::frozenTrackOf (doc(), c)); why.isNotEmpty())
+            return why;
+        s.perform (std::move (c), step);
+        return {};
+    }
+    String whyFrozen (const String& track) const
+    {
+        auto* t = doc().find (track);
+        return t != nullptr && t->flag ("freeze") ? "\"" + t->str ("name") + "\" is frozen, so nothing was changed. It has to be unfrozen first" : String();
+    }
     void undo() override                                { s.undo(); begin(); }
 
     Now now() const override
@@ -209,6 +223,8 @@ struct Session::Desk : ai::Desk
     {
         if (s.mayNot())
             return "this person may only listen";
+        if (const auto why = whyFrozen (rack); why.isNotEmpty())
+            return why;
         std::vector<Session::PadFile> all;
         for (auto& x : sounds)
         {
@@ -290,6 +306,8 @@ struct Session::Desk : ai::Desk
     {
         if (s.mayNot())
             return "this person may only listen";
+        if (const auto why = whyFrozen (track); why.isNotEmpty())
+            return why;                 // before the file is copied and goes to the others
         if (! file.existsAsFile())
             return "there is no file " + file.getFullPathName();
         if (! Session::isSound (file))
@@ -301,17 +319,19 @@ struct Session::Desk : ai::Desk
         ++loading->left;
         s.importAudio ({ file }, track, beat, bpm, { step, [l = loading, session = WeakReference<Session> (&s), before] (const String& trouble, const StringArray&)
         {
+            bool there = false;
             if (session != nullptr && trouble.isEmpty())
                 for (auto& [id, e] : session->doc().all())
                     if (e.type == "audio" && before.count (id) == 0)
                     {
+                        there = true;
                         auto& d = session->doc();
                         auto* list = d.find (e.parent());
                         auto* t = list != nullptr ? d.find (list->parent()) : nullptr;
                         l->news.add ("It is " + String (e.num ("source"), 2) + " s long" + (t != nullptr ? ", on \"" + t->str ("name") + "\"" : String())
                                      + (e.flag ("warp") ? ", and follows the tempo, made for " + String (e.num ("tempo"), 1) + " BPM" : String()));
                     }
-            l->end (trouble);
+            l->end (trouble.isEmpty() && ! there ? String ("it could not be put there: the track was frozen or taken away in the meantime") : trouble);
         } });
         return {};
     }
@@ -428,6 +448,15 @@ void Session::setOutsideHelp (bool on)
             helper->tell (error);
     settings.setValue ("mcpOn", outside != nullptr);
     settings.saveIfNeeded();
+}
+
+void Session::renewOutsideKey()
+{
+    outside.reset();                    // whoever is in with the old one is out
+    settings.setValue ("mcpKey", ai::Mcp::newKey());
+    setOutsideHelp (true);
+    if (outside != nullptr)
+        helper->tell ("There is a new key. The old one does not work any more: copy the command again.");
 }
 
 String Session::outsideHelpText() const

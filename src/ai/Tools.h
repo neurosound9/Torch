@@ -21,7 +21,8 @@ struct Desk
     virtual void begin() {}
     virtual const Document& doc() const = 0;
     /** Everything during one request is one step for undo. */
-    virtual void perform (Changes) = 0;
+    /** Says why it could not, or nothing. A frozen track, for instance, stays as it is. */
+    virtual String perform (Changes) = 0;
     virtual void undo() = 0;
 
     struct Now
@@ -103,6 +104,9 @@ var tools (const Desk&, bool otherProjects = false);
 bool isTool (const String& name);
 /** Does it. The answer is for the model; it begins with "ERROR" if nothing was done. */
 String run (Desk&, const String& tool, const var& arguments);
+/** Whether a path leads to a file on this computer. One that leads to another computer is not even to be looked at: Windows would
+    introduce itself there with the name and the scrambled password of the person. Only what surely stays here is let through. */
+bool staysHere (const String& path, bool onWindows);
 /** The answer once the desk is not busy any more. */
 String answerAfter (Desk&, const String& answer);
 
