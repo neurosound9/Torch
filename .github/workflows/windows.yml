@@ -15,7 +15,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # started by hand it makes the whole package, as a draft of a release
+  release:
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+
   build:
+    if: github.event_name == 'push'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:

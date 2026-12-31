@@ -4,6 +4,7 @@ name: Release
 # The version comes from CMakeLists.txt, the text from tools/release/notes.md.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
