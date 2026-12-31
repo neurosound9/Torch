@@ -100,13 +100,16 @@ void Session::shareUnpacked (std::shared_ptr<StoredProject> from, std::shared_pt
 }
 
 //============================================================================== templates of tracks
-File Session::templateFolder() const
+File Session::templateFolder()
 {
     const File chosen (preference ("templateFolder"));
-    return chosen.isDirectory() ? chosen : ownProjects().getChildFile ("Templates");
+    if (chosen.isDirectory())
+        return chosen;
+    const auto beside = folder().isOpen() ? folder().root().getSiblingFile ("Templates") : File();
+    return beside.isDirectory() ? beside : ownProjects().getChildFile ("Templates");
 }
 
-Array<File> Session::templates() const
+Array<File> Session::templates()
 {
     auto all = templateFolder().findChildFiles (File::findFiles, true);
     all.removeIf ([] (const File& f) { return ! f.hasFileExtension (trackFile::extension) && ! ImportedProject::isProject (f); });

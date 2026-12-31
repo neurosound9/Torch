@@ -812,9 +812,9 @@ public:
     void importAudio (const juce::Array<juce::File>&, juce::String trackId, double beat, double bpm = 0, Arrival = {});
     void importProject (const juce::File&, Arrival = {});
 
-    /** Templates: a track with its instrument, effects and settings, but without its clips. Projects of other programs work as well. */
-    juce::File templateFolder() const;
-    juce::Array<juce::File> templates() const;
+    /** Templates: a track with its instrument, effects and settings, but without its clips. Projects of other programs work as well. They are beside the project, or with the own projects. */
+    juce::File templateFolder();
+    juce::Array<juce::File> templates();
     juce::Result saveTemplate (const juce::String& trackId, const juce::File& to);
     void loadTemplate (const juce::File&, Arrival);
     /** Takes tracks over from another TORCH project, with their files. */
