@@ -143,7 +143,13 @@ struct Session::Desk : ai::Desk
         return true;
     }
 
-    void freeze (const std::vector<String>& tracks, bool on) override      { s.setFrozen (tracks, on); }
+    String freeze (const std::vector<String>& tracks, bool on) override
+    {
+        if (s.mayNot())
+            return "this person may only listen";
+        s.setFrozen (tracks, on);
+        return {};
+    }
     void hide (const std::vector<String>& tracks, bool on) override
     {
         for (auto& t : tracks)
@@ -152,20 +158,23 @@ struct Session::Desk : ai::Desk
         s.viewChanged();
     }
 
-    bool splitToMono (const std::vector<String>& tracks) override
+    String splitToMono (const std::vector<String>& tracks) override
     {
+        if (s.mayNot())
+            return "this person may only listen";
         const bool any = std::any_of (tracks.begin(), tracks.end(), [this] (auto& t) { return s.isStereo (t); });
-        if (any)
-            s.splitToMono (tracks);
-        return any;
+        if (! any)
+            return "there is no stereo audio there";
+        s.splitToMono (tracks);
+        return {};
     }
 
-    void quantise (const std::set<String>& clips, double grid) override
+    String quantise (const std::set<String>& clips, double grid) override
     {
         auto q = s.quantiseSettings();
         if (grid > 0)
             q.step = grid;
-        perform (midi::quantise (doc(), midi::notesIn (doc(), clips), q));
+        return perform (midi::quantise (doc(), midi::notesIn (doc(), clips), q));
     }
 
     String render (const Render& r) override

@@ -8539,10 +8539,18 @@ struct DeskOnPaper : ai::Desk
         n.clips = c;
     }
     bool openPlugin (const String&) override            { did.add ("open"); return true; }
-    void freeze (const std::vector<String>& t, bool on) override                { did.add ((on ? "freeze " : "unfreeze ") + String (t.size())); }
+    String freeze (const std::vector<String>& t, bool on) override              { did.add ((on ? "freeze " : "unfreeze ") + String (t.size())); return {}; }
     void hide (const std::vector<String>& t, bool on) override                  { did.add ((on ? "hide " : "show ") + String (t.size())); }
-    bool splitToMono (const std::vector<String>& t) override                    { did.add ("split " + String (t.size())); return true; }
-    void quantise (const std::set<String>& c, double grid) override             { did.add ("quantise " + String (c.size()) + " " + String (grid)); }
+    String splitToMono (const std::vector<String>& t) override                  { did.add ("split " + String (t.size())); return {}; }
+    String quantise (const std::set<String>& c, double grid) override
+    {
+        for (auto& id : c)
+            for (auto* e = d.find (id); e != nullptr; e = d.find (e->parent()))
+                if (e->flag ("freeze"))
+                    return "it is frozen";
+        did.add ("quantise " + String (c.size()) + " " + String (grid));
+        return {};
+    }
     String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd()) + (r.tracks.empty() ? String() : " " + String (r.tracks.size()) + " tracks")); return {}; }
     void chat (const String& s) override                { did.add ("chat " + s); }
     bool loading = false;
@@ -9118,7 +9126,8 @@ void testAssistant()
         o.d.apply (tx ({ Change::set (track, { { "freeze", true } }) }));
         const auto before = juce::JSON::toString (o.d.toVar());
         for (auto& [tool, how] : std::initializer_list<std::pair<const char*, const char*>> { { "write_midi", write }, { "edit_notes", louder }, { "edit_notes", R"({"track":"Keys","remove":true})" },
-                                                                                             { "write_controller", bend }, { "edit_clips", R"({"action":"delete","track":"Keys","clip":"all"})" } })
+                                                                                             { "write_controller", bend }, { "edit_clips", R"({"action":"delete","track":"Keys","clip":"all"})" },
+                                                                                             { "edit_clips", R"({"action":"quantise","track":"Keys","clip":"all","value":16})" } })
             CHECK (no (o.run (tool, how)));
         CHECK (juce::JSON::toString (o.d.toVar()) == before && ok (o.run ("change_track", R"({"track":"Keys","volume_db":-3})")));
         o.d.apply (tx ({ Change::set (track, { { "freeze", false } }) }));
@@ -9126,14 +9135,17 @@ void testAssistant()
 
         // no way of writing a path leads to another computer
         for (auto* p : { "\\\\server\\a.wav", "//server/a.wav", "\\/server/a.wav", "/\\server\\a.wav", "\\\\?\\UNC\\server\\a.wav", "\\\\.\\C:\\a.wav", "\\server\\a.wav", "/server/a.wav", "C:a.wav", "C:", "C:\\\\server\\a.wav",
-                         "C:/\\server/a.wav", "C:\\a.wav:more", "file://server/a.wav", "http://server/a.wav", "a.wav", " \\\\server\\a.wav", "\n\\/server/a.wav", "" })
+                         "C:/\\server/a.wav", "C:\\a.wav:more", "file://server/a.wav", "http://server/a.wav", "a.wav",
+                         "C:/..///server/share/a.wav", "C:/x/../..///server/share/a.wav", "C:/../a.wav", "C:\\x\\..\\a.wav", "C:/x//a.wav", "C:/x\\/a.wav", "C:/.. /a.wav", "C:/./a.wav", "C:/x/..", "C:/x/",
+                         "/..///server/a.wav", "/x/../..///server/a.wav", "/x//a.wav", "/x/../a.wav", " \\\\server\\a.wav", "\n\\/server/a.wav", "" })
         {
             CHECK (! ai::staysHere (p, true));
             if (String (p) != "/server/a.wav")
                 CHECK (! ai::staysHere (p, false));
         }
         CHECK (ai::staysHere ("D:\\Kit\\kick.wav", true) && ai::staysHere ("d:/Kit/kick.wav", true) && ai::staysHere ("/home/kit/kick.wav", false));
-        for (auto* p : { R"(\\/server/share/a.wav)", R"(\"\\/server/share/a.wav\")", R"(/\\server\\share\\a.wav)" })
+        CHECK (ai::staysHere ("D:\\My Kit\\.old\\kick..1.wav", true) && ai::staysHere ("/home/my kit/.old/kick..1.wav", false));
+        for (auto* p : { R"(\\/server/share/a.wav)", R"(\"\\/server/share/a.wav\")", R"(/\\server\\share\\a.wav)", "C:/..///server/share/a.wav", "C:/x/../..///server/share/a.wav", "/x/../..///server/a.wav" })
             CHECK (no (o.run ("add_audio", R"({"file":")" + String (p) + R"("})")) && no (o.run ("load_pads", R"({"track":"Kit","sounds":"C2=)" + String (p) + R"("})")) && o.did.isEmpty());
     }
 

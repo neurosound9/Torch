@@ -9,6 +9,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace nd::ai
 {
@@ -119,7 +120,7 @@ juce::File fileFor (const String& text)
     const bool here = staysHere (path, false);
    #endif
     if (! here)
-        refuse ("say the whole path of a file on this computer, such as D:\\Kit\\kick.wav, not \"" + path + "\"");
+        refuse ("say the whole path of a file on this computer, such as D:\\Kit\\kick.wav, without \"..\" in it, not \"" + path + "\"");
     return juce::File (path);
 }
 
@@ -562,7 +563,8 @@ String organise (Desk& desk, const Arguments& a)
     const auto who = list (d, ids);
     if (action == "freeze" || action == "unfreeze")
     {
-        desk.freeze (ids, action == "freeze");
+        if (const auto problem = desk.freeze (ids, action == "freeze"); problem.isNotEmpty())
+            refuse (problem);
         return "OK, " + action + ": " + who;
     }
     if (action == "hide" || action == "show")
@@ -571,7 +573,11 @@ String organise (Desk& desk, const Arguments& a)
         return "OK, " + action + ": " + who;
     }
     if (action == "splittomono")
-        return desk.splitToMono (ids) ? "OK, " + who + " was split: the new tracks .L and .R come below it, and the original is muted" : "ERROR: there is no stereo audio on " + who;
+    {
+        if (const auto problem = desk.splitToMono (ids); problem.isNotEmpty())
+            refuse (problem);
+        return "OK, " + who + " was split: the new tracks .L and .R come below it, and the original is muted";
+    }
     Changes c;
     if (action == "move")
     {
@@ -999,7 +1005,8 @@ String editClips (Desk& desk, const Arguments& a)
                     midi.insert (id);
             if (midi.empty())
                 refuse ("there are no MIDI clips there");
-            desk.quantise (midi, value ? 4 / juce::jlimit (1.0, 64.0, *value) : 0);
+            if (const auto problem = desk.quantise (midi, value ? 4 / juce::jlimit (1.0, 64.0, *value) : 0); problem.isNotEmpty())
+                refuse (problem);
             return "OK, quantised " + String ((int) midi.size()) + " clips";
         }
         if (! value)
@@ -1804,11 +1811,21 @@ bool staysHere (const String& path, bool onWindows)
     const auto isSlash = [] (juce::juce_wchar c) { return c == '/' || c == '\\'; };
     if (path.containsAnyOf ("\r\n\t") || path.length() < 2)
         return false;
-    if (! onWindows)
-        return path[0] == '/' && ! isSlash (path[1]);
     // a drive and nothing else: names of other computers and of devices begin with two slashes, whichever way they lean
     const auto drive = juce::CharacterFunctions::toLowerCase (path[0]);
-    return drive >= 'a' && drive <= 'z' && path[1] == ':' && isSlash (path[2]) && ! isSlash (path[3]) && path.indexOfChar (2, ':') < 0;
+    if (onWindows ? ! (drive >= 'a' && drive <= 'z' && path[1] == ':' && isSlash (path[2]) && path.indexOfChar (2, ':') < 0) : path[0] != '/')
+        return false;
+    // every part is a real name: with ".." or two slashes anywhere the drive can be cut off, and another computer is left.
+    // Windows drops dots and spaces at the end of a name, so nothing but those is no name either
+    bool named = false;
+    for (int i = onWindows ? 3 : 1; i < path.length(); ++i)
+    {
+        if (! isSlash (path[i]))
+            named = named || (path[i] != '.' && path[i] != ' ');
+        else if (! std::exchange (named, false))
+            return false;
+    }
+    return named;
 }
 
 String answerAfter (Desk& desk, const String& answer)

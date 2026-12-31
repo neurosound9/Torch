@@ -67,11 +67,11 @@ struct Desk
     /** Tracks, clips, or a stretch of tracks in beats. Whatever is empty is left as it is. */
     virtual void select (const std::vector<String>& /*tracks*/, const std::set<String>& /*clips*/, juce::Range<double> /*beats*/) {}
     virtual bool openPlugin (const String& /*insert*/)      { return false; }
-    virtual void freeze (const std::vector<String>&, bool)  {}
+    virtual String freeze (const std::vector<String>&, bool)    { return "it can't be frozen here"; }
     virtual void hide (const std::vector<String>&, bool)    {}
-    virtual bool splitToMono (const std::vector<String>&)   { return false; }
+    virtual String splitToMono (const std::vector<String>&) { return "it can't be split here"; }
     /** The notes of clips, onto a grid of this many beats. */
-    virtual void quantise (const std::set<String>& /*clips*/, double /*grid*/) {}
+    virtual String quantise (const std::set<String>& /*clips*/, double /*grid*/)  { return "it can't be quantised here"; }
     struct Render { juce::Range<double> beats; String format; bool plugins = true; std::vector<String> tracks; };
     /** Into the folder for renders: the mix, or a file for each of the tracks. It goes on after this. Says what went wrong, or nothing. */
     virtual String render (const Render&)                   { return "it can't be rendered here"; }
