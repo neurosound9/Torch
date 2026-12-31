@@ -9013,14 +9013,20 @@ void testAssistant()
     CHECK (ai::tools (p).size() == 23);
 
     {
-        // sounds for the pads
+        // sounds for the pads. A whole path begins with a drive on Windows
+       #if JUCE_WINDOWS
+        const String drive = "C:";
+       #else
+        const String drive;
+       #endif
         DeskOnPaper o;
+        const auto load = [&] (const String& arguments) { return o.run ("load_pads", arguments.replace ("=/kit", "=" + drive + "/kit")); };
         o.run ("add_track", R"({"kind":"pads","name":"Kit"})");
         o.run ("add_track", R"({"kind":"midi","name":"Keys"})");
-        CHECK (ok (o.run ("load_pads", R"({"track":"Kit","sounds":"C2=/kit/kick; one.wav; F#2=/kit/hat.wav;46=/kit/open.wav","choke":"F#2, A#2"})")));
-        CHECK (o.did.joinIntoString ("|") == "pad 36 /kit/kick; one.wav|pad 42 /kit/hat.wav chokes|pad 46 /kit/open.wav chokes");
+        CHECK (ok (load (R"({"track":"Kit","sounds":"C2=/kit/kick; one.wav; F#2=/kit/hat.wav;46=/kit/open.wav","choke":"F#2, A#2"})")));
+        CHECK (o.did.joinIntoString ("|").replaceCharacter ('\\', '/').replace (" " + drive + "/kit", " /kit") == "pad 36 /kit/kick; one.wav|pad 42 /kit/hat.wav chokes|pad 46 /kit/open.wav chokes");
         for (auto* wrong : { R"({"track":"Keys","sounds":"C2=/kit/kick.wav"})", R"({"track":"Kit","sounds":"C2=kick.wav"})", R"({"track":"Kit","sounds":"C2=//server/kick.wav"})", R"({"track":"Kit","sounds":"X2=/kit/kick.wav"})", R"({"track":"Kit","sounds":""})" })
-            CHECK (no (o.run ("load_pads", wrong)));
+            CHECK (no (load (wrong)));
 
         const auto rack = o.track ("Kit")->id;
         const auto file = String::repeatedString ("a", 64) + ".wav", other = String::repeatedString ("b", 64) + ".wav";
