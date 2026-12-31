@@ -11,10 +11,11 @@ struct Session::Desk : ai::Desk
 {
     explicit Desk (Session& x) : s (x) {}
     Session& s;
+    String step;                                        ///< everything during one request is one step for undo
 
-    void begin() override                               { s.aiStep = "ai " + newId(); }
+    void begin() override                               { step = "ai " + newId(); }
     const Document& doc() const override                { return s.doc(); }
-    void perform (Changes c) override                   { s.perform (std::move (c), s.aiStep); }
+    void perform (Changes c) override                   { s.perform (std::move (c), step); }
     void undo() override                                { s.undo(); begin(); }
 
     Now now() const override
@@ -218,6 +219,43 @@ void Session::startAssistant (const File& folder)
     helper->setSettings (a);
     if (shared->folder().isOpen())
         helper->setFile (assistantFile (shared->folder().root()));
+    if (settings.getBoolValue ("mcpOn"))
+        if (const auto error = startOutsideHelp(); error.isNotEmpty())
+            helper->tell (error);
+}
+
+String Session::startOutsideHelp()
+{
+    auto key = settings.getValue ("mcpKey");
+    if (key.isEmpty())
+    {
+        key = ai::Mcp::newKey();
+        settings.setValue ("mcpKey", key);
+        settings.saveIfNeeded();
+    }
+    outsideDesk = std::make_unique<Desk> (*this);
+    outside = std::make_unique<ai::Mcp> (*outsideDesk, key, ai::Mcp::usualPort, [this] (const String& answer) { helper->showDone (answer); });
+    if (outside->isRunning())
+        return {};
+    outside.reset();
+    return "Other programs can't control this TORCH: port " + String (ai::Mcp::usualPort) + " is taken, perhaps by a second TORCH.";
+}
+
+void Session::setOutsideHelp (bool on)
+{
+    outside.reset();
+    if (on)
+        if (const auto error = startOutsideHelp(); error.isNotEmpty())
+            helper->tell (error);
+    settings.setValue ("mcpOn", outside != nullptr);
+    settings.saveIfNeeded();
+}
+
+String Session::outsideHelpText() const
+{
+    if (outside == nullptr)
+        return {};
+    return "claude mcp add --transport http torch " + outside->address() + " --header \"Authorization: Bearer " + settings.getValue ("mcpKey") + "\"";
 }
 
 void Session::setAssistant (const ai::Assistant::Settings& a)

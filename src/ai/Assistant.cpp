@@ -299,6 +299,22 @@ void Assistant::tell (const String& text, Line::Help help)
     said.back().help = help;
 }
 
+void Assistant::showDone (const String& result)
+{
+    if (busy)
+        return;
+    sayDone (result);
+    keep();
+}
+
+void Assistant::sayDone (const String& result)
+{
+    if (result.startsWith ("ERROR"))
+        say (Line::Kind::failed, trimmed (result.fromFirstOccurrenceOf (": ", false, false), 160));
+    else if (result.startsWith ("OK"))
+        say (Line::Kind::done, trimmed (result.upToFirstOccurrenceOf ("\n", false, false).fromFirstOccurrenceOf (", ", false, false), 160));
+}
+
 void Assistant::problem (const String& text, Line::Help help)
 {
     say (Line::Kind::problem, text);
@@ -871,10 +887,7 @@ void Assistant::answered (int status, const String& body)
         const auto result = c.name == "other_projects" && ! mayLookIntoOtherProjects() ? String ("ERROR: the person has not allowed other projects")
                           : arguments.isObject() ? run (desk, c.name, arguments) : String ("ERROR: the arguments are no JSON object");
         conversation.push_back (object ({ { "role", "tool" }, { "tool_call_id", c.id }, { "content", result } }));
-        if (result.startsWith ("ERROR"))
-            say (Line::Kind::failed, trimmed (result.fromFirstOccurrenceOf (": ", false, false), 160));
-        else if (result.startsWith ("OK"))
-            say (Line::Kind::done, trimmed (result.upToFirstOccurrenceOf ("\n", false, false).fromFirstOccurrenceOf (", ", false, false), 160));
+        sayDone (result);
     }
     next();
 }

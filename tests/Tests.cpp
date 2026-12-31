@@ -1,5 +1,6 @@
 #include "aaf/AafExport.h"
 #include "ai/Assistant.h"
+#include "ai/Mcp.h"
 #include "core/LiveKeys.h"
 #include "app/Keymap.h"
 #include "app/KeyPiano.h"
@@ -8730,6 +8731,120 @@ void testClicks()
     CHECK (countStrangeWindows() == 0);
 }
 
+/** Programs outside that use the tools themselves. */
+void testMcp()
+{
+    DeskOnPaper q;
+    juce::StringArray seen;
+    const auto key = ai::Mcp::newKey();
+    CHECK (key.length() == 64 && key != ai::Mcp::newKey());
+    auto mcp = std::make_unique<ai::Mcp> (q, key, 0, [&] (const String& s) { seen.add (s); });
+    CHECK (mcp->isRunning());
+
+    // over the network, while this thread carries out the tools
+    struct Answer { int status = 0; var json; };
+    const auto post = [&] (const String& body, const String& headers)
+    {
+        Answer a;
+        std::atomic<bool> done { false };
+        std::thread t ([&]
+        {
+            juce::WebInputStream s (juce::URL (mcp->address()).withPOSTData (body + "  "), true);
+            s.withConnectionTimeout (5000).withExtraHeaders ("Content-Type: application/json\r\n" + headers);
+            if (s.connect (nullptr))
+            {
+                a.status = s.getStatusCode();
+                a.json = juce::JSON::parse (s.readEntireStreamAsString());
+            }
+            done = true;
+        });
+        while (! done)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (3);
+        t.join();
+        return a;
+    };
+    const auto good = "Authorization: Bearer " + key;
+    const auto call = [&] (const String& tool, const String& arguments)
+    {
+        const auto a = post (R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":")" + tool + R"(","arguments":)" + arguments + "}}", good);
+        CHECK (a.status == 200 && (int) a.json["id"] == 7);
+        return a.json["result"];
+    };
+    const auto textOf = [] (const var& result) { return result["content"][0]["text"].toString(); };
+
+    // coming in
+    const String hello (R"({"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}})");
+    const auto in = post (hello, good);
+    CHECK (in.status == 200 && in.json["id"].toString() == "a" && in.json["result"]["protocolVersion"].toString() == "2025-03-26");
+    CHECK (in.json["result"]["capabilities"]["tools"].isObject() && in.json["result"]["serverInfo"]["name"].toString() == "torch");
+    CHECK (post (hello.replace ("2025-03-26", "1999-01-01"), good).json["result"]["protocolVersion"].toString() == "2025-06-18");
+    CHECK (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", good).status == 202);
+
+    // or not
+    CHECK (post (hello, "Authorization: Bearer wrong").status == 401 && post (hello, {}).status == 401);
+    CHECK (post (hello, good + "\r\nOrigin: https://example.com").status == 403);
+    CHECK (post (hello, good + "\r\nOrigin: http://localhost:3000").status == 200);
+    const auto status = [&] (ai::Mcp::Request r) { return mcp->answer (r).status; };
+    CHECK (status ({ "POST", "/mcp", {}, "Bearer " + key, hello, "evil.example:8613" }) == 403);
+    CHECK (status ({ "POST", "/mcp", {}, "Bearer " + key, hello, "localhost.example" }) == 403);
+    CHECK (status ({ "GET", "/mcp", {}, "Bearer " + key, {}, "127.0.0.1:8613" }) == 405);
+    CHECK (status ({ "POST", "/", {}, "Bearer " + key, hello, "127.0.0.1" }) == 404);
+
+    // the tools
+    const auto list = post (R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})", good).json["result"]["tools"];
+    juce::StringArray names;
+    for (auto& t : *list.getArray())
+    {
+        names.add (t["name"].toString());
+        CHECK (t["inputSchema"]["type"].toString() == "object" && t["inputSchema"]["properties"].isObject() && t["description"].toString().isNotEmpty());
+    }
+    CHECK (names[0] == "look_at_song" && names.contains ("write_midi") && names.contains ("undo") && ! names.contains ("other_projects"));
+
+    CHECK (! (bool) call ("add_track", R"({"kind":"midi","name":"Drums"})")["isError"] && q.track ("Drums") != nullptr);
+    CHECK (textOf (call ("write_midi", R"({"track":"Drums","bar":1,"notes":"C2 1 0.25 120, D2 2.02 0.25 100"})")).startsWith ("OK, 2 notes"));
+    CHECK (textOf (call ("look_at_song", "{}")).contains ("\"Drums\" midi"));
+    CHECK (seen.size() == 2 && seen[0].startsWith ("OK"));                 // looking is not worth a line
+    const auto wrong = call ("change_track", R"({"track":"Nobody","mute":true})");
+    CHECK ((bool) wrong["isError"] && textOf (wrong).contains ("Nobody") && seen.size() == 3);
+    CHECK (textOf (call ("other_projects", "{}")).startsWith ("ERROR"));
+
+    // each call is a step of its own
+    call ("undo", "{}");
+    CHECK (q.track ("Drums") != nullptr && textOf (call ("look_at_track", R"({"track":"Drums"})")).contains ("no clips"));
+    call ("undo", "{}");
+    CHECK (q.track ("Drums") == nullptr);
+
+    // names in other alphabets
+    call ("add_track", String (juce::CharPointer_UTF8 (R"({"kind":"audio","name":"Гітара"})")));
+    CHECK (q.track (String (juce::CharPointer_UTF8 ("Гітара"))) != nullptr && textOf (call ("look_at_song", "{}")).contains (String (juce::CharPointer_UTF8 ("Гітара"))));
+
+    // nonsense
+    CHECK ((int) post ("nonsense", good).json["error"]["code"] == -32700);
+    CHECK ((int) post (R"({"jsonrpc":"2.0","id":1,"method":"sing"})", good).json["error"]["code"] == -32601);
+    CHECK ((int) post (R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sing"}})", good).json["error"]["code"] == -32602);
+
+    // it ends while somebody waits for the message thread
+    {
+        juce::StreamingSocket s;
+        const String body (R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_track","arguments":{"kind":"audio","name":"Late"}}})");
+        const auto address = mcp->address().fromFirstOccurrenceOf ("127.0.0.1:", false, false).getIntValue();
+        CHECK (s.connect ("127.0.0.1", address, 3000));
+        const auto all = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + key + "\r\nContent-Length: " + String ((int) body.getNumBytesAsUTF8()) + "\r\n\r\n" + body;
+        s.write (all.toRawUTF8(), (int) all.getNumBytesAsUTF8());
+        juce::Thread::sleep (300);
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        mcp.reset();
+        CHECK (juce::Time::getMillisecondCounterHiRes() - began < 2000);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        CHECK (q.track ("Late") == nullptr);
+    }
+
+    // without a key it does not begin, and two can't have the same port
+    CHECK (! ai::Mcp (q, {}, 0).isRunning());
+    ai::Mcp one (q, key, 0);
+    CHECK (! ai::Mcp (q, key, one.address().fromFirstOccurrenceOf ("127.0.0.1:", false, false).getIntValue()).isRunning());
+}
+
 /** What a neural network can do, how it is talked to, and the ears. */
 void testAssistant()
 {
@@ -11939,7 +12054,7 @@ int main (int argc, char** argv)
         std::_Exit (0);
     const String only = argc > 1 ? argv[1] : "";
     const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "livekeys", testLiveKeys }, { "midisetup", testMidiSetup }, { "setup", testSetup }, { "deviceguard", testDeviceGuard }, { "pieces", testPieces }, { "ownversion", testOwnVersion }, { "pads", testPads }, { "sidechain", testSidechain }, { "show", testShow }, { "dawproject", testDawProject }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "colours", testTrackColours }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
-                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
+                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "mcp", testMcp }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
     for (auto& [name, run] : suites)
         if (only.isEmpty() || only == name)
         {

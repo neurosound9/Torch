@@ -1,0 +1,37 @@
+name: Windows
+
+# A ready TORCH.exe for trying out a branch. Under "Artifacts" of each run, for 14 days.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ai-mcp]
+    paths-ignore: ['docs/**', '**.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # long paths break the build, so it is done in a short folder
+      - name: Configure
+        run: cmake -S . -B C:\tb
+      - name: Build
+        run: cmake --build C:\tb --config Release --parallel --target Torch TorchTests
+      - name: Test the assistant and MCP
+        run: ctest --test-dir C:\tb -C Release --output-on-failure -R "^(assistant|mcp)$"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TORCH-Windows-${{ github.ref_name }}
+          path: |
+            C:\tb\Torch_artefacts\Release\*.exe
+            C:\tb\Torch_artefacts\Release\*.dll
+          if-no-files-found: error
+          retention-days: 14

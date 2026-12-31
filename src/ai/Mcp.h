@@ -1,0 +1,58 @@
+#pragma once
+#include "Tools.h"
+#include <atomic>
+#include <memory>
+
+namespace nd::ai
+{
+/** The other way round: a program outside, such as Claude Code, uses the tools itself. It speaks the "Model Context Protocol" over HTTP.
+
+    Only programs on this computer reach it, and only with the key: whoever has it can do whatever the assistant can. Another computer
+    comes in through a tunnel (ssh -L). The tools run on the message thread, one after the other, and each call is one step for undo.
+*/
+class Mcp : private juce::Thread
+{
+public:
+    static constexpr int usualPort = 8613;
+
+    /** Begins at once. With port 0 it takes a free one. The desk has to outlive this. "told" gets the answer of each tool that did
+        something or could not, on the message thread. */
+    Mcp (Desk&, const String& key, int port = usualPort, std::function<void (const String& answer)> told = {});
+    ~Mcp() override;
+
+    /** False if the port belongs to somebody else, such as a second TORCH. */
+    bool isRunning() const              { return port > 0; }
+    String address() const              { return "http://127.0.0.1:" + String (port) + "/mcp"; }
+
+    static String newKey();
+
+    // ---- the parts that can be looked at without a network
+    struct Request
+    {
+        String method, path, origin, authorisation, body;
+        String host;
+    };
+    struct Reply
+    {
+        int status = 200;
+        String body;                    ///< JSON, or nothing
+    };
+    /** On any thread but the message thread, which has to be free for the tools. */
+    Reply answer (const Request&);
+
+private:
+    void run() override;
+    void serve (juce::StreamingSocket&);
+    /** The result of "tools/call". */
+    var call (const String& tool, const var& arguments);
+
+    Desk& desk;
+    const String key;
+    const std::function<void (const String&)> told;
+    juce::StreamingSocket listener;
+    int port = 0;
+    juce::WeakReference<Mcp> self;      ///< made on the message thread, copied on the other
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (Mcp)
+};
+} // namespace nd::ai

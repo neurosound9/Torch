@@ -10,6 +10,7 @@
 #include "../core/Draw.h"
 #include "../core/Edits.h"
 #include "../ai/Assistant.h"
+#include "../ai/Mcp.h"
 #include "../ai/Speech.h"
 #include "../core/ControlMap.h"
 #include "../core/Effects.h"
@@ -900,6 +901,11 @@ public:
     nd::ai::Assistant& assistant()                  { return *helper; }
     nd::ai::Speech& speech()                        { return *ears; }
     void setAssistant (const nd::ai::Assistant::Settings&);
+    /** Lets programs on this computer, such as Claude Code, use the same tools. Off until somebody switches it on; it stays as it is for all projects. */
+    void setOutsideHelp (bool);
+    bool hasOutsideHelp() const                     { return outside != nullptr; }
+    /** The settings that such a program wants, with the key. Not for others. */
+    juce::String outsideHelpText() const;
     /** The language somebody speaks to it: "ru", "en", "de", or empty for any. */
     juce::String spokenLanguage() const;
     /** Listens to the microphone of the voice chat, until it is called again or the person has finished. Then it asks. */
@@ -1339,8 +1345,10 @@ private:
     struct Desk;
     std::unique_ptr<nd::ai::Desk> desk;
     std::unique_ptr<nd::ai::Assistant> helper;
+    std::unique_ptr<nd::ai::Desk> outsideDesk;      ///< with steps for undo of its own
+    std::unique_ptr<nd::ai::Mcp> outside;
+    juce::String startOutsideHelp();                ///< what went wrong, or nothing
     std::unique_ptr<nd::ai::Speech> ears;
-    juce::String aiStep;                    ///< everything during one request is one step for undo
     bool talking = false;
     float talkLevel = 0;
     double lastListen = 0;

@@ -63,6 +63,9 @@ public:
     /** Something for the person that does not come from the model. */
     void tell (const String&, Line::Help = Line::Help::none);
 
+    /** What a tool answered, as a line. Also for tools that a program outside has used; nothing while this one is at work itself. */
+    void showDone (const String& answer);
+
     /** Asks the server what it has. "ready" gets the names, and which one is in use. */
     void findModels (std::function<void (juce::StringArray, String current)> ready);
     /** The button beside a line. */
@@ -99,6 +102,7 @@ private:
     void finish();
     void problem (const String&, Line::Help = Line::Help::none);
     void say (Line::Kind, const String&);
+    void sayDone (const String& answer);
     String base() const;
     bool speaksClaude() const;
     juce::Array<var> messages() const;

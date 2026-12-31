@@ -479,6 +479,7 @@ Session::~Session()
 {
     stopTimer();
     rendering.reset();
+    outside.reset();
     helper.reset();
     ears.reset();
     importers.removeAllJobs (true, 60000);

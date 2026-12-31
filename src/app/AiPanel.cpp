@@ -334,6 +334,11 @@ void AiPanel::openMenu()
     for (auto& [code, name] : std::initializer_list<std::pair<const char*, const char*>> { { "ru", "Russian" }, { "en", "English" }, { "de", "German" }, { "uk", "Ukrainian" }, { "any", "Any language (slower)" } })
         languages.addItem (name, true, chosen == code || (chosen.isEmpty() && String (code) == "any"), [this, c = String (code)] { session.setPreference ("aiLanguage", c); });
     m.addSubMenu ("I speak", languages);
+    // the other way round: they bring their own model
+    PopupMenu others;
+    others.addItem ("Allow them to control TORCH", true, session.hasOutsideHelp(), [this] { session.setOutsideHelp (! session.hasOutsideHelp()); });
+    others.addItem ("Copy the command for Claude Code (contains the key)", session.hasOutsideHelp(), false, [this] { SystemClipboard::copyTextToClipboard (session.outsideHelpText()); });
+    m.addSubMenu ("Other programs on this computer (MCP)", others);
     m.showMenuAsync (PopupMenu::Options().withTargetComponent (model));
 }
 
