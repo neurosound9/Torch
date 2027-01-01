@@ -1,5 +1,6 @@
 #pragma once
 #include "Session.h"
+#include "../core/Pads.h"
 
 /** The sound of a pad, large: what part of it is played, down to the single sample, and the place where it is cut into pieces for more pads. */
 class PadEditor : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
@@ -41,10 +42,11 @@ private:
     juce::int64 length = 0;
     double rate = 44100;
     double from = 0, to = 1;                    ///< what is seen, in samples
-    enum class Hold { none, start, end, range, border, overview, attack, decay, fade } hold = Hold::none;
+    enum class Hold { none, start, end, range, border, overview, attack, decay, fade, mark } hold = Hold::none;
     Hold point = Hold::none;                    ///< of the envelope, under the mouse
     Hold pointAt (juce::Point<float>) const;
     int border = -1;
+    int mark = -1;                              ///< of the tempo, under the mouse or in the hand
     double grabbed = 0;
     bool moved = false, waiting = false;
 
@@ -63,7 +65,7 @@ private:
     juce::Label bpm;
     look::Button onto { "ONTO THE PADS", look::lit, "The first piece stays here, the others go onto the next free pads" }, cancel { "CANCEL", look::text, "Leaves everything as it is" };
     look::Button clip { "CLIP", look::lit, "Also makes a MIDI clip on the Rack track that plays the pieces in the rhythm of the sound, at the playhead" };
-    look::Button reverse { "REVERSE", look::lit, "Backwards" }, warp { "WARP", look::lit, "It follows the tempo of the song and keeps its pitch" };
+    look::Button reverse { "REVERSE", look::lit, "Backwards" }, warp { "WARP", look::lit, "It follows the tempo of the song and keeps its pitch. If the sound changes its own tempo, double-click there: each marker has one of its own" };
     juce::Label loopBpm;
     double beatLength = 1;
     int pieces = 8;
@@ -73,8 +75,21 @@ private:
     /** A knob of this layer, or of the whole pad, as what it means. */
     double valueOf (int knob) const;
     void setValue (int knob, double value);
-    /** How many samples of the sound pass in a second. */
-    double perSecond() const;
+    /** Its tempo marks: only with WARP, and when its tempo is known. */
+    std::vector<nd::pads::TempoMark> marks() const;
+    void setMarks (std::vector<nd::pads::TempoMark>);
+    bool canMark() const;
+    double tempoAt (double sample) const;
+    int markAt (juce::Point<float>) const;
+    juce::Rectangle<float> signOf (const nd::pads::TempoMark&) const;
+    void toggleMark (double sample);
+    void showMarkMenu (int);
+    void setMarkTempo (int, double bpm);
+    void findMarkTempo (int);
+    /** The stretches of the played part that go at one speed, in the order in which they are heard: how many samples, and how many of them pass in a second. */
+    std::vector<std::pair<double, double>> speeds() const;
+    double secondsTo (double samples) const;            ///< from where it begins to play
+    double samplesTo (double seconds) const;
     struct Shape { juce::Point<float> begin, top, sustain, fade, end; };
     /** The envelope over the wave. */
     Shape shape() const;

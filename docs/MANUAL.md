@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.36.3. Everyone in a session needs 0.36.3. Projects from 0.30 and newer open.
+A multi-user DAW: several people work in one project at the same time. Version 0.36.4. Everyone in a session needs 0.36.3 or 0.36.4. Projects from 0.30 and newer open.
 
 ## Getting started
 
@@ -365,7 +365,7 @@ A new take is placed on the track, and what was under it stays in the previous p
 - **CATCH AUDIO** on a pad's row in Edit: when the Rack track records, the sound of this pad is recorded as audio too. Every take goes onto a new playlist of the pad. What lies there plays instead of the notes; on the playlist **LIVE** the pad is played by notes as before. It is recorded before the effects and the fader. For a pad that plays a machine over MIDI OUT, choose there the input that the machine comes back on.
 - **An empty pad** can have a MIDI OUT and a sound output too: handy when an external machine plays.
 - Pads take WAV, AIFF (`.aif`, `.aiff`, `.aifc`, any bit depth), FLAC, OGG and MP3. Samples from Ableton's own packs are encrypted and only Live opens them: export them to WAV there.
-- **Presets and files** are on the left: saved racks (`.neurorack` with their sounds) lie in the NeuroRack folder beside your projects. A double-click loads a rack in place of the current pads, Undo brings the previous ones back. The star beside a sound puts it on the page **FAV**. Drum Rack presets from Ableton (`.adg`) open there too, if their sounds are on the computer and not protected.
+- **Presets and files** are on the left: saved racks (`.neurorack` with their sounds) lie in the NeuroRack folder beside your projects. A double-click loads a rack in place of the current pads, Undo brings the previous ones back. A click on a sound plays it. It stops when you drag it, click it again or press Esc. The star beside a sound puts it on the page **FAV**. Drum Rack presets from Ableton (`.adg`) open there too, if their sounds are on the computer and not protected.
 - In the mixer, a Rack track has the **PADS** button instead of the first plugin slot.
 - A rack and its pads cannot be frozen.
 
@@ -507,7 +507,7 @@ CHAT, the AI tab. You write or say what to do ("make the vocal 3 dB quieter", "l
 
 The AI can do almost everything that can be done with the mouse and the keys: transport, tempo, tracks, the mixer, groups and folders, sends, plugins and their knobs, automation, clips, selection, freezing, Split to mono, markers, rendering, chat messages and menu commands. It knows where things are: ask "where is the grid setting?" and it answers or opens it. It writes a MIDI part when you ask for one. It does not ask about genre, and if a request is incomplete, it asks no more than one question. Before anything that cannot be undone, TORCH itself asks you. Only you see the conversation with the AI; everyone sees the result in the project.
 
-**Claude Code.** If you have a Claude subscription, TORCH can use it instead of a paid API key. Install Claude Code from claude.com/claude-code, start it once and sign in. Then choose **MODEL > Where it runs > Claude Code on this computer**. TORCH starts your own Claude Code in the background for each request; it never sees your account. Requests count towards the limits of your subscription. In TORCH it only has the commands of TORCH: it cannot read your files or run programs. What it is told about the song goes to Anthropic, but no sound. STOP ends it at once, and one Ctrl+Z takes back the whole request.
+**Claude Code.** If you have a Claude subscription, TORCH can use it instead of a paid API key. Install Claude Code from claude.com/claude-code. Then choose **MODEL > Where it runs > Claude Code on this computer**. If you are not signed in yet, the chat shows **OPEN CLAUDE CODE**: Claude Code opens in a window of its own, you sign in there with your browser, and TORCH notices when it is done. The same is in the menu, **MODEL > Open Claude Code to sign in**. TORCH starts your own Claude Code in the background for each request; it never sees your account. Requests count towards the limits of your subscription. In TORCH it only has the commands of TORCH: it cannot read your files or run programs. What it is told about the song goes to Anthropic, but no sound. STOP ends it at once, and one Ctrl+Z takes back the whole request.
 
 **Strong and simple models.** TORCH recognises the level of the model by itself; it can be changed in **MODEL > How good the model is**. A strong model remembers the whole conversation of this project, also after closing, understands complex requests better and, on request, looks into your other projects and the AI conversations in them. With a simple model everything works as before: the smaller it is, the shorter and clearer the requests should be. If the model does not run on your computer, it does not see other projects until you switch on **Other projects and their chats**: their contents then go to that company. The conversation is kept in the project folder on your computer, and **CLEAR** deletes it.
 

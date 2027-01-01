@@ -84,6 +84,25 @@ std::vector<const Entity*> linkedTo (const Document& d, const String& padId)
     return out;
 }
 
+std::vector<TempoMark> tempoMarksOf (const String& text)
+{
+    std::vector<TempoMark> out;
+    for (auto& one : juce::StringArray::fromTokens (text, ";", ""))
+        if (const TempoMark m { one.upToFirstOccurrenceOf (":", false, false).getDoubleValue(), one.fromFirstOccurrenceOf (":", false, false).getDoubleValue() };
+            m.at > 0 && m.at < 1 && m.bpm >= slowest && m.bpm <= fastest && (int) out.size() < mostTempoMarks)
+            out.push_back (m);
+    std::sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.at < b.at; });
+    return out;
+}
+
+String textOf (const std::vector<TempoMark>& marks)
+{
+    juce::StringArray out;
+    for (auto& m : marks)
+        out.add (String (m.at, 9) + ":" + String (m.bpm, 4));
+    return out.joinIntoString (";");
+}
+
 std::vector<const Entity*> layersOf (const Document& d, const String& padId)
 {
     auto* i = instrumentOf (d, padId);
@@ -192,7 +211,7 @@ Changes setLayerSound (const Document& d, const String& layer, const String& fil
     auto* e = d.find (layer);
     if (e == nullptr || (e->type != "layer" && (e->type != "insert" || e->str ("effect") != sampler)))
         return {};
-    Props p { { "sample", file }, { "title", soundName }, { "loopTempo", 0 } };
+    Props p { { "sample", file }, { "title", soundName }, { "loopTempo", 0 }, { "tempoMarks", String() } };
     // another sound begins and ends somewhere else
     if (e->str ("sample").isNotEmpty())
         for (auto k : { SamplerKnob::start, SamplerKnob::end })

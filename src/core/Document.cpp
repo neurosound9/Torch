@@ -167,6 +167,7 @@ const std::vector<Schema>& schemas()
             { "sample",   K::fileName, 0, 0, 0 },           // what the built-in sampler plays: its first layer
             { "title",    K::text, 0, 0, 0 },               // what that sound is called
             { "loopTempo", K::number, 0, 400, 0 },          // that of the sound, 0: not known. With WARP it follows the song
+            { "tempoMarks", K::text, 0, 0, 0 },             // places in the sound from which on it has another tempo, see pads::TempoMark
             { "layerMute", K::boolean, 0, 0, 0 },           // the first layer alone
             { "layerSolo", K::boolean, 0, 0, 0 },
             { "layerPlay", K::number, 0, 2, 0 },            // its layers: 0 together, 1 by strength, 2 in turn
@@ -181,6 +182,7 @@ const std::vector<Schema>& schemas()
             { "sample",   K::fileName, 0, 0, 0 },
             { "title",    K::text, 0, 0, 0 },
             { "loopTempo", K::number, 0, 400, 0 },
+            { "tempoMarks", K::text, 0, 0, 0 },
             { "layerMute", K::boolean, 0, 0, 0 },
             { "layerSolo", K::boolean, 0, 0, 0 },
             { "p0", K::number, 0, 1, 0 }, { "p1", K::number, 0, 1, 0.5 }, { "p2", K::number, 0, 1, 0.5 }, { "p3", K::number, 0, 1, 0 }, { "p4", K::number, 0, 1, 1 },

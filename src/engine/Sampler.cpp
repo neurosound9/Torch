@@ -50,6 +50,37 @@ std::shared_ptr<const Sampler::Sound> Sampler::Sound::read (const juce::File& fi
     return s;
 }
 
+/** How fast a sound that follows the song goes at each place, in the order in which it is played: backwards the marks count as they lie in the sound. */
+struct Sampler::Pace
+{
+    const Layer& layer;
+    double whole, before;               ///< samples of the file, and the one with which the memory begins
+    double first, last;
+    double song, rates;                 ///< its tempo; what is played per second by what the sound has
+
+    double placeOf (double at) const    { return layer.reverse ? first + last - 1 - at : at; }
+    double markAt (int i) const         { return layer.marks[(size_t) i].at * whole - before; }
+    /** Samples out for each one in, from "at" on. */
+    double ratio (double at) const
+    {
+        auto tempo = layer.tempo;
+        const auto place = placeOf (at);
+        for (int i = 0; i < layer.numMarks && markAt (i) <= place; ++i)
+            tempo = layer.marks[(size_t) i].tempo;
+        return tempo / song * rates;
+    }
+    /** So many samples from there on it stays like that. */
+    double stays (double at) const
+    {
+        const auto place = placeOf (at);
+        auto most = 1.0e12;
+        for (int i = 0; i < layer.numMarks; ++i)
+            if (const auto m = markAt (i); layer.reverse ? m <= place : m > place)
+                most = juce::jmin (most, layer.reverse ? std::floor (place - m) + 1 : m - place);
+        return most;
+    }
+};
+
 /** Plays a sound faster or slower without changing its pitch. All its memory is there before it is used. */
 struct Sampler::Stretcher
 {
@@ -64,28 +95,31 @@ struct Sampler::Stretcher
         in.setSize (channels, piece);
         out.setSize (2, piece);
     }
-    /** "ratio": samples out for each one in. "next" gives the samples of the sound one after the other. */
+    /** "next" gives the samples of the sound one after the other. */
     template <typename Next>
-    void begin (double ratio, double pitch, Next&& next)
+    void begin (const Pace& pace, double pitch, Next&& next)
     {
         rubber.reset();
-        rubber.setTimeRatio (ratio);
+        rubber.setTimeRatio (pace.ratio (read));
         rubber.setPitchScale (pitch);
         in.clear();
         for (auto pad = (int) rubber.getPreferredStartPad(); pad > 0; pad -= piece)
             rubber.process (in.getArrayOfReadPointers(), (size_t) juce::jmin (pad, piece), false);
         late = (int) rubber.getStartDelay();
         while (late > 0)
-            late -= fetch (juce::jmin (late, piece), next);
+            late -= fetch (juce::jmin (late, piece), pace, next);
     }
     /** Up to a piece into "out". */
     template <typename Next>
-    int fetch (int wanted, Next&& next)
+    int fetch (int wanted, const Pace& pace, Next&& next)
     {
         wanted = juce::jmin (wanted, piece);
         for (int tries = 0; rubber.available() < wanted && tries < 64; ++tries)
         {
-            const auto n = juce::jlimit (1, piece, (int) rubber.getSamplesRequired());
+            // it ends where the tempo changes, so that the next piece begins with the new one
+            const auto n = juce::jlimit (1, piece, (int) juce::jmin ((double) rubber.getSamplesRequired(), std::ceil (pace.stays (read))));
+            if (const auto r = pace.ratio (read); std::abs (rubber.getTimeRatio() - r) > 1.0e-9)
+                rubber.setTimeRatio (r);
             next (in, n);
             rubber.process (in.getArrayOfReadPointers(), (size_t) n, false);
         }
@@ -333,7 +367,7 @@ void Sampler::begin (Voice& v, const Sound& sound, double first, double last)
 {
     const auto& layer = settings.layer (v.layer);
     v.at = first;
-    if (! layer.warp || layer.tempo <= 0 || (constantTempo && std::abs (layer.tempo / tempo - 1) < 1.0e-6 && std::abs (v.note - 60 + layer.semitones) < 1.0e-6))
+    if (! layer.warp || layer.tempo <= 0 || (constantTempo && layer.numMarks == 0 && std::abs (layer.tempo / tempo - 1) < 1.0e-6 && std::abs (v.note - 60 + layer.semitones) < 1.0e-6))
         return;
     auto& mine = stretchers[(size_t) v.layer];
     if (mine[0] == nullptr)
@@ -354,7 +388,7 @@ void Sampler::begin (Voice& v, const Sound& sound, double first, double last)
     }
     v.stretcher = one;
     one->read = first;
-    one->begin (layer.tempo / tempo * rate / sound.rate, std::pow (2.0, (v.note - 60 + layer.semitones) / 12) * sound.rate / rate, reader (sound, one->read, first, last, layer.reverse));
+    one->begin ({ layer, (double) sound.length, (double) sound.first, first, last, tempo, rate / sound.rate }, std::pow (2.0, (v.note - 60 + layer.semitones) / 12) * sound.rate / rate, reader (sound, one->read, first, last, layer.reverse));
 }
 
 void Sampler::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int start, int n)
@@ -381,14 +415,14 @@ void Sampler::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int start, i
     if (fresh)
         begin (v, *sound, first, last);
     auto* stretcher = v.stretcher;
+    const Pace pace { layer, whole, before, first, last, tempo, rate / sound->rate };
+    auto change = 1.0e12;               // there the step is another one
     if (stretcher != nullptr)
     {
-        const auto ratio = layer.tempo / tempo * rate / sound->rate;
-        if (layer.tempo > 0 && std::abs (stretcher->rubber.getTimeRatio() - ratio) > 1.0e-9)
-            stretcher->rubber.setTimeRatio (ratio);
         if (const auto p = pitch * sound->rate / rate; std::abs (stretcher->rubber.getPitchScale() - p) > 1.0e-9)
             stretcher->rubber.setPitchScale (p);
-        v.step = 1 / stretcher->rubber.getTimeRatio();
+        v.step = layer.tempo > 0 ? 1 / pace.ratio (v.at) : 1 / stretcher->rubber.getTimeRatio();
+        change = v.at + pace.stays (v.at);
     }
     else
         v.step = sound->rate / rate * pitch;
@@ -401,12 +435,12 @@ void Sampler::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int start, i
     }
     const auto towards = 1 - std::exp (-1 / (0.005 * rate));
     // it does not click where it is cut off
-    const auto fade = juce::jmax (settings.fadeOut, last + before < whole || layer.reverse ? edge : 0.0) * rate * v.step;
+    const auto fade = juce::jmax (settings.fadeOut, last + before < whole || layer.reverse ? edge : 0.0) * rate * (stretcher != nullptr && layer.tempo > 0 ? 1 / pace.ratio (last - 1) : v.step);
     for (int done = 0; done < n && v.stage != Stage::off;)
     {
         const auto now = juce::jmin (n - done, Stretcher::piece);
         if (stretcher != nullptr)
-            stretcher->fetch (now, reader (*sound, stretcher->read, first, last, layer.reverse));
+            stretcher->fetch (now, pace, reader (*sound, stretcher->read, first, last, layer.reverse));
         for (int i = 0; i < now; ++i)
         {
             switch (v.stage)
@@ -446,6 +480,11 @@ void Sampler::renderVoice (Voice& v, juce::AudioBuffer<float>& out, int start, i
                 out.addSample (c, start + done + i, (float) (value * g * (channels == 1 ? layer.gain : c == 0 ? v.left : v.right)));
             }
             v.at += v.step;
+            if (v.at >= change)
+            {
+                v.step = 1 / pace.ratio (v.at);
+                change = v.at + pace.stays (v.at);
+            }
             if (v.at >= last)
             {
                 v.stage = Stage::off;

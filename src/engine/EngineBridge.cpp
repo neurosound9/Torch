@@ -775,6 +775,9 @@ struct SamplerPlugin : te::Plugin
             if (i > 0)
                 l = Sampler::Layer::fromKnobs (at (*all[i]));
             l.tempo = all[i]->num ("loopTempo");
+            l.numMarks = 0;
+            for (auto& m : pads::tempoMarksOf (all[i]->str ("tempoMarks")))
+                l.marks[(size_t) l.numMarks++] = { m.at, m.bpm };
             l.on = ! all[i]->flag ("layerMute") && (! anySolo || all[i]->flag ("layerSolo"));
         }
         sampler.set (s);

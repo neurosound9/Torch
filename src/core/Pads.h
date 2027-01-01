@@ -36,6 +36,17 @@ std::vector<const Entity*> linkedTo (const Document&, const String& padId);
 std::vector<const Entity*> layersOf (const Document&, const String& padId);
 constexpr int mostLayers = 8;
 
+/** With WARP a sound can change its own tempo: from "at" on, 0 to 1 of the whole file, it is this one. Before the first mark it is "loopTempo". */
+struct TempoMark
+{
+    double at = 0, bpm = 120;
+};
+constexpr int mostTempoMarks = 32;
+constexpr double slowest = 20, fastest = 400;
+/** What "tempoMarks" of an insert or a layer says, in order. Whatever makes no sense is left out. */
+std::vector<TempoMark> tempoMarksOf (const String&);
+String textOf (const std::vector<TempoMark>&);
+
 /** The insert that plays the sound of a pad: its sampler or its plugin. nullptr: none yet. */
 const Entity* instrumentOf (const Document&, const String& padId);
 

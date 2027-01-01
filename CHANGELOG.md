@@ -1,6 +1,18 @@
 # What is new
 
-[Русский](#что-нового-в-0363)
+[Русский](#что-нового-в-0364)
+
+## 0.36.4
+
+### Assistant
+- **MODEL** opens at once. The list of models no longer makes it wait.
+- **OPEN CLAUDE CODE:** if Claude Code is not signed in, this button opens it in a window of its own. You sign in there with your browser, without typing commands, and TORCH notices when it is done.
+
+### Rack
+- A sound from the list goes quiet as soon as you drag it, click it again or press Esc.
+
+### Compatibility
+- Works in one session with 0.36.3. Projects from 0.30 and newer open.
 
 ## 0.36.3
 
@@ -67,6 +79,18 @@
 
 ### Compatibility
 - One session can have 0.35 and 0.36. Projects from 0.30 and newer open.
+
+## Что нового в 0.36.4
+
+### Ассистент
+- **MODEL** открывается сразу и больше не ждёт списка моделей.
+- **OPEN CLAUDE CODE:** если в Claude Code ещё не выполнен вход, эта кнопка открывает его в отдельном окне. Вы входите там через браузер, без команд, а TORCH сам замечает, что вход выполнен.
+
+### Rack
+- Звук из списка замолкает, как только вы его тащите, щёлкаете по нему ещё раз или нажимаете Esc.
+
+### Совместимость
+- Работает в одной сессии с 0.36.3. Проекты 0.30 и новее открываются.
 
 ## Что нового в 0.36.3
 

@@ -19,6 +19,10 @@ class ClaudeCode
 public:
     /** The program, or nothing. Only the usual places and PATH. */
     static juce::File find();
+    /** Opens its own window, where the person signs in with their browser. TORCH only starts it and hears nothing from there. */
+    static bool openToSignIn (const juce::File& program, const juce::File& folder);
+    /** Asks the program whether somebody is signed in. Takes a moment. */
+    static bool isSignedIn (const juce::File& program);
 
     struct Order
     {

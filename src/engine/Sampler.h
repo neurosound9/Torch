@@ -29,6 +29,14 @@ public:
         bool reverse = false;
         bool warp = false;                      ///< it follows the tempo of the song and keeps its pitch
         double tempo = 0;                       ///< that of the sound, 0: not known, and then it does not follow
+        struct Mark
+        {
+            double at = 0, tempo = 0;
+            bool operator== (const Mark&) const = default;
+        };
+        static constexpr int mostMarks = 32;
+        std::array<Mark, mostMarks> marks {};   ///< in order: from there on, 0 to 1 of the whole sound, it has this tempo
+        int numMarks = 0;
         bool on = true;
         static Layer fromKnobs (const std::function<double (int)>& knob);
         bool operator== (const Layer&) const = default;
@@ -75,6 +83,7 @@ public:
 private:
     enum class Stage { off, attack, decay, release, cut };
     struct Stretcher;
+    struct Pace;
     struct Voice
     {
         Stage stage = Stage::off;

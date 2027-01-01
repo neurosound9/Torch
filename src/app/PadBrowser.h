@@ -9,7 +9,7 @@ public:
     ~PadBrowser() override;
 
     std::function<void (const juce::File&)> onPreset;       ///< load it
-    std::function<void (const juce::File&)> onListen;       ///< a sound was clicked. File(): be quiet
+    std::function<void (const juce::File&)> onListen;       ///< a sound was clicked, perhaps the one that plays. File(): be quiet
     std::function<void()> onSave;
     void refresh();
     /** The one before or after this sound in its folder, in the order of the list. File(): there is none. */

@@ -62,6 +62,39 @@ File ClaudeCode::find()
     return {};
 }
 
+bool ClaudeCode::openToSignIn (const File& program, const File& folder)
+{
+   #if JUCE_WINDOWS
+    juce::ignoreUnused (folder);
+    return program.startAsProcess ("auth login");       // a program for the console gets a window of its own
+   #else
+    // a terminal opens files that end like this
+    folder.createDirectory();
+    const auto script = folder.getChildFile ("Sign in.command");
+    if (! script.replaceWithText ("#!/bin/sh\nexec '" + program.getFullPathName().replace ("'", "'\\''") + "' auth login\n", false, false, "\n") || ! script.setExecutePermission (true))
+        return false;
+   #if JUCE_MAC
+    return script.startAsProcess();
+   #else
+    const File terminal ("/usr/bin/x-terminal-emulator");
+    return terminal.existsAsFile() && terminal.startAsProcess ("-e \"" + script.getFullPathName() + "\"");
+   #endif
+   #endif
+}
+
+bool ClaudeCode::isSignedIn (const File& program)
+{
+    juce::ChildProcess p;
+    if (! p.start (juce::StringArray { program.getFullPathName(), "auth", "status" }, juce::ChildProcess::wantStdOut))
+        return false;
+    if (! p.waitForProcessToFinish (15000))
+    {
+        p.kill();
+        return false;
+    }
+    return (bool) juce::JSON::parse (p.readAllProcessOutput())["loggedIn"];
+}
+
 juce::StringArray ClaudeCode::arguments (const Order& o, const File& instructions)
 {
     // the key itself is in the environment: what a program was started with can be seen by others

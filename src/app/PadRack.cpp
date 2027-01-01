@@ -469,6 +469,8 @@ PadRack::PadRack (Session& s, String id) : session (s), rackId (std::move (id)),
 {
     editor.onListen = [this] (double from, double seconds)
     {
+        if (seconds <= 0)
+            return listen.stop();
         const auto* i = session.doc().find (layerId());
         if (i != nullptr)
             listen.play ("part", session.placeOfSound (i->str ("sample")), from, seconds);
@@ -510,7 +512,13 @@ PadRack::PadRack (Session& s, String id) : session (s), rackId (std::move (id)),
         session.showMessage (made < (int) parts.size() ? "ONLY " + String (made) + " OF " + String (parts.size()) + " PIECES HAVE A PAD, THERE ARE NO MORE" : String (made) + " PIECES ON THE PADS");
         choose (chosen);
     };
-    browser.onListen = [this] (const File& f) { f == File() ? listen.stop() : listen.play ("file", f, 0, 1.0e6); };
+    browser.onListen = [this] (const File& f) 
+    {
+        if (const auto id = f.getFullPathName(); f == File() || listen.playing == id)
+            listen.stop();              // a second click ends it
+        else
+            listen.play (id, f, 0, 1.0e6);
+    };
     browser.onPreset = [this] (const File& f) { loadPreset (f); };
     browser.onSave = [this] { savePreset(); };
     layers = std::make_unique<Layers> (*this);
@@ -787,6 +795,11 @@ bool PadRack::keyPressed (const KeyPress& k)
     if (k.getKeyCode() == KeyPress::deleteKey || k.getKeyCode() == KeyPress::backspaceKey)
     {
         remove (chosen);
+        return true;
+    }
+    if (k == KeyPress::escapeKey && listen.playing.isNotEmpty())
+    {
+        listen.stop();
         return true;
     }
     return false;               // everything else works as in the main window

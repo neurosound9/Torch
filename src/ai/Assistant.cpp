@@ -169,7 +169,7 @@ struct Assistant::Http
     }
 };
 
-void Assistant::request (const String& path, const var& body, int timeoutMs, std::function<void (int, String)> done, std::function<void (const var&)> piece)
+void Assistant::request (const String& path, const var& body, int timeoutMs, std::function<void (int, String)> done, std::function<void (const var&)> piece, bool aside)
 {
     auto url = juce::URL (base() + path);
     if (! body.isVoid())
@@ -180,7 +180,7 @@ void Assistant::request (const String& path, const var& body, int timeoutMs, std
     http->stream->withConnectionTimeout (timeoutMs).withNumRedirectsToFollow (0)
         .withExtraHeaders ("Content-Type: application/json" + (speaksClaude() ? String ("\r\nanthropic-version: 2026-10-21") : String())
                            + (wanted.key.isEmpty() ? String() : (speaksClaude() ? "\r\nx-api-key: " : "\r\nAuthorization: Bearer ") + wanted.key));
-    running = http;
+    (aside ? besides : running) = http;
 
     juce::WeakReference<Assistant> weak (this);
     const auto deliver = [weak, http] (auto what)
@@ -276,12 +276,16 @@ Assistant::~Assistant()
 {
     if (running != nullptr)
         running->cancel();
+    if (besides != nullptr)
+        besides->cancel();
     network.removeAllJobs (true, 10000);
 }
 
 void Assistant::setSettings (const Settings& s)
 {
     cancel();
+    if (besides != nullptr)
+        besides->cancel();
     wanted = s;
     model.clear();
     modelRoom = 0;
@@ -462,6 +466,8 @@ void Assistant::beginRequest (const String& text)
 }
 
 //============================================================================== Claude Code does the whole request
+namespace { constexpr const char* notSignedIn = "Claude Code is not signed in. Open it, sign in, and ask again."; }
+
 void Assistant::askClaudeCode (const String& text)
 {
     conversation.push_back (object ({ { "role", "user" }, { "content", text } }));
@@ -469,7 +475,7 @@ void Assistant::askClaudeCode (const String& text)
     if (program == juce::File())
     {
         dropRequest();
-        return problem ("Claude Code is not installed. Install it from claude.com/claude-code, start it once and sign in. Then ask again.");
+        return problem ("Claude Code is not installed. Install it from claude.com/claude-code. Then ask again.");
     }
     const auto key = Mcp::newKey();
     door = std::make_unique<Mcp> (desk, key, 0, nullptr, Mcp::Manner { true, mayLookIntoOtherProjects() });
@@ -542,11 +548,59 @@ void Assistant::heard (const ClaudeCode::Event& e)
             return askClaudeCode (again);
         }
         dropRequest();
-        if (e.text.containsIgnoreCase ("/login") || e.text.containsIgnoreCase ("not logged in"))
-            return problem ("Claude Code is not signed in. Start it once in a terminal (claude) and sign in there. Then ask again.");
+        for (auto* sign : { "/login", "not logged in", "login expired", "login reached" })
+            if (e.text.containsIgnoreCase (sign))
+                return problem (notSignedIn, Line::Help::openClaudeCode);
         return problem ("Claude Code: " + trimmed (e.text, 400));
     }
     sendChangeMessage();
+}
+
+void Assistant::askWhetherSignedIn (std::function<void (bool)> then)
+{
+    juce::WeakReference<Assistant> weak (this);
+    network.addJob ([weak, then, program = ClaudeCode::find()]
+    {
+        const bool yes = ClaudeCode::isSignedIn (program);
+        juce::MessageManager::callAsync ([weak, then, yes]
+        {
+            if (weak != nullptr && weak->usesClaudeCode())
+                then (yes);
+        });
+    });
+}
+
+void Assistant::lookAtClaudeCode()
+{
+    if (! usesClaudeCode() || busy)
+        return;
+    if (ClaudeCode::find() == juce::File())
+        return tell ("Claude Code is not installed. Install it from claude.com/claude-code.");
+    askWhetherSignedIn ([this] (bool yes)
+    {
+        if (! yes && ! busy)
+            tell (notSignedIn, Line::Help::openClaudeCode);
+    });
+}
+
+/** It can take a while in the browser, and nobody has to wait for it. */
+void Assistant::waitForSignIn (int number, int timesLeft)
+{
+    juce::WeakReference<Assistant> weak (this);
+    juce::Timer::callAfterDelay (3000, [weak, number, timesLeft]
+    {
+        if (weak == nullptr || weak->signIns != number)
+            return;
+        weak->askWhetherSignedIn ([weak, number, timesLeft] (bool yes)
+        {
+            if (weak->signIns != number)
+                return;
+            if (yes)
+                weak->tell ("Claude Code is signed in. You can ask now.");
+            else if (timesLeft > 1)
+                weak->waitForSignIn (number, timesLeft - 1);
+        });
+    });
 }
 
 int Assistant::lengthFrom (size_t from) const
@@ -612,6 +666,8 @@ void Assistant::findModels (std::function<void (juce::StringArray, String)> read
 {
     if (usesClaudeCode())
         return ready ({ "opus", "sonnet", "haiku" }, currentModel());      // its own names for the newest ones
+    if (besides != nullptr)
+        besides->cancel();
     const auto others = [this, ready]
     {
         request (speaksClaude() ? "/v1/models?limit=100" : "/v1/models", {}, 8000, [this, ready] (int, const String& text)
@@ -623,7 +679,7 @@ void Assistant::findModels (std::function<void (juce::StringArray, String)> read
                     if (const auto id = m["id"].toString(); canTalk (id))
                         names.add (id);
             ready (names, currentModel());
-        });
+        }, {}, true);
     };
     if (isAService())
         return others();
@@ -645,7 +701,7 @@ void Assistant::findModels (std::function<void (juce::StringArray, String)> read
             return ready (names, wanted.model.isNotEmpty() ? wanted.model : loaded);
         }
         others();
-    });
+    }, {}, true);
 }
 
 void Assistant::prepare (std::function<void()> then)
@@ -786,6 +842,16 @@ void Assistant::help (Line::Help what)
                 weak->tell (done ? "LM Studio is running. Ask again." : "LM Studio could not be started. Please open it and switch its server on: Developer, Status: Running.");
             });
         });
+    }
+    else if (what == Line::Help::openClaudeCode)
+    {
+        const auto program = ClaudeCode::find();
+        if (program == juce::File())
+            return tell ("Claude Code is not installed. Install it from claude.com/claude-code.");
+        if (! ClaudeCode::openToSignIn (program, workFolder))
+            return tell ("The window of Claude Code could not be opened. Type this in a terminal: claude auth login");
+        tell ("Claude Code opens in a window of its own, and your browser with it. Sign in there. TORCH notices when it is done.");
+        waitForSignIn (++signIns, 200);
     }
     else if (what == Line::Help::moreRoom)
     {

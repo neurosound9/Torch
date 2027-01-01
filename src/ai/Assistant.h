@@ -63,7 +63,7 @@ public:
         enum class Kind { person, answer, done, failed, problem };
         Kind kind = Kind::answer;
         String text;
-        enum class Help { none, startServer, moreRoom, speechModel } help = Help::none;     ///< what a button beside it does
+        enum class Help { none, startServer, moreRoom, speechModel, openClaudeCode } help = Help::none;     ///< what a button beside it does
     };
     const std::vector<Line>& lines() const      { return said; }
     /** Something for the person that does not come from the model. */
@@ -72,7 +72,9 @@ public:
     /** What a tool answered, as a line. Also for tools that a program outside has used; nothing while this one is at work itself. */
     void showDone (const String& answer);
 
-    /** Asks the server what it has. "ready" gets the names, and which one is in use. */
+    /** Looks whether Claude Code is there and signed in, and says so if it is not. */
+    void lookAtClaudeCode();
+    /** Asks the server what it has. "ready" gets the names, and which one is in use. Nothing comes if the settings change meanwhile, or if it is asked again. */
     void findModels (std::function<void (juce::StringArray, String current)> ready);
     /** The button beside a line. */
     void help (Line::Help);
@@ -97,13 +99,16 @@ public:
 
 private:
     struct Http;
-    void request (const String& path, const var& body, int timeoutMs, std::function<void (int status, String body)> done, std::function<void (const var&)> piece = {});
+    void request (const String& path, const var& body, int timeoutMs, std::function<void (int status, String body)> done, std::function<void (const var&)> piece = {}, bool aside = false);
     void prepare (std::function<void()> then);
     void prepareService (std::function<void()> then);
     bool isAService() const                     { return speaksClaude() || base().startsWith ("https"); }
     void load (const String& model, int most, std::function<void()> then);
     void askClaudeCode (const String&);
     void heard (const ClaudeCode::Event&);
+    /** "then" comes on the message thread, if it is still Claude Code that is asked. */
+    void askWhetherSignedIn (std::function<void (bool)> then);
+    void waitForSignIn (int number, int timesLeft);
     String withWhatWasAsked (const String& text);
     void next();
     void answered (int status, const String& body);
@@ -151,7 +156,10 @@ private:
     std::unique_ptr<ClaudeCode> coder;
     bool saidPaid = false;
 
+    int signIns = 0;                            ///< only the last one is waited for
+
     std::shared_ptr<Http> running;
+    std::shared_ptr<Http> besides;              ///< the question which models there are. It has nothing to do with a request
     juce::ThreadPool network { juce::ThreadPoolOptions().withThreadName ("Torch AI").withNumberOfThreads (2) };
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (Assistant)

@@ -34,11 +34,19 @@ private:
     look::Button talk { "TALK", look::red, "Speak (F9). It notices when you have finished; click again to end it at once" }, send { "SEND", look::lit };
     juce::StringArray models;
     juce::String currentModel;
+    juce::String modelsOf;      ///< where these are from
+    bool looking = false;       ///< for the models
+    juce::Point<int> mouse;
+    int still = 0;              ///< how long the mouse has not moved, in steps of the timer
+    int menus = 0;              ///< so far, to know which one is open
+    bool menuOpen = false, menuOld = false, again = false;      ///< the open one does not show the models that have come meanwhile; it opens again
     int dots = 0;
     size_t shown = 0;           ///< lines at the last refresh
 
     void refresh();
     void showMenu();
+    void lookForModels();
+    void renewMenu();
     void openMenu();
     void askForAddress (const juce::String& address);
     void changeListenerCallback (juce::ChangeBroadcaster*) override     { refresh(); }

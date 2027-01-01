@@ -70,7 +70,7 @@ public:
                 look::drawPanel (g, i.button.toFloat(), look::control);
                 g.setColour (look::lit);
                 g.setFont (look::font (11));
-                g.drawText (i.line.help == Said::Help::startServer ? "START LM STUDIO" : i.line.help == Said::Help::moreRoom ? "GIVE THE MODEL MORE ROOM" : "DOWNLOAD, " + String (ai::Speech::megabytes) + " MB",
+                g.drawText (i.line.help == Said::Help::startServer ? "START LM STUDIO" : i.line.help == Said::Help::moreRoom ? "GIVE THE MODEL MORE ROOM" : i.line.help == Said::Help::openClaudeCode ? "OPEN CLAUDE CODE" : "DOWNLOAD, " + String (ai::Speech::megabytes) + " MB",
                             i.button, Justification::centred);
             }
         }
@@ -118,6 +118,8 @@ private:
         return nullptr;
     }
 };
+
+namespace { String sourceOf (const ai::Assistant& a) { return a.settings().address + "\n" + a.settings().key; } }
 
 //==============================================================================
 AiPanel::AiPanel (Session& s, std::function<void()> showDevices) : session (s), lines (std::make_unique<Lines> (s))
@@ -242,8 +244,13 @@ void AiPanel::paint (Graphics& g)
 void AiPanel::timerCallback()
 {
     dots = (dots + 1) % 20;
-    if (isShowing())
-        repaint (0, viewport.getBottom(), getWidth(), 22);
+    if (! isShowing())
+        return;
+    repaint (0, viewport.getBottom(), getWidth(), 22);
+    // what is on this computer is asked before somebody wants the menu
+    if (auto& a = session.assistant(); ! a.isBusy() && a.isOnThisComputer() && modelsOf != sourceOf (a))
+        lookForModels();
+    renewMenu();
 }
 
 void AiPanel::refresh()
@@ -271,23 +278,54 @@ void AiPanel::showMenu()
 {
     if (session.assistant().isBusy())
         return;
-    SafePointer<AiPanel> safe (this);
-    models.clear();
-    session.assistant().findModels ([safe] (StringArray names, String current)
+    lookForModels();
+    openMenu();             // with what is known. It does not wait for the server
+}
+
+void AiPanel::lookForModels()
+{
+    auto& a = session.assistant();
+    if (const auto source = sourceOf (a); modelsOf != source)
+    {
+        modelsOf = source;
+        models.clear();
+        currentModel.clear();
+    }
+    looking = true;
+    a.findModels ([safe = SafePointer<AiPanel> (this)] (StringArray names, String current)
     {
         if (safe == nullptr)
             return;
+        safe->looking = false;
+        safe->menuOld = safe->menuOpen && (names != safe->models || current != safe->currentModel || names.isEmpty());
         safe->models = names;
         safe->currentModel = current;
-        safe->openMenu();
     });
+}
+
+/** An open menu can't be changed, so it is opened once more. Not while somebody is in one of its submenus or on the way to a line. */
+void AiPanel::renewMenu()
+{
+    const auto now = Desktop::getMousePosition();
+    still = now == mouse ? still + 1 : 0;
+    mouse = now;
+    if (! menuOpen || ! menuOld || still < 6)
+        return;
+    int windows = 0;
+    for (int i = Desktop::getInstance().getNumComponents(); --i >= 0;)
+        windows += Desktop::getInstance().getComponent (i)->getName() == "menu" ? 1 : 0;
+    if (windows > 1)
+        return;
+    menuOld = false;
+    again = true;
+    PopupMenu::dismissAllActiveMenus();
 }
 
 void AiPanel::openMenu()
 {
     PopupMenu m;
     const bool coder = session.assistant().usesClaudeCode();
-    m.addSectionHeader (models.isEmpty() ? "No model found. Is LM Studio running, with its server on?" : "Model");
+    m.addSectionHeader (models.isEmpty() && looking ? "Looking for the models..." : models.isEmpty() ? "No model found. Is LM Studio running, with its server on?" : "Model");
     const auto now = session.assistant().settings();
     if (! models.isEmpty())
         m.addItem (coder ? "The usual one" : "The one that is loaded", true, now.model.isEmpty(), [this, now] { auto s = now; s.model.clear(); session.setAssistant (s); });
@@ -314,9 +352,12 @@ void AiPanel::openMenu()
             s.key.clear();
             s.model.clear();
             safe->session.setAssistant (s);
+            safe->session.assistant().lookAtClaudeCode();
         });
     where.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this), now, coder] { if (safe != nullptr) safe->askForAddress (coder ? String (ai::Assistant::usualAddress) : now.address); });
     m.addSubMenu ("Where it runs", where);
+    if (coder)
+        m.addItem ("Open Claude Code to sign in", [this] { session.assistant().help (ai::Assistant::Line::Help::openClaudeCode); });
 
     const auto choose = [this, now] (Settings::Level l) { return [this, now, l] { auto s = now; s.level = l; session.setAssistant (s); }; };
     PopupMenu levels;
@@ -341,7 +382,16 @@ void AiPanel::openMenu()
     others.addItem ("Copy the command for Claude Code (contains the key)", session.hasOutsideHelp(), false, [this] { SystemClipboard::copyTextToClipboard (session.outsideHelpText()); });
     others.addItem ("Make a new key, the old one stops working", session.hasOutsideHelp(), false, [this] { session.renewOutsideKey(); });
     m.addSubMenu ("Other programs on this computer (MCP)", others);
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (model));
+    menuOpen = true;
+    menuOld = again = false;
+    m.showMenuAsync (PopupMenu::Options().withTargetComponent (model), [safe = SafePointer<AiPanel> (this), number = ++menus] (int result)
+    {
+        if (safe == nullptr || safe->menus != number)
+            return;
+        safe->menuOpen = false;
+        if (result == 0 && std::exchange (safe->again, false) && safe->isShowing() && ! safe->session.assistant().isBusy())
+            safe->openMenu();
+    });
 }
 
 void AiPanel::askForAddress (const String& address)

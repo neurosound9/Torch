@@ -311,6 +311,8 @@ void PadBrowser::listBoxItemDoubleClicked (int row, const MouseEvent&)
 
 var PadBrowser::getDragSourceDescription (const SparseSet<int>& rows)
 {
+    if (onListen)
+        onListen (File());              // who carries it away has heard enough
     StringArray all;
     // Shift adds a layer, so here it does not mean all the sounds since the last click
     if (const int row = list.getRowContainingPosition (10, list.getMouseXYRelative().y); ModifierKeys::currentModifiers.isShiftDown() && isPositiveAndBelow (row, files.size()))

@@ -8896,6 +8896,15 @@ void testClaudeCode()
         CHECK (! touched.exists());
         CHECK (play ("echo unknown option >&2; exit 1") == of (Kind::failed, "unknown option") && play ("exit 0").startsWith (of (Kind::failed, "Claude Code ended")));
         CHECK (o.folder.getNumberOfChildFiles (File::findFiles) == 0);
+
+        const auto signedIn = [&] (const String& script)
+        {
+            o.program.replaceWithText ("#!/bin/sh\n" + script, false, false, "\n");
+            o.program.setExecutePermission (true);
+            return ai::ClaudeCode::isSignedIn (o.program);
+        };
+        CHECK (signedIn (R"([ "$1 $2" = "auth status" ] && echo '{"loggedIn": true, "authMethod": "claude.ai"}')"));
+        CHECK (! signedIn (R"(echo '{"loggedIn": false}'; exit 1)") && ! signedIn ("echo unknown command >&2; exit 1") && ! ai::ClaudeCode::isSignedIn (folder.getChildFile ("nobody")));
     }
    #endif
     folder.deleteRecursively();
@@ -9448,6 +9457,19 @@ void testAssistant()
         bool told = false;
         a.findModels ([&] (juce::StringArray n, String current) { names = n; told = current == "other/llama"; });
         CHECK (pumpUntil ({}, [&] { juce::MessageManager::getInstance()->runDispatchLoopUntil (3); return told; }, 5000) && names.size() == 2);
+
+        // the list of models comes beside a request and neither ends it nor is ended by it. What another server has is of no interest any more
+        answers = { FakeServer::says ("Here.") };
+        next = 0;
+        int lists = 0;
+        a.ask ("both");
+        a.findModels ([&] (juce::StringArray, String) { ++lists; });
+        CHECK (wait() && a.lines().back().text == "Here.");
+        CHECK (pumpUntil ({}, [&] { juce::MessageManager::getInstance()->runDispatchLoopUntil (3); return lists == 1; }, 5000));
+        a.findModels ([&] (juce::StringArray, String) { ++lists; });
+        a.setSettings ({ "http://127.0.0.1:1", {}, {} });
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        CHECK (lists == 1);
 
         a.setSettings ({ "http://127.0.0.1:1", {}, {} });
         a.ask ("anybody?");
@@ -12510,6 +12532,64 @@ static void testSampler()
         std::cout << "WARP: " << crossings << " Hz instead of 440, " << last / 44100.0 << " s instead of 1.92" << std::endl;
         CHECK (std::abs (crossings - 440) < 4 && isNear (last / 44100.0, 1.92, 0.03));
     }
+    {   // it gets faster and slower by itself: with marks where it does, each beat lies on one of the song, forwards and backwards
+        const double beatsAt[] { 0, 0.6, 1.2, 1.7, 2.2, 3.0, 3.8 };         // two at 100, two at 120, two at 75
+        const auto clicks = [&] (bool marked, bool reverse, double song)
+        {
+            Player p;
+            p.s.setSound (sound (3.8, [&] (int i)
+            {
+                for (auto b : beatsAt)
+                    if (const auto t = (reverse ? b - i / 44100.0 : i / 44100.0 - b); t >= 0 && t < 0.03)
+                        return (float) (0.8 * (1 - t / 0.03) * std::sin (t * 2000 * juce::MathConstants<double>::twoPi));
+                return 0.0f;
+            }));
+            Sampler::Settings s;
+            s.velocity = 0;
+            s.warp = true;
+            s.tempo = 100;
+            s.reverse = reverse;
+            if (marked)
+            {
+                s.marks[0] = { 1.2 / 3.8, 120 };
+                s.marks[1] = { 2.2 / 3.8, 75 };
+                s.numMarks = 2;
+            }
+            p.s.set (s);
+            p.s.setTempo (song, true);
+            p.s.handle (on (127));
+            const auto b = p.run (6 * 60 / song + 0.3);
+            std::vector<double> found;
+            int quiet = 100000;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                if (std::abs (b.getSample (0, i)) < 0.15f)
+                    ++quiet;
+                else
+                {
+                    if (quiet > 44100 * 0.15)
+                        found.push_back (i / 44100.0);
+                    quiet = 0;
+                }
+            return found;
+        };
+        for (const bool back : { false, true })
+            for (const double song : { 100.0, 90.0, 140.0 })
+            {
+                const auto f = clicks (true, back, song);
+                CHECK (f.size() >= 5);
+                auto most = 0.0;
+                for (size_t i = 1; i < f.size(); ++i)
+                    most = juce::jmax (most, std::abs (f[i] - f[0] - (double) i * 60 / song));
+                std::cout << "WARP with marks" << (back ? ", backwards" : "") << ", song " << song << ": " << f.size() << " beats, at most " << most * 1000 << " ms beside" << std::endl;
+                CHECK (most < 0.02);
+            }
+        const auto f = clicks (false, false, 90);
+        CHECK (f.size() >= 5 && std::abs (f[4] - f[0] - 4 * 60 / 90.0) > 0.1);          // without them they do not
+    }
+    {
+        const auto marks = pads::tempoMarksOf ("0.5:90;0.25:120.5;2:100;0.6:1000;what;0.7");
+        CHECK (marks.size() == 2 && marks[0].at == 0.25 && marks[0].bpm == 120.5 && marks[1].bpm == 90 && pads::tempoMarksOf (pads::textOf (marks)).size() == 2 && pads::textOf ({}).isEmpty());
+    }
 }
 
 /** What belongs to the pads in the project: layers, linked pads, playlists, a clip that becomes a sound. */
@@ -12551,8 +12631,10 @@ static void testRack()
     for (int i = 0; i < 6; ++i)
         edit (edits::addLayer (d, kick, file ("f"), "More"));
     CHECK (pads::layersOf (d, kick).size() == 8 && edits::addLayer (d, kick, file ("f"), "Too many").empty());
+    edit ({ Change::set (pads::layersOf (d, kick)[0]->id, { { "tempoMarks", "0.5:90" } }) });
+    CHECK (pads::tempoMarksOf (pads::layersOf (d, kick)[0]->str ("tempoMarks")).size() == 1);
     edit (edits::setSample (d, kick, file ("a"), "Kick"));
-    CHECK (titles (d, kick) == "Kick");
+    CHECK (titles (d, kick) == "Kick" && pads::layersOf (d, kick)[0]->str ("tempoMarks").isEmpty());
 
     // one instrument for several
     String synth;

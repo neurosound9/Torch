@@ -2,15 +2,12 @@ TORCH @VERSION@ for Windows, 64-bit.
 
 **MUDAW: Multi User Digital Audio Workstation.** Several people record, edit and mix in one live project, over the local network or the internet.
 
-### Rack
-- **REPEAT** is now beside the knobs instead of on the pad. Each pad has its own REPEAT with its own step. It also works from a keyboard.
-
-### Recording
-- The large **REC** no longer starts the song. It blinks, and **PLAY** starts the recording. While the song plays, it records at once as before. The keys for recording (F12 and others) still start right away.
-
 ### Assistant
-- **Claude Code:** with a Claude subscription, the AI in the chat can work through your own Claude Code: **MODEL > Where it runs > Claude Code on this computer**. It only gets the commands of TORCH.
-- "Create a track" makes one empty track, also from other AI programs.
+- **MODEL** opens at once. The list of models no longer makes it wait.
+- **OPEN CLAUDE CODE:** if Claude Code is not signed in, this button opens it in a window of its own. You sign in there with your browser, without typing commands, and TORCH notices when it is done.
+
+### Rack
+- A sound from the list goes quiet as soon as you drag it, click it again or press Esc.
 
 ### Install
 1. Download `TORCH-@VERSION@-Windows.zip` below and unpack it.
@@ -19,10 +16,10 @@ TORCH @VERSION@ for Windows, 64-bit.
 The program is not code-signed, so Windows SmartScreen may show a warning on first launch. The manual is included in English and Russian.
 
 ### Compatibility
-- Everyone in a session needs 0.36.3.
+- Works in one session with 0.36.3.
 - Projects from 0.30 and newer open.
 
-Изменения на русском: [CHANGELOG](https://github.com/neurosound9/torch/blob/main/CHANGELOG.md#что-нового-в-0363)
+Изменения на русском: [CHANGELOG](https://github.com/neurosound9/torch/blob/main/CHANGELOG.md#что-нового-в-0364)
 
 ### SHA-256
 ```
