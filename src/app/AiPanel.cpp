@@ -286,17 +286,18 @@ void AiPanel::showMenu()
 void AiPanel::openMenu()
 {
     PopupMenu m;
+    const bool coder = session.assistant().usesClaudeCode();
     m.addSectionHeader (models.isEmpty() ? "No model found. Is LM Studio running, with its server on?" : "Model");
     const auto now = session.assistant().settings();
     if (! models.isEmpty())
-        m.addItem ("The one that is loaded", true, now.model.isEmpty(), [this, now] { auto s = now; s.model.clear(); session.setAssistant (s); });
+        m.addItem (coder ? "The usual one" : "The one that is loaded", true, now.model.isEmpty(), [this, now] { auto s = now; s.model.clear(); session.setAssistant (s); });
     for (int i = 0; i < jmin (40, models.size()); ++i)
-        m.addItem (models[i] + (now.model.isEmpty() && models[i] == currentModel ? "   (loaded)" : ""), true, models[i] == now.model,
+        m.addItem (models[i] + (now.model.isEmpty() && ! coder && models[i] == currentModel ? "   (loaded)" : ""), true, models[i] == now.model,
                    [this, now, name = models[i]] { auto s = now; s.model = name; session.setAssistant (s); });
     m.addSeparator();
     using Settings = ai::Assistant::Settings;
     PopupMenu where;
-    for (auto& [name, address] : std::initializer_list<std::pair<const char*, const char*>> { { "LM Studio on this computer", ai::Assistant::usualAddress }, { "ChatGPT (OpenAI)...", "https://api.openai.com" },
+    for (auto& [name, address] : std::initializer_list<std::pair<const char*, const char*>> { { "LM Studio on this computer", ai::Assistant::usualAddress }, { "Claude Code on this computer (your own subscription)", ai::Assistant::claudeCode }, { "ChatGPT (OpenAI)...", "https://api.openai.com" },
                                                                                                { "Claude (Anthropic)...", "https://api.anthropic.com" } })
         where.addItem (name, true, now.address == address, [safe = SafePointer<AiPanel> (this), a = String (address), now]
         {
@@ -314,7 +315,7 @@ void AiPanel::openMenu()
             s.model.clear();
             safe->session.setAssistant (s);
         });
-    where.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this), now] { if (safe != nullptr) safe->askForAddress (now.address); });
+    where.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this), now, coder] { if (safe != nullptr) safe->askForAddress (coder ? String (ai::Assistant::usualAddress) : now.address); });
     m.addSubMenu ("Where it runs", where);
 
     const auto choose = [this, now] (Settings::Level l) { return [this, now, l] { auto s = now; s.level = l; session.setAssistant (s); }; };
@@ -325,7 +326,7 @@ void AiPanel::openMenu()
     levels.addItem ("Find out by itself" + found, true, now.level == Settings::Level::automatic, choose (Settings::Level::automatic));
     levels.addItem ("Strong: remembers everything, plans, may ask", true, now.level == Settings::Level::strong, choose (Settings::Level::strong));
     levels.addItem ("Simple: short steps, only the last requests", true, now.level == Settings::Level::weak, choose (Settings::Level::weak));
-    m.addSubMenu ("How good the model is", levels);
+    m.addSubMenu ("How good the model is", levels, ! coder);
     // on this computer nothing leaves it
     m.addItem ("Other projects and their chats", ! helper.isOnThisComputer(), helper.isOnThisComputer() || now.otherProjects,
                [this, now] { auto s = now; s.otherProjects = ! s.otherProjects; session.setAssistant (s); });

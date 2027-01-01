@@ -213,7 +213,7 @@ add_library(nd_shared STATIC ${ND_CORE_SOURCES}
     src/voice/VoiceLink.cpp src/voice/InputShare.cpp
     src/voice/Cleaner.cpp
     src/video/VideoCodec.cpp src/video/VideoSource.cpp src/video/VideoLink.cpp
-    src/ai/Tools.cpp src/ai/Guide.cpp src/ai/Assistant.cpp src/ai/Claude.cpp src/ai/Mcp.cpp src/ai/Speech.cpp
+    src/ai/Tools.cpp src/ai/Guide.cpp src/ai/Assistant.cpp src/ai/Claude.cpp src/ai/ClaudeCode.cpp src/ai/Program.cpp src/ai/Mcp.cpp src/ai/Speech.cpp
     src/voice/DeviceGuard.cpp src/voice/SteadyDevice.cpp src/voice/VoiceChat.cpp)
 if(WIN32)
     target_compile_definitions(nd_shared PUBLIC JUCE_ASIO=1)
@@ -356,6 +356,6 @@ if(TORCH_LINK)
     target_compile_definitions(TorchTests PRIVATE TORCH_LINK_INSIDE=1)
     add_custom_command(TARGET TorchTests POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${TORCH_LINK} $<TARGET_FILE_DIR:TorchTests>)
 endif()
-foreach(suite sampler rack tempomarkers catch document midi editing devices pictures keys copying clipeq warp controls routing groups mixing render click splitting takingover clicks touch names history regions oldprojects actions conflicts reaper reaperplugins ableton studioone protools flstudio folder playlists network connecting internet together listening files passing lossless voice video sound cleaner live engine automation freeze aaf ahead external fades library waves recording livekeys midisetup setup deviceguard pieces ownversion pads neurorack sidechain show dawproject loops tempo pencil assistant mcp ara reaperreal carryover plugins)
+foreach(suite sampler rack tempomarkers catch document midi editing devices pictures keys copying clipeq warp controls routing groups mixing render click splitting takingover clicks touch names history regions oldprojects actions conflicts reaper reaperplugins ableton studioone protools flstudio folder playlists network connecting internet together listening files passing lossless voice video sound cleaner live engine automation freeze aaf ahead external fades library waves recording livekeys midisetup setup deviceguard pieces ownversion pads neurorack sidechain show dawproject loops tempo pencil assistant mcp claudecode ara reaperreal carryover plugins)
     add_test(NAME ${suite} COMMAND TorchTests ${suite})
 endforeach()

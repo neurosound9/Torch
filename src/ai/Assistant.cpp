@@ -248,6 +248,8 @@ String Assistant::base() const
 
 bool Assistant::isOnThisComputer() const
 {
+    if (usesClaudeCode())
+        return false;
     const auto host = juce::URL (base()).getDomain();
     return host == "127.0.0.1" || host == "localhost" || host == "[::1]";
 }
@@ -262,6 +264,8 @@ bool Assistant::speaksClaude() const
 bool Assistant::isStrong() const
 {
     using Level = Settings::Level;
+    if (usesClaudeCode())
+        return true;
     return wanted.level == Level::automatic ? ai::isStrong (currentModel(), modelRoom) : wanted.level == Level::strong;
 }
 
@@ -328,6 +332,8 @@ void Assistant::finish()
     busy = false;
     doing.clear();
     running.reset();
+    coder.reset();
+    door.reset();
     answerShown = false;
     keep();
     sendChangeMessage();
@@ -359,6 +365,7 @@ void Assistant::forget()
         cancel();
     conversation.clear();
     said.clear();
+    thread.clear();
     keptFrom = 0;
     keep();
     sendChangeMessage();
@@ -375,6 +382,7 @@ void Assistant::setFile (const juce::File& f)
     said.clear();
     keptFrom = 0;
     const auto v = juce::JSON::parse (f);
+    thread = v["claudeCode"].toString();
     if (auto* lines = v["lines"].getArray())
         for (auto& l : *lines)
             said.push_back ({ (Line::Kind) juce::jlimit (0, (int) Line::Kind::problem, (int) l["kind"]), l["text"].toString() });
@@ -401,7 +409,7 @@ void Assistant::keep() const
     constexpr size_t most = 4000;
     for (size_t i = conversation.size() > most ? conversation.size() - most : 0; i < conversation.size(); ++i)
         all.add (withoutBlocks (conversation[i]));
-    file.replaceWithText (juce::JSON::toString (object ({ { "lines", lines }, { "conversation", all } }), true));
+    file.replaceWithText (juce::JSON::toString (object ({ { "lines", lines }, { "conversation", all }, { "claudeCode", thread } }), true));
 }
 
 String Assistant::read (const juce::File& f)
@@ -425,6 +433,8 @@ void Assistant::ask (const String& text)
     rounds = 0;
     acted = pushed = answersBack = false;
     desk.begin();
+    if (usesClaudeCode())
+        return askClaudeCode (text.trim());
     prepare ([this, text = text.trim()] { beginRequest (text); });
 }
 
@@ -449,6 +459,94 @@ void Assistant::beginRequest (const String& text)
                 }
     }
     next();
+}
+
+//============================================================================== Claude Code does the whole request
+void Assistant::askClaudeCode (const String& text)
+{
+    conversation.push_back (object ({ { "role", "user" }, { "content", text } }));
+    const auto program = ClaudeCode::find();
+    if (program == juce::File())
+    {
+        dropRequest();
+        return problem ("Claude Code is not installed. Install it from claude.com/claude-code, start it once and sign in. Then ask again.");
+    }
+    const auto key = Mcp::newKey();
+    door = std::make_unique<Mcp> (desk, key, 0, nullptr, Mcp::Manner { true, mayLookIntoOtherProjects() });
+    if (! door->isRunning())
+    {
+        dropRequest();
+        return problem ("Claude Code can't reach TORCH: there is no free port.");
+    }
+    ClaudeCode::Order o;
+    o.program = program;
+    o.folder = workFolder;
+    o.request = describe (desk.doc(), desk.now(), 200) + "\nREQUEST: " + text;
+    o.instructions = instructions (desk, true, ! mayLookIntoOtherProjects());
+    o.address = door->address();
+    o.key = key;
+    o.model = wanted.model;
+    o.conversation = thread;
+    doing = "STARTING CLAUDE CODE";
+    answerShown = false;
+    coder = std::make_unique<ClaudeCode> (o, [this] (const ClaudeCode::Event& e) { heard (e); });
+    sendChangeMessage();
+}
+
+void Assistant::heard (const ClaudeCode::Event& e)
+{
+    using Kind = ClaudeCode::Event::Kind;
+    if (e.kind == Kind::begun)
+    {
+        thread = e.text;
+        model = e.model;
+        doing = "THINKING";
+        if (e.paidByUse && ! std::exchange (saidPaid, true))
+            tell ("Claude Code uses a key for the API here, which is paid for by use, and not a subscription.");
+    }
+    else if (e.kind == Kind::newText || e.kind == Kind::text)
+    {
+        // a new line for what comes after a tool
+        if (e.kind == Kind::newText)
+            answerShown = false;
+        if (e.text.isEmpty())
+            return;
+        if (! answerShown)
+            said.push_back ({ Line::Kind::answer, {} });
+        answerShown = true;
+        said.back().text = (said.back().text + e.text).replace ("**", "");       // here it is shown as it is
+    }
+    else if (e.kind == Kind::tool)
+        doing = e.text.replaceCharacter ('_', ' ').toUpperCase();
+    else if (e.kind == Kind::toolAnswer)
+    {
+        answerShown = false;
+        doing = "THINKING";
+        sayDone (e.text);
+    }
+    else if (e.kind == Kind::done)
+    {
+        conversation.push_back (object ({ { "role", "assistant" }, { "content", e.text } }));
+        return finish();
+    }
+    else
+    {
+        // its conversations are kept on the computer where they were led
+        if (thread.isNotEmpty() && e.text.containsIgnoreCase ("no conversation found"))
+        {
+            thread.clear();
+            const auto again = conversation.back()["content"].toString();
+            conversation.pop_back();
+            coder.reset();
+            tell ("Claude Code does not remember the earlier conversation of this project, so it begins a new one.");
+            return askClaudeCode (again);
+        }
+        dropRequest();
+        if (e.text.containsIgnoreCase ("/login") || e.text.containsIgnoreCase ("not logged in"))
+            return problem ("Claude Code is not signed in. Start it once in a terminal (claude) and sign in there. Then ask again.");
+        return problem ("Claude Code: " + trimmed (e.text, 400));
+    }
+    sendChangeMessage();
 }
 
 int Assistant::lengthFrom (size_t from) const
@@ -512,6 +610,8 @@ String bestOf (const juce::StringArray& ids)
 
 void Assistant::findModels (std::function<void (juce::StringArray, String)> ready)
 {
+    if (usesClaudeCode())
+        return ready ({ "opus", "sonnet", "haiku" }, currentModel());      // its own names for the newest ones
     const auto others = [this, ready]
     {
         request (speaksClaude() ? "/v1/models?limit=100" : "/v1/models", {}, 8000, [this, ready] (int, const String& text)

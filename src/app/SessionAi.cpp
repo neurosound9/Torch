@@ -425,6 +425,7 @@ void Session::startAssistant (const File& folder)
     a.level = (ai::Assistant::Settings::Level) jlimit (0, 2, settings.getIntValue ("aiLevel"));
     a.otherProjects = settings.getBoolValue ("aiOtherProjects");
     helper->setSettings (a);
+    helper->setWorkFolder (folder.getChildFile ("Claude Code"));
     if (shared->folder().isOpen())
         helper->setFile (assistantFile (shared->folder().root()));
     if (settings.getBoolValue ("mcpOn"))
