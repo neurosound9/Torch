@@ -139,7 +139,7 @@ struct ImportedProject
     {
         String name;
         std::vector<Plugin> plugins;
-        std::vector<Pad> pads;          ///< with any, it becomes a NeuroRack
+        std::vector<Pad> pads;          ///< with any, it becomes a Rack
         double volumeDb = 0, pan = 0;
         bool mute = false;
         bool inactive = false;          ///< silent, and its plugins are not loaded

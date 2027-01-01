@@ -21,7 +21,65 @@ PluginLibrary::~PluginLibrary()
         worker.join();
 }
 
-juce::FileSearchPath PluginLibrary::folders()
+juce::StringArray PluginLibrary::ownFolders() const
+{
+    const juce::ScopedLock sl (lock);
+    return own;
+}
+
+void PluginLibrary::setOwnFolders (const juce::StringArray& f)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        own = f;
+        save();
+    }
+    sendChangeMessage();
+}
+
+bool PluginLibrary::isHidden (const PluginRef& r) const
+{
+    const juce::ScopedLock sl (lock);
+    return hidden.count (r.toString()) != 0;
+}
+
+void PluginLibrary::setHidden (const PluginRef& r, bool on)
+{
+    {
+        const juce::ScopedLock sl (lock);
+        if (on)     hidden.insert (r.toString());
+        else        hidden.erase (r.toString());
+        save();
+    }
+    sendChangeMessage();
+}
+
+juce::StringArray PluginLibrary::failed() const
+{
+    std::set<String> good;
+    for (auto& d : list.getTypes())
+        good.insert (d.fileOrIdentifier);
+    juce::StringArray out;
+    const juce::ScopedLock sl (lock);
+    for (auto& [path, s] : seen)
+        if (good.count (path) == 0)
+            out.add (path);
+    return out;
+}
+
+void PluginLibrary::retry (const juce::StringArray& files)
+{
+    if (scanning)
+        return;
+    {
+        const juce::ScopedLock sl (lock);
+        for (auto& f : files)
+            seen.erase (f);
+    }
+    scan();
+}
+
+juce::FileSearchPath PluginLibrary::standardFolders()
 {
     if (const auto own = juce::SystemStats::getEnvironmentVariable ("TORCH_PLUGINS", {}); own.isNotEmpty())
         return juce::FileSearchPath (own);
@@ -50,6 +108,12 @@ void PluginLibrary::load()
         return;
     if (auto* known = xml->getChildByName ("KNOWNPLUGINS"))
         list.recreateFromXml (*known);
+    if (auto* folders = xml->getChildByName ("FOLDERS"))
+        for (auto* e : folders->getChildIterator())
+            own.add (e->getStringAttribute ("path"));
+    if (auto* some = xml->getChildByName ("HIDDEN"))
+        for (auto* e : some->getChildIterator())
+            hidden.insert (e->getStringAttribute ("id"));
     if (auto* files = xml->getChildByName ("FILES"))
     {
         for (auto* e : files->getChildIterator())
@@ -70,6 +134,12 @@ void PluginLibrary::save() const
     juce::XmlElement xml ("PLUGINS");
     if (auto known = list.createXml())
         xml.addChildElement (known.release());
+    if (! own.isEmpty())
+        for (auto* folders = xml.createNewChildElement ("FOLDERS"); auto& f : own)
+            folders->createNewChildElement ("FOLDER")->setAttribute ("path", f);
+    if (! hidden.empty())
+        for (auto* some = xml.createNewChildElement ("HIDDEN"); auto& h : hidden)
+            some->createNewChildElement ("PLUGIN")->setAttribute ("id", h);
     auto* files = xml.createNewChildElement ("FILES");
     for (auto& [path, s] : seen)
     {
@@ -83,11 +153,12 @@ void PluginLibrary::save() const
     xml.writeTo (listFile);
 }
 
-std::vector<PluginLibrary::Item> PluginLibrary::all() const
+std::vector<PluginLibrary::Item> PluginLibrary::all (bool withHidden) const
 {
     std::vector<Item> out;
     for (auto& d : list.getTypes())
-        out.push_back ({ refOf (d), d.manufacturerName.trim(), d.category });
+        if (withHidden || ! isHidden (refOf (d)))
+            out.push_back ({ refOf (d), d.manufacturerName.trim(), d.category });
     std::sort (out.begin(), out.end(), [] (auto& a, auto& b)
     {
         const auto c = a.maker.compareIgnoreCase (b.maker);
@@ -132,14 +203,22 @@ void PluginLibrary::scan (bool everythingAgain)
     worker = std::thread ([this]
     {
         juce::VST3PluginFormat format;
-        const auto files = format.searchPathsForPlugins (folders(), true, false);
+        auto places = standardFolders();
+        for (auto& f : ownFolders())
+            places.addIfNotAlreadyThere (File (f));
+        const auto files = format.searchPathsForPlugins (places, true, false);
+        const std::set<String> found (files.begin(), files.end());
 
-        // plugins that were removed
+        // plugins that were removed, or whose folder is no longer one of ours
         for (auto& d : list.getTypes())
-            if (! format.doesPluginStillExist (d))
+            if (found.count (d.fileOrIdentifier) == 0)
                 list.removeType (d);
-        for (auto i = seen.begin(); i != seen.end();)       // back again, for example with their disk, they are new
-            i = File (i->first).exists() ? std::next (i) : seen.erase (i);
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto i = seen.begin(); i != seen.end();)       // back again, for example with their disk, they are new
+                i = found.count (i->first) != 0 ? std::next (i) : seen.erase (i);
+            progress = {};
+        }
 
         look (files);
         scanning = false;

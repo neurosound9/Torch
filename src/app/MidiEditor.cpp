@@ -198,7 +198,7 @@ String MidiEditor::nameOf (int pitch) const
     return MidiMessage::getMidiNoteName (pitch, true, true, 4);
 }
 
-/** The NeuroRack that the clip lies on: then each row is a pad, and the scale means nothing. */
+/** The Rack that the clip lies on: then each row is a pad, and the scale means nothing. */
 String MidiEditor::rack() const
 {
     auto* clip = clips().empty() ? nullptr : clips().front();

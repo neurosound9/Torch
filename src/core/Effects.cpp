@@ -33,13 +33,16 @@ const std::vector<Effect>& Effect::all()
         { "reverb", "REVERB",
           { { "SIZE",      " %", 0, 100, 50, 50, 0 },       { "DAMP",      " %", 0, 100, 50, 50, 0 },
             { "WIDTH",     " %", 0, 100, 100, 50, 0 },      { "MIX",       " %", 0, 100, 20, 50, 0 } } },
-        { "sampler", "NEURORACK",
+        { "sampler", "RACK",
           { { "GAIN",      " dB", -36, 24, 0, -6, 1 },      { "PITCH",     " st", -48, 48, 0, 0, 0 },
             { "FINE",      " ct", -50, 50, 0, 0, 0 },       { "START",     " %", 0, 100, 0, 50, 1 },
             { "END",       " %", 0, 100, 100, 50, 1 },      { "ATTACK",    " ms", 0, 2000, 0, 100, 1 },
             { "DECAY",     " ms", 1, 10000, 600, 600, 0 },  { "SUSTAIN",   " %", 0, 100, 100, 50, 0 },
             { "RELEASE",   " ms", 1, 10000, 50, 300, 0 },   { "VELOCITY",  " %", 0, 100, 50, 50, 0 },
-            { "GATE",      "", 0, 1, 0, 0.5, 0 } }, true }
+            { "GATE",      "", 0, 1, 0, 0.5, 0 },           { "REVERSE",   "", 0, 1, 0, 0.5, 0 },
+            { "MONO",      "", 0, 1, 0, 0.5, 0 },           { "WARP",      "", 0, 1, 0, 0.5, 0 },
+            { "FADE OUT",  " ms", 0, 10000, 0, 300, 1 },    { "FILTER",    " %", -100, 100, 0, 0, 0 },
+            { "PAN",       " %", -100, 100, 0, 0, 0 } }, true }
     };
     return list;
 }
@@ -92,12 +95,20 @@ Changes edits::addInsert (const Document& d, const String& trackId, const String
 
     const auto existing = d.insertsOf (trackId);
     Changes out;
+    // a pad that played on the instrument of another one gets its own now. Effects have nothing to do there
+    if (track->str ("from").isNotEmpty())
+    {
+        if (! instrument)
+            return {};
+        out.push_back (Change::set (trackId, { { "from", "" }, { "padKey", 60 } }));
+    }
+    const auto before = out.size();
     if (instrument)
         for (auto* i : existing)
             if (isInstrument (i->str ("effect")))
                 out.push_back (Change::del (i->id));
 
-    if (existing.size() - out.size() >= (size_t) maxInserts)
+    if (existing.size() - (out.size() - before) >= (size_t) maxInserts)
         return {};
 
     const auto order = existing.empty() ? 0.0 : instrument ? existing.front()->num ("order") - 1.0
@@ -185,6 +196,8 @@ Changes edits::placeInsert (const Document& d, const String& insertId, const Str
     }
 
     Changes out;
+    if (track->str ("from").isNotEmpty())
+        return {};
     if (instrument && ! there.empty() && playsIt (*there.front()))
         out.push_back (Change::del (there.front()->id));
     if (there.size() - out.size() >= (size_t) maxInserts)

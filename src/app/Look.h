@@ -136,12 +136,20 @@ struct RecordButton : SignButton
     RecordSign mode;
 };
 
-/** The torch in the header: it invites. It is bright while somebody else is there, and stands still. */
-struct TorchButton : Button
+/** The torch in the header: it invites. It burns while somebody else is there, and is grey and still otherwise. */
+struct TorchButton : Button, private juce::Timer
 {
     using Button::Button;
     void paintButton (juce::Graphics&, bool over, bool down) override;
-    void set (bool others)      { if (std::exchange (bright, others) != others) repaint(); }
+    void set (bool others)
+    {
+        if (std::exchange (bright, others) == others)
+            return;
+        repaint();
+        if (others)     startTimerHz (30);
+        else            stopTimer();
+    }
+    void timerCallback() override   { if (isShowing()) repaint(); }
     bool bright = false;
 };
 

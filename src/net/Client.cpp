@@ -15,6 +15,7 @@ juce::StringArray filesOf (const Entity& e)
     juce::StringArray out;
     if (e.type == "audio")          out = { e.str ("file") };
     else if (e.type == "insert")    out = { e.str ("state"), e.str ("origin"), e.str ("sample") };
+    else if (e.type == "layer")     out = { e.str ("sample") };
     else if (e.type == "track")     out = { e.str ("frozen") };
     out.removeEmptyStrings();
     out.removeDuplicates (false);
@@ -436,7 +437,9 @@ void Client::handle (const var& m)
         const auto best = *std::min_element (clockSamples.begin(), clockSamples.end());
         bestRoundTrip = best.first;
         recentRoundTrip = clockSamples.size() == 1 ? roundTrip : recentRoundTrip * 0.6 + roundTrip * 0.4;
-        clockOffset = best.second;
+        // A better sample may say something else by many ms, and then it was the line, not the clock. So it goes there in small steps
+        const auto wrong = best.second - clockOffset;
+        clockOffset += clockSamples.size() < 6 || std::abs (wrong) > 200 ? wrong : juce::jlimit (-1.5, 1.5, wrong);
     }
     else if (type == "people")
     {

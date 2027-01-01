@@ -89,13 +89,10 @@ RenderPanel::RenderPanel (Session& s, std::function<void()> c) : session (s), cl
     rate.set (had ("rate", card48, (int) std::size (rates)));
     bits.set (had ("bits", 1, 3));
     kbps.set (had ("kbps", 3, 4));
-    level.set (had ("level", 0, 3));
     tail.set (had ("tail", 1, 2));
     dither.set (had ("dither", 1, 2));
     channels.set (had ("channels", 0, 2));
     more.setToggleState ((bool) last["more"], dontSendNotification);
-    peakTarget = last.hasProperty ("peak") ? jlimit (-24.0, 0.0, (double) last["peak"]) : -1.0;
-    loudnessTarget = last.hasProperty ("loudness") ? jlimit (-40.0, -5.0, (double) last["loudness"]) : -14.0;
 
     fill();
     folder = session.folder().renders();
@@ -103,19 +100,8 @@ RenderPanel::RenderPanel (Session& s, std::function<void()> c) : session (s), cl
     name.setFont (look::font (13.0f, false));
     name.setSelectAllWhenFocused (true);
     name.setIndents (8, 6);
-    target.setEditable (true);
-    target.setFont (look::font (12));
-    target.setJustificationType (Justification::centred);
-    target.setColour (Label::backgroundColourId, look::control);
-    target.onTextChange = [this]
-    {
-        const auto v = target.getText().retainCharacters ("-0123456789.,").replaceCharacter (',', '.').getDoubleValue();
-        if (level.get() == 1)   peakTarget = jlimit (-24.0, 0.0, -std::abs (v));
-        else                    loudnessTarget = jlimit (-40.0, -5.0, -std::abs (v));
-        refresh();
-    };
 
-    for (auto* c : { &range, &plugins, &format, &rate, &bits, &kbps, &level, &tail, &dither, &channels })
+    for (auto* c : { &range, &plugins, &format, &rate, &bits, &kbps, &tail, &dither, &channels })
         c->onChange = [this] (int) { refresh(); };
     from.onChange = to.onChange = [this] { refresh(); };
     more.onClick = [this] { more.setToggleState (! more.getToggleState(), dontSendNotification); refresh(); };
@@ -140,7 +126,7 @@ RenderPanel::RenderPanel (Session& s, std::function<void()> c) : session (s), cl
         folder.revealToUser();
     };
 
-    for (auto* x : std::initializer_list<Component*> { &list, &all, &none, &range, &plugins, &from, &to, &format, &rate, &bits, &kbps, &more, &level, &target, &tail, &dither, &channels, &name, &folderButton, &go, &cancel, &show })
+    for (auto* x : std::initializer_list<Component*> { &list, &all, &none, &range, &plugins, &from, &to, &format, &rate, &bits, &kbps, &more, &tail, &dither, &channels, &name, &folderButton, &go, &cancel, &show })
         addChildComponent (x);
     for (auto* b : { &all, &none, &more, &folderButton, &go, &cancel, &show })
         b->setWantsKeyboardFocus (false);
@@ -189,13 +175,10 @@ void RenderPanel::remember()
     o->setProperty ("rate", rate.get());
     o->setProperty ("bits", bits.get());
     o->setProperty ("kbps", kbps.get());
-    o->setProperty ("level", level.get());
     o->setProperty ("tail", tail.get());
     o->setProperty ("dither", dither.get());
     o->setProperty ("channels", channels.get());
     o->setProperty ("more", more.getToggleState());
-    o->setProperty ("peak", peakTarget);
-    o->setProperty ("loudness", loudnessTarget);
     session.setPreference ("render", JSON::toString (v, true));
 }
 
@@ -258,7 +241,6 @@ void RenderPanel::refresh()
         go.setEnabled (problem.isEmpty());
         go.setButtonText (count > 1 ? "RENDER " + String (count) + " FILES" : String ("RENDER"));
     }
-    target.setText (level.get() == 1 ? String (peakTarget, 1) + " dB" : String (loudnessTarget, 1) + " LUFS", dontSendNotification);
     sources.repaint();
     resized();
     repaint();
@@ -272,7 +254,7 @@ void RenderPanel::resized()
         x->setVisible (false);
     const auto put = [] (Component& c, Rectangle<int> r) { c.setBounds (r); c.setVisible (true); };
 
-    const int tall = page == Page::setup ? (extra ? 558 : 438) : page == Page::working ? 190 : jlimit (220, 520, 170 + (int) outcomes.size() * 24);
+    const int tall = page == Page::setup ? (extra ? 520 : 438) : page == Page::working ? 190 : jlimit (220, 520, 170 + (int) outcomes.size() * 24);
     card = getLocalBounds().withSizeKeepingCentre (jmin (width, getWidth() - 20), jmin (tall, getHeight() - 20));
     auto area = card.reduced (22, 16);
     area.removeFromTop (34);
@@ -331,15 +313,8 @@ void RenderPanel::resized()
     put (rate, line ("KHZ"));
     if (extra)
     {
-        auto r = line ("LEVEL");
-        if (level.get() != 0)
-        {
-            put (target, r.removeFromRight (84));
-            r.removeFromRight (gap);
-        }
-        put (level, r);
         put (tail, line ("ENDING"));
-        r = line ("CHANNELS");
+        auto r = line ("CHANNELS");
         put (channels, r.removeFromLeft (150));
         if (format.get() != 2 && bits.get() == 0)
         {
@@ -445,8 +420,6 @@ void RenderPanel::start()
     f.kbps = sizes[kbps.get()];
     f.dither = dither.get() == 1;
     f.mono = channels.get() == 1;
-    f.level = (finish::Level) level.get();
-    f.target = level.get() == 1 ? peakTarget : loudnessTarget;
 
     folder.createDirectory();
     auto title = File::createLegalFileName (name.getText().trim());

@@ -1,5 +1,6 @@
 #include "Routing.h"
 #include "Edits.h"
+#include "Pads.h"
 #include "Automation.h"
 #include "Warp.h"
 #include <algorithm>
@@ -444,6 +445,25 @@ Changes deleteTracks (const Document& d, const std::vector<String>& chosen)
             if (loses)
                 out.push_back (Change::set (t->id, { { "folder", f } }));
         }
+    // an instrument that plays for other pads goes to the first of them
+    for (auto& id : tracks)
+    {
+        std::vector<const Entity*> others;
+        for (auto* p : pads::linkedTo (d, id))
+            if (! has (tracks, p->id))
+                others.push_back (p);
+        if (others.empty())
+            continue;
+        const auto heir = others.front()->id;
+        for (auto* i : d.insertsOf (heir))
+            out.push_back (Change::del (i->id));
+        out.push_back (Change::set (heir, { { "from", "" } }));
+        for (auto* i : d.insertsOf (id))
+            out.push_back (Change::set (i->id, { { "parent", heir } }));
+        for (auto* p : others)
+            if (p->id != heir)
+                out.push_back (Change::set (p->id, { { "from", heir } }));
+    }
     for (auto& id : tracks)
         if (id != Document::masterId && d.find (id) != nullptr)
         {
@@ -483,7 +503,7 @@ Changes duplicateTracks (const Document& d, const std::vector<String>& chosen)
     {
         auto& e = *d.find (id);
         auto p = e.props;
-        for (auto* key : { "parent", "playlist", "folder", "output", "to", "of" })
+        for (auto* key : { "parent", "playlist", "folder", "output", "to", "of", "from" })
             if (auto i = p.find (key); i != p.end() && renamed.count (i->second.toString()) != 0)
                 i->second = renamed.at (i->second.toString());
         auto newOne = renamed.at (id);

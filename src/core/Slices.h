@@ -15,6 +15,9 @@ std::vector<int64> every (int64 from, int64 to, double samples);
 /** The same length for all of them. */
 std::vector<int64> equal (int64 from, int64 to, int pieces);
 
+/** The nearest sample where the wave crosses the middle, no further away than "reach". Cut there, it does not click. */
+int64 zeroNear (juce::AudioFormatReader&, int64 at, int reach);
+
 constexpr int mostPieces = 128;
 } // namespace nd::slices
 

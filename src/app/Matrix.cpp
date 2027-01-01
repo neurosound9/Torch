@@ -286,6 +286,11 @@ void Matrix::refresh()
 Matrix::Cell Matrix::cellOf (const Row& r, const Column& c) const
 {
     const auto& d = session.doc();
+    if (isMidi() && (pages.get() == midiOut || whose.isEmpty()) && session.isParallel (r.id, pages.get() == midiOut))
+    {
+        const auto all = session.portsOf (r.id, pages.get() == midiOut);
+        return std::any_of (all.begin(), all.end(), [&] (auto& p) { return p.device == c.id; }) ? Cell::connected : Cell::possible;
+    }
     if (pages.get() == midiOut)
         return session.midiTargetOf (r.id).device == c.id ? Cell::connected : Cell::possible;
     if (pages.get() == inputs || pages.get() == midiIn)
@@ -382,13 +387,33 @@ String Matrix::textIn (int row, int column) const
     if (! isMidi())
         return {};
     const auto& track = rows[(size_t) row].id;
-    juce::ignoreUnused (column);
+    if (const bool out = pages.get() == midiOut; (out || whose.isEmpty()) && session.isParallel (track, out))
+    {
+        for (auto& p : session.portsOf (track, out))
+            if (p.device == columns[(size_t) column].id)
+                return Session::channelsText (p);
+        return {};
+    }
     if (pages.get() == midiOut)
         return String (session.midiTargetOf (track).channel);
     if (! whose.isEmpty())
         return {};
     const auto n = session.inputChannel (track);
     return n == 0 ? String ("ALL") : String (n);
+}
+
+void Matrix::addParallel (PopupMenu& m, const std::vector<String>& tracks, bool out)
+{
+    const bool on = session.isParallel (tracks.front(), out);
+    m.addItem ("Add parallel", true, on, [safe = SafePointer<Matrix> (this), tracks, out, on]
+    {
+        if (safe == nullptr)
+            return;
+        for (auto& t : tracks)
+            safe->session.setParallel (t, out, ! on);
+        safe->refresh();
+    });
+    m.addSeparator();
 }
 
 void Matrix::chooseChannel (int row, int column)
@@ -401,6 +426,34 @@ void Matrix::chooseChannel (int row, int column)
     for (auto& r : rows)
         if (r.id == rows[(size_t) row].id || std::find (chosen.begin(), chosen.end(), r.id) != chosen.end())
             tracks.push_back (r.id);
+    if (const bool out = page == midiOut, mine = out || whose.isEmpty(); mine && isMidi())
+    {
+        const auto first = rows[(size_t) row].id;
+        const bool many = session.isParallel (first, out);
+        if (many)
+        {
+            PopupMenu m;
+            addParallel (m, tracks, out);
+            m.addSectionHeader (c.name.toUpperCase());
+            const auto all = session.portsOf (first, out);
+            const auto p = std::find_if (all.begin(), all.end(), [&] (auto& x) { return x.device == c.id; });
+            for (int n = 0; n <= (c.id == EngineBridge::computerKeys ? 0 : 16); ++n)
+                m.addItem (n == 0 ? String ("All channels") : "Channel " + String (n), true, p != all.end() && (p->channels == 0 ? n == 0 : n > 0 && ((p->channels >> (n - 1)) & 1) != 0),
+                           [safe = SafePointer<Matrix> (this), tracks, out, id = c.id, n, row, column]
+                           {
+                               if (safe == nullptr)
+                                   return;
+                               for (auto& t : tracks)
+                                   if (safe->session.isParallel (t, out))
+                                       safe->session.togglePort (t, out, id, n);
+                               safe->refresh();
+                               if (row < (int) safe->rows.size() && column < (int) safe->columns.size())
+                                   safe->chooseChannel (row, column);          // more can be marked at once
+                           });
+            m.showMenuAsync (PopupMenu::Options().withMousePosition());
+            return;
+        }
+    }
     if (page == midiIn && (! whose.isEmpty() || c.id == EngineBridge::computerKeys))
     {
         for (auto& t : tracks)
@@ -410,6 +463,8 @@ void Matrix::chooseChannel (int row, int column)
     }
     const auto now = page == midiOut ? session.midiTargetOf (rows[(size_t) row].id).channel : session.inputChannel (rows[(size_t) row].id);
     PopupMenu m;
+    if (page == midiOut || page == midiIn)
+        addParallel (m, tracks, page == midiOut);
     m.addSectionHeader (c.name.toUpperCase());
     for (int n = page == midiOut ? 1 : 0; n <= 16; ++n)
         m.addItem (n == 0 ? String ("All channels") : "Channel " + String (n), true, connected && n == now, [safe = SafePointer<Matrix> (this), tracks, page, id = c.id, n]
@@ -421,15 +476,16 @@ void Matrix::chooseChannel (int row, int column)
                 else                    safe->session.setInput (t, id, n);
             safe->refresh();
         });
-    if (page == midiOut && connected)
+    if (connected)
     {
         m.addSeparator();
-        m.addItem ("None", [safe = SafePointer<Matrix> (this), tracks]
+        m.addItem ("None", [safe = SafePointer<Matrix> (this), tracks, page]
         {
             if (safe == nullptr)
                 return;
             for (auto& t : tracks)
-                safe->session.setMidiTarget (t, {});
+                if (page == midiOut)    safe->session.setMidiTarget (t, {});
+                else                    safe->session.setNoInput (t);
             safe->refresh();
         });
     }

@@ -105,6 +105,8 @@ std::optional<double> restingValue (const Document& d, const Target& t)
     for (auto* p : d.childrenOfType (t.parent, "param"))
         if (p->str ("key") == t.key)
             return p->num ("value");
+    if (e->type == "insert" && e->str ("effect") == "sampler" && e->props.count (t.key) != 0)
+        return e->num (t.key.toRawUTF8());
     return {};
 }
 

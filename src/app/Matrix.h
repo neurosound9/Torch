@@ -43,6 +43,7 @@ private:
     void toggle (int row, int column, bool connect);
     /** MIDI: which channel. */
     void chooseChannel (int row, int column);
+    void addParallel (juce::PopupMenu&, const std::vector<juce::String>& tracks, bool out);
     juce::String textIn (int row, int column) const;
     bool isOsc() const          { return pages.get() == oscIn || pages.get() == oscOut; }
     bool isMidi() const         { return pages.get() == midiIn || pages.get() == midiOut; }

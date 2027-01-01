@@ -1,7 +1,7 @@
 #pragma once
 #include "StoredProject.h"
 
-/** A preset of a NeuroRack: one file with its pads, their effects and their sounds, so that it works on any computer. */
+/** A preset of a Rack: one file with its pads, their effects and their sounds, so that it works on any computer. */
 namespace nd::rackFile
 {
 constexpr const char* extension = ".neurorack";
@@ -14,7 +14,7 @@ juce::Result read (const juce::File&, const juce::File& folder, StoredProject&);
 String rackIn (const Document&);
 }
 
-/** A template of a track: one file with its plugins, their settings, its place in the mix and, for a NeuroRack, its pads. Without its clips. */
+/** A template of a track: one file with its plugins, their settings, its place in the mix and, for a Rack, its pads. Without its clips. */
 namespace nd::trackFile
 {
 constexpr const char* extension = ".torchtrack";

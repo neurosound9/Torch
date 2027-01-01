@@ -81,7 +81,7 @@ struct Desk
     /** What came of it after the tool had answered. Asking takes it away. */
     struct After { String trouble, news; };
     virtual After takeAfter()                               { return {}; }
-    /** Files of this computer onto the pads of a NeuroRack. It goes on for a while after this, see isBusy(). Says what went wrong, or nothing. */
+    /** Files of this computer onto the pads of a Rack. It goes on for a while after this, see isBusy(). Says what went wrong, or nothing. */
     struct PadFile { int note = 0; juce::File file; bool chokes = false; };
     virtual String loadPads (const String& /*rack*/, const std::vector<PadFile>&)  { return "sounds can't be loaded here"; }
 

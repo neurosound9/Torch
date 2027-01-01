@@ -209,6 +209,8 @@ public:
     int picture() const                         { return pictures; }
     /** False with a message if it cannot be changed by one number. */
     bool canPullTempo();
+    /** What changes the tempo where the playhead is: the project, its only point or a marker. Empty: a curve. */
+    juce::String tempoSource() const;
     /** Not while somebody records: what was played would end up in the wrong place. Says so. */
     bool canChangeTempo();
     void setLink (bool);
@@ -252,6 +254,26 @@ public:
     /** The synthesizer outside that a MIDI track plays. Personal, as these differ from one computer to another. */
     nd::EngineBridge::MidiTarget midiTargetOf (const juce::String& trackId) const;
     void setMidiTarget (const juce::String& trackId, nd::EngineBridge::MidiTarget);
+    /** MIDI tracks: several devices at once, in or out. "ports": what is marked, also if the device is not here now. */
+    bool isParallel (const juce::String& trackId, bool out) const       { return (out ? setup.parallelOut : setup.parallelIn).count (trackId) != 0; }
+    /** Ticked: what was chosen so far stays, and more can be added. Not ticked any more: the first one stays. */
+    void setParallel (const juce::String& trackId, bool out, bool on);
+    /** What the track has in or out, whether it is one or several. */
+    std::vector<nd::Setup::Port> portsOf (const juce::String& trackId, bool out) const;
+    /** Marks one channel of a device, or takes the mark away. Channel 0: all of them. */
+    void togglePort (const juce::String& trackId, bool out, const juce::String& device, int channel);
+    /** "3", "ALL" or "1, 2, 10". */
+    static juce::String channelsText (const nd::Setup::Port&);
+    void setNoInput (const juce::String& trackId);
+
+    // ---- pads that are recorded as sound
+    /** A pad that plays a machine outside and is to be recorded: only such a one has an input of the sound card. */
+    bool recordsInput (const juce::String& padId) const;
+    bool isCaught (const juce::String& padId) const;
+    void toggleCatch (const juce::String& padId);
+    /** It will be recorded with the next REC, or is recorded now. */
+    bool isCatching (const juce::String& padId) const;
+
     /** The name of it, or nothing. */
     juce::String midiTargetName (const juce::String& trackId) const;
 
@@ -735,6 +757,9 @@ public:
     void goToMarkerNumber (int number);
     /** "3  Chorus", or only the number if nobody gave it a name. */
     static juce::String markerLabel (const nd::Entity&, int number);
+    static juce::String tempoText (double bpm);
+    /** From this marker on, up to the next one that has a tempo. 0: none of its own. */
+    void setMarkerTempo (const juce::String& id, double bpm);
 
     // ---- click
     void setClickSettings (const nd::ClickSettings&);
@@ -788,11 +813,17 @@ public:
     /** Says how many could not be taken, and why. */
     void tellUnread (const juce::Array<juce::File>&, const std::map<juce::String, nd::ImportedProject::Shared>&);
     void soundsToPads (const juce::String& rackId, int note, const juce::Array<juce::File>&);
+    /** Onto one pad: in place of the sound of this layer, or each as one more. */
+    void soundsToLayers (const juce::String& rack, int note, const juce::Array<juce::File>&, const juce::String& layer = {});
+    /** Where a sound of the project came from, if it is still there. */
+    juce::File originOf (const juce::String& sound) const;
+    /** A clip is carried over the screen: whether the pads are there and would take it. "drop": they do. */
+    std::function<bool (juce::Point<int> screen, const juce::String& clip, bool drop)> overPads;
     /** Each of them onto the pad of its note. */
     struct PadFile { int note = 0; juce::File file; bool chokes = false; };
     void soundsOntoPads (const juce::String& rackId, const std::vector<PadFile>&, const juce::String& mergeKey = {},
                          std::function<void (juce::StringArray notLoaded)> done = {});
-    /** A preset of a NeuroRack, or a rack of Ableton Live. */
+    /** A preset of a Rack, or a rack of Ableton Live. */
     static bool isRack (const juce::File&);
     /** Where the presets lie, on this computer. */
     juce::File rackFolder() const;
@@ -801,6 +832,7 @@ public:
     void loadRack (const juce::File&, const juce::String& rackId = {});
     /** The window with the pads of a rack. */
     std::function<void (const juce::String& rackId)> openPads;
+    std::function<void()> openPluginManager;
     void importFiles (const juce::Array<juce::File>&, const juce::String& trackId, double beat);
     /** For whoever wants to know when something has been brought in. */
     struct Arrival
@@ -1245,6 +1277,8 @@ private:
     void lookWhoLeads();
     nd::ExternalClock::State lead, starter;
     int leadStarts = 0, leadLooks = 0;
+    double pullError = 0, pullSpeed = 0;                    ///< how far the engine is behind the common time, and what is done about it, see pullIn()
+    int pullLooks = 0, farLooks = 0;
     double leadError = 0, leadSpeed = 0, leadSince = 0, leadTempo = 0, leadTempoSince = 0;
     nd::automation::Target nextToMap;
     struct Turned { juce::String gesture; double at = 0; };
@@ -1271,7 +1305,7 @@ private:
     nd::Setup keptSetup;
     juce::File keptAt;
     std::map<juce::String, juce::String> toldOutputs;                   ///< to the engine: what is here of it
-    std::map<juce::String, nd::EngineBridge::MidiTarget> toldMidi;
+    std::map<juce::String, std::vector<nd::EngineBridge::MidiTarget>> toldMidi;
     juce::String inputsHere;
     std::map<int, std::vector<nd::EngineBridge::Input>> theirInputs;
     std::set<int> mayArm;                   ///< persons who were allowed to
@@ -1392,6 +1426,8 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void updateEngineTransport();
+    void pullIn (double behind);
+    void stopPulling();
     void sendPresence();
     bool hasAudioDevice() const;
     void share (juce::Array<juce::File>, std::function<void (std::map<juce::String, nd::ImportedProject::Shared>)>, const juce::String& title = "IMPORTING",

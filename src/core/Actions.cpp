@@ -234,9 +234,16 @@ private:
             if (has ("effect"))         put (c.id, "Changed", "plugin", effect, " to " + quoted (effectName (now ("effect").toString())) + on (c.id));
             if (has ("parent") || has ("order"))    put (c.id, "Moved", "plugin", effect, on (has ("parent") ? now ("parent").toString() : c.id));
             for (auto& [key, value] : c.props)
-                if (key.startsWithChar ('p') && key.length() == 2)
+                if (key.startsWithChar ('p') && key.length() > 1 && key.substring (1).containsOnly ("0123456789"))
                     put (c.id, "Turned a knob of", "plugin", effect, on (c.id) + knob (c.id, key), {}, { percent (valueOf (c.id, key.toRawUTF8())), percent (value), {} });
             if (has ("state"))          put (c.id, "Changed the settings of", "plugin", effect, on (c.id));
+            return;
+        }
+        if (type == "layer")
+        {
+            const auto insert = c.kind == Change::Kind::add && c.props.count ("parent") != 0 ? now ("parent").toString() : parentOf (c.id);
+            if (added.count (insert) == 0 && ! (c.kind == Change::Kind::del && deletedWith (insert)))
+                put (c.id, is ? String ("Changed") : verb, "layer", quoted (valueOf (c.id, "title").toString()), on (insert));
             return;
         }
         if (type == "param")

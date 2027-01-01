@@ -35,6 +35,15 @@ public:
     struct Step { double beat, seconds, bpm; };
     const std::vector<Step>& steps() const      { return all; }
 
+    /** All the corners, the jumps at the markers too. "hold": it stays level until the next one. */
+    std::vector<Point> corners() const
+    {
+        std::vector<Point> out;
+        for (auto& k : knots)
+            out.push_back ({ k.beat, k.bpm, k.slope == 0 });
+        return out;
+    }
+
     bool operator== (const TempoMap& o) const   { return knots == o.knots; }
 
 private:

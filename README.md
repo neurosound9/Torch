@@ -50,7 +50,7 @@ TORCH is a desktop DAW in which a whole team works inside the same project at th
 - Pencil for automation, tempo and the waveform itself, down to single samples; source files are never altered
 - Warp with tempo detection, hits to grid, markers and three stretch modes, plus transposition
 - Six-band EQ on every clip, silence removal, consolidate
-- **NeuroRack:** drum pads with a sampler, slicing, choke groups, saved rack presets and a mixer channel per pad
+- **Rack:** drum pads with a sampler, layers, slicing, note repeat, loops that follow the tempo, one plugin for several pads, choke groups, presets and a mixer channel per pad
 - Computer keyboard as a MIDI input, `.mid` export
 - Bars, time and samples rulers, a selection length field
 - MIDI editor with velocity and controller lanes, quantise with swing, scale view and note retrigger
@@ -97,7 +97,7 @@ Tracks, clips, fades, MIDI, levels, sends, markers and VST3 settings are carried
 
 Type or say what should happen, such as "vocal down 3 dB" or "loop bars 9 to 17". TORCH carries it out, shows each action, and undoes the whole request in one step. It works with a local model in LM Studio, with ChatGPT or Claude through your own API key, or with any server with an OpenAI-compatible API. Speech is recognised on your own computer by Whisper, with a one-time model download of 547 MB.
 
-It also reads and edits notes, writes controllers and pitch bend, puts samples on the pads of a NeuroRack, adds audio files, keeps tracks as templates and renders the mix or single tracks.
+It also reads and edits notes, writes controllers and pitch bend, puts samples on the pads of a Rack, adds audio files, keeps tracks as templates and renders the mix or single tracks.
 
 **Other AI programs on the same computer**, such as Claude Code, can use the same commands over MCP. This is off until you switch it on, works only on your computer and needs a key. See the [manual](docs/MANUAL.md#other-ai-programs-on-this-computer-mcp).
 
@@ -112,7 +112,7 @@ The source also contains a build script for macOS 11 and newer. Ready-made build
 
 ## Installation
 
-1. Download `TORCH-0.36.1-Windows.zip` from [Releases](../../releases).
+1. Download `TORCH-0.36.2-Windows.zip` from [Releases](../../releases).
 2. Unpack it and start `TORCH.exe`. There is no installer.
 3. If Windows Firewall asks, allow TORCH on your private network so that others can find your project.
 
@@ -131,13 +131,13 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 2. Click the torch at the top right and choose **Copy the invite**.
 3. Your partner pastes it on the start screen and presses **JOIN**.
 
-An invite is the key to your project, so send it only to people you want inside. Everyone in a session should use the same version. One session can have 0.35 and 0.36; older versions need to be updated. Projects from 0.30 and newer open.
+An invite is the key to your project, so send it only to people you want inside. Everyone in a session needs the same version, 0.36.2. Projects from 0.30 and newer open.
 
 **Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md) · **What is new:** [CHANGELOG](CHANGELOG.md)
 
 ## Good to know
 
-- TORCH is at version 0.36.1 and under active development. Keep backups of important work.
+- TORCH is at version 0.36.2 and under active development. Keep backups of important work.
 - The project is reachable while the host has it open, or permanently through `TORCHServer`.
 - Audio is computed 150 ms ahead so that heavy plugins do not interrupt playback. The buffer is bypassed on record-ready tracks.
 - Direct connections depend on both networks. Through a relay, edits work normally but large files are slow.

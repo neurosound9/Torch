@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.36.1. One session can have 0.35 and 0.36; older versions need to be updated. Projects from 0.30 and newer open.
+A multi-user DAW: several people work in one project at the same time. Version 0.36.2. Everyone in a session needs 0.36.2. Projects from 0.30 and newer open.
 
 ## Getting started
 
@@ -159,6 +159,8 @@ Half speed does not work together with LINK, EXT, during recording, or in FULL C
 
 **Markers.** The **ADD** button under the word MARKERS, to the left of the ruler, sets a marker under the cursor, also during playback. The arrow beside it opens the list. Markers are numbered from left to right. They can be moved with the mouse, a double-click changes the name, Alt and a click deletes.
 
+**Tempo of a marker.** Right-click a marker, **Tempo...**: from there to the next marker with a tempo the song goes at that speed. It moves together with the marker. **No tempo of its own** takes it away.
+
 **Bars, time and samples.** The **BARS**, **TIME** and **SAMPLES** buttons to the left of the ruler each switch on their own ruler; all three can be on at once. The counter at the top shows the first of those switched on. In FULL COOP the choice is shared, in SOLO VIEW it is your own. Snapping stays musical; lines by the second or by samples are visible when the grid is off (**GRID > OFF**) and **BARS** is off.
 
 **Tempo.** Drag the tempo number up or down with the mouse, with Ctrl by tenths. A click lets you type an exact number.
@@ -185,7 +187,7 @@ Half speed does not work together with LINK, EXT, during recording, or in FULL C
 
 **Clip equaliser** (right-click a clip > Clip EQ, also in the CLIP and ARA menus). Every clip has six bands of its own. The panel at the bottom shows the curve over the spectrum of the clip. Move the points with the mouse; the wheel changes the width, the right button switches a band on and off, a double-click resets it. If several clips are selected, all of them change. A clip with an equaliser is marked EQ. The equaliser does not go into AAF.
 
-**New track.** Right-click an empty place in Edit to open the list: Audio, MIDI, NeuroRack, Aux, Remote or a folder. A double-click does not create tracks. **TRACK > Several new tracks...** creates several at once: kind, number, mono or stereo.
+**New track.** Right-click an empty place in Edit to open the list: Audio, MIDI, Rack, Aux, Remote or a folder. A double-click does not create tracks. **TRACK > Several new tracks...** creates several at once: kind, number, mono or stereo.
 
 **MIDI.** A double-click on an empty place of a MIDI track, or right-click > **New MIDI clip here**, creates a clip. A double-click on the clip opens the editor at the bottom of the window; **WINDOW** takes it out into a separate window.
 
@@ -254,7 +256,7 @@ The mixer lies at the bottom of the window. Its upper edge changes the height. D
 - **INPUTS:** which input the track records from, only for you.
 - **SENDS:** sends to aux tracks and folders; a second click removes the send.
 - **MY SOUND CARD:** here you can choose a colleague and change the inputs and outputs on their sound card. The first time in a session they have to press **Allow**.
-- **MIDI IN** and **MIDI OUT:** the device and channel of every MIDI track and pad, only for you.
+- **MIDI IN** and **MIDI OUT:** the device and channel of every MIDI track and pad, only for you. **None** means no keyboard plays this track. With **Add parallel** ticked in the menu, one track can have several devices, each with the channels you choose; in this table that is several marks in a row.
 - **OSC IN** and **OSC OUT:** described below, in the OSC section.
 
 **What is saved with the project.** Sound card inputs and outputs, MIDI IN and MIDI OUT with their channels, **I** monitoring and solo are kept in the project folder separately for each computer (`Data/Setup`). If a device is not there now, its name stays with the mark **NOT HERE** and returns together with it. Record-ready is always off on opening.
@@ -344,21 +346,28 @@ A new take is placed on the track, and what was under it stays in the previous p
 
 **Notes during recording** appear in the clip as you play, for all participants.
 
-## NeuroRack
+## Rack
 
-**TRACK > New NeuroRack** creates a track whose notes are played by separate pads, like Drum Rack in Ableton Live. The **PADS** button opens its window.
+**TRACK > New Rack track** creates a track whose notes are played by separate pads, like Drum Rack in Ableton Live. The **PADS** button opens its window. Up to version 0.36.1 it was called NeuroRack.
 
-- Drop sounds onto the pads or right-click a pad. Several files at once fill the pads in order. Instead of a sample you can put your own VST instrument on a pad.
-- A pad with a sound has a sampler: volume, pitch, start and end, envelope, velocity sensitivity, **GATE** or playing to the end.
+- Drop sounds onto the pads or right-click a pad. Several files at once fill the pads in order. Instead of a sample you can put your own VST instrument on a pad. A clip from Edit can be dragged onto a pad too: the pad plays exactly the part that the clip plays.
+- **The window** can be resized and keeps its size and place. Ctrl+Z and the other keys work in it. A pad struck higher up with the mouse sounds louder.
+- **Several pads at once:** Ctrl or Shift and a click select them. Knobs, colour, output and CHOKE then count for all of them, Delete empties them.
+- **Sound.** Volume, pitch, pan, start and end, envelope, **FILTER** (left takes the highs, right the lows), velocity sensitivity, **REVERSE**, **GATE** or playing to the end, **MONO** (a new hit ends the one before). The knobs of a pad can be automated.
+- **Sound editor.** The mouse wheel zooms in down to single samples. Start, end, attack, decay, release and the fade at the end are dragged on the wave, and a line shows where it plays. Start and end snap to where the wave crosses zero, so that they do not click. **<** and **>** put the previous or next sound of the folder on the pad.
+- **Layers.** Shift and drop adds another sound to a pad, up to eight. Each has its own volume, pitch, pan, start, end, **M** and **S**. They play **TOGETHER**, **BY STRENGTH** or **IN TURN**.
+- **WARP.** A loop on a pad follows the tempo of the song and keeps its pitch. TORCH finds its tempo, and you can correct it.
+- **REP** on a pad repeats it while you hold it, and what you play that way is recorded as ordinary notes. The **REPEAT** menu sets the step.
+- **Slicing.** Right-click a pad with a sound: cut at the attacks, at beats or into equal parts. The borders are moved on the wave, and the finished pieces go onto free pads. With **CLIP** you also get a MIDI clip that plays the loop from its pieces.
+- **One plugin for several pads.** Right-click a pad, **Instrument > From C2**, or drag it with Ctrl onto the pad that holds the plugin. It then plays that plugin, with its own note, which **PLAYS** changes. So C and A of a synthesizer can lie side by side. Such a pad has no effects or recorded audio of its own: its sound is on the pad with the plugin.
 - **CHOKE:** pads with the same number cut each other off, for example an open and a closed hi-hat.
 - Every pad is its own channel: plugins, sends, volume, pan, mute, solo, output and its own **MIDI OUT**. The plus to the left of the track name opens them out in Edit and the mixer.
-- A rack and its pads cannot be frozen.
-- **Sound editor.** The wave in the pad window is large, the mouse wheel zooms in down to single samples, and the start and end edges are dragged with the mouse.
-- **Slicing.** Right-click a pad with a sound: cut at the attacks, at beats or into equal parts. The borders are moved on the wave, and the finished pieces go onto free pads.
+- **CATCH AUDIO** on a pad's row in Edit: when the Rack track records, the sound of this pad is recorded as audio too. Every take goes onto a new playlist of the pad. What lies there plays instead of the notes; on the playlist **LIVE** the pad is played by notes as before. It is recorded before the effects and the fader. For a pad that plays a machine over MIDI OUT, choose there the input that the machine comes back on.
 - **An empty pad** can have a MIDI OUT and a sound output too: handy when an external machine plays.
 - Pads take WAV, AIFF (`.aif`, `.aiff`, `.aifc`, any bit depth), FLAC, OGG and MP3. Samples from Ableton's own packs are encrypted and only Live opens them: export them to WAV there.
-- **Presets and files** are on the left: saved racks (`.neurorack` with their sounds) lie in the NeuroRack folder beside your projects. A double-click loads a rack in place of the current pads, Undo brings the previous ones back. Drum Rack presets from Ableton (`.adg`) open there too, if their sounds are on the computer and not protected.
-- In the mixer, a NeuroRack track has the **PADS** button instead of the first plugin slot.
+- **Presets and files** are on the left: saved racks (`.neurorack` with their sounds) lie in the NeuroRack folder beside your projects. A double-click loads a rack in place of the current pads, Undo brings the previous ones back. The star beside a sound puts it on the page **FAV**. Drum Rack presets from Ableton (`.adg`) open there too, if their sounds are on the computer and not protected.
+- In the mixer, a Rack track has the **PADS** button instead of the first plugin slot.
+- A rack and its pads cannot be frozen.
 
 ## Sidechain
 
@@ -368,13 +377,17 @@ If a plugin has a sidechain input, its window has a **SIDECHAIN** button: choose
 
 ## VST3 plugins
 
-On the first start the program finds all installed VST3 plugins by itself. After that, at startup it only compares the list with the folders and opens only new and updated plugins, several at once and in the background. Everything can be checked again through **SETTINGS > Scan all plugins again**. The plugins are in the menu of an empty slot, sorted by manufacturer. If you have installed a new plugin, choose **Look for new plugins** there. Instruments appear on MIDI tracks and replace the built-in synthesiser. TORCH no longer has effects of its own, apart from the clip equaliser, ARA and NeuroRack; in old projects that use them they keep playing. A click on the name opens the plugin window. A click on the yellow dot at the left opens a menu: replace, remove, switch off. A right-click switches it off straight away, Delete removes the selected plugin.
+On the first start the program finds all installed VST3 plugins by itself. After that, at startup it only compares the list with the folders and opens only new and updated plugins, several at once and in the background. Everything else is in the plugin manager, see below. The plugins are in the menu of an empty slot, sorted by manufacturer. If you have installed a new plugin, open **Plugin manager...** there and press **SCAN NEW**. Instruments appear on MIDI tracks and replace the built-in synthesiser. TORCH no longer has effects of its own, apart from the clip equaliser, ARA and Rack; in old projects that use them they keep playing. A click on the name opens the plugin window. A click on the yellow dot at the left opens a menu: replace, remove, switch off. A right-click switches it off straight away, Delete removes the selected plugin.
 
 - Plugins are not built into the program: every participant must have their own installed.
 - Whoever does not have a plugin sees its name with a question mark. The sound passes by it, the settings are kept. The finished sound of such a track can be obtained with the **SYNC** button.
 - Knobs, presets and everything the plugin keeps in its settings are sent to all participants. Two people can turn different knobs of one plugin at the same time.
 - If a plugin remembers only the path to a file (as NeuroGrain and most samplers do), the file must lie at the same path on the colleague's computer.
 - A plugin that crashes during the check is skipped, and the program goes on without it.
+
+**Plugin manager** (**SETTINGS > Plugin manager...**, also at the end of the plugin menus). On the left are the folders: those of the system and your own, which you add with the button or drop there. **SCAN NEW** opens only what is new, **SCAN ALL** everything again. On the right is the list, with a search. A plugin without its tick is not in the menus, but projects that use it still play it. **FAILED** shows those that could not be opened, and they can be tried again. All this counts for this computer only.
+
+Plugin windows stay above the main window of TORCH, but other programs can cover them.
 
 ## ARA: Melodyne and similar
 
@@ -444,10 +457,10 @@ The program plays from an unpacked copy in the `Cache` folder. It can be deleted
 - **PART:** the whole song, the selection, the loop, or from marker to marker.
 - **PLUGINS:** **WITH** all processing, **WITHOUT** effects on tracks, buses and the master. Instruments on MIDI tracks play anyway; volume, pan and fades stay.
 - **FORMAT:** WAV, FLAC or MP3, with the bit depth or bit rate beside it.
-- Under **MORE:** sample rate, level (as is, by peak or by loudness in LUFS), tail (cut it off or let it ring out), stereo or mono.
+- Under **MORE:** sample rate, tail (cut it off or let it ring out), stereo or mono.
 - **NAME** and **FOLDER:** name and folder. The default is `Renders` in the project. Finished files are not overwritten; a new one gets a number.
 
-After rendering you see the loudness and true peak of each file. If the chosen loudness would lead to an overload, the file comes out quieter, and TORCH says so.
+After rendering you see the loudness and true peak of each file. The level is that of the mix.
 
 Samplers such as Kontakt get the time they need to read their samples from the disk, so that no notes are missing. After a render all plugins start afresh.
 
@@ -498,7 +511,7 @@ The AI can do almost everything that can be done with the mouse and the keys: tr
 
 **Notes and controllers.** The AI sees the notes that are already there and can change them: move, transpose, make them longer, louder or less mechanical, or remove them. It writes pitch bend, the modulation wheel, the sustain pedal and other controllers into a clip.
 
-**Samples and audio files.** Say which sound files belong on which pads, and the AI puts them into a NeuroRack. It also puts an audio file at a bar and fits a loop to the tempo if you tell it the loop's own tempo. It needs the whole path, such as `D:\Kit\kick.wav`, without `..` in it. Files on other computers are refused. Like any file you add, the sound goes to everybody in the session.
+**Samples and audio files.** Say which sound files belong on which pads, and the AI puts them into a Rack. It also puts an audio file at a bar and fits a loop to the tempo if you tell it the loop's own tempo. It needs the whole path, such as `D:\Kit\kick.wav`, without `..` in it. Files on other computers are refused. Like any file you add, the sound goes to everybody in the session.
 
 **Plugins by name.** The AI looks for a plugin by name, maker or kind. If you do not have it, it says so and does not take a similar one.
 
@@ -556,7 +569,7 @@ The audio must lie where the other program left it, so copy the project folder a
 | --- | --- | --- |
 | Pro Tools 10 and newer | `.ptx` | AAX plugins: a VST3 with the same name is used if there is one, but with default settings. Plugin automation, metre changes, VCAs without a group, video, spare playlists with notes. Inactive tracks stay inactive. Multichannel tracks use their first two channels |
 | Studio One | `.song` | Built-in Studio One plugins |
-| Ableton Live | `.als` | Session View clips, built-in Live effects and racks, except Drum Rack. Routing is carried over: MIDI devices and channels, sound card inputs and outputs, Monitor In. A Drum Rack becomes a NeuroRack: pads, samples and their settings, choke, chains and third-party VST3. Of multisamples the first zone is taken |
+| Ableton Live | `.als` | Session View clips, built-in Live effects and racks, except Drum Rack. Routing is carried over: MIDI devices and channels, sound card inputs and outputs, Monitor In. A Drum Rack becomes a Rack: pads, samples and their settings, choke, chains and third-party VST3. Of multisamples the first zone is taken |
 | Cubase 14 and newer | `.dawproject` | The project is first saved in Cubase itself: File > Export > DAWproject. The `.cpr` file cannot be read. Whatever Cubase did not write there will not be here either, for example automation |
 | FL Studio 12 and newer | `.flp`, `.zip` from the export | FL's built-in synthesisers and effects, the mixer equaliser, automation other than mixer volume and pan and plugin knobs, reverse. It is better to bounce such tracks to audio before importing |
 | Reaper | `.rpp` | Automation items, automation of mute, sends and the master, metre changes, reverse, JS plugins, plugins on clips, the wet/dry knob. Reaper's own plugins (ReaEQ, ReaComp and others) have no VST3, so they stay in the list too |

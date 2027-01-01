@@ -21,6 +21,8 @@ Document reduced (const Document& d, const String& trackId, bool withPlugins)
     };
     for (auto* p : d.tempoPoints())
         add (*p, p->props);
+    for (auto* m : d.tempoMarkers())
+        add (*m, { { "start", m->num ("start") }, { "bpm", m->num ("bpm") } });
     add (*track, { { "kind", track->str ("kind") }, { "playlist", track->str ("playlist") } });
 
     const auto* active = d.activePlaylist (trackId);
@@ -59,14 +61,14 @@ Document reduced (const Document& d, const String& trackId, bool withPlugins)
 String digest (const Document& d)
 {
     // these came later than the first projects with frozen tracks, and nobody hears them
-    std::set<String> newer { "retrig", "of", "full", "inactive", "multiRec", "tracksMade", "listenAt", "rack", "pad", "padKey", "choke" };
+    std::set<String> newer { "retrig", "of", "full", "inactive", "multiRec", "tracksMade", "listenAt", "rack", "pad", "padKey", "choke", "from", "catch", "live", "title" };
     // these are heard, but only where somebody has set them
-    const std::set<String> heard { "keyFrom", "sample", "side", "p8", "p9", "p10", "p11" };
+    const std::set<String> heard { "keyFrom", "sample", "side", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "loopTempo", "layerMute", "layerSolo", "layerPlay" };
     newer.insert (heard.begin(), heard.end());
     auto text = d.fingerprint (newer);
     for (auto& [id, e] : d.all())
         for (auto& key : heard)
-            if (const auto p = e.props.find (key); p != e.props.end() && (p->second.isString() ? p->second.toString().isNotEmpty() : (double) p->second != 0))
+            if (const auto p = e.props.find (key); p != e.props.end() && (p->second.isString() ? p->second.toString().isNotEmpty() : (double) p->second != (key == "p15" || key == "p16" ? 0.5 : 0.0)))
                 text << id << ' ' << key << '=' << (p->second.isString() ? p->second.toString() : String (std::llround ((double) p->second * 1.0e6))) << '\n';
     return juce::SHA256 (text.toRawUTF8(), text.getNumBytesAsUTF8()).toHexString().substring (0, 32);
 }

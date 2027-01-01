@@ -227,7 +227,7 @@ void Fire::draw (Graphics& g, Rectangle<float> r) const
 
 void TorchButton::paintButton (Graphics& g, bool over, bool down)
 {
-    drawTorch (g, getLocalBounds().toFloat().reduced (down ? 1.5f : 0.5f), over ? 1.0f : 0.0f, 0, 0, bright);
+    drawTorch (g, getLocalBounds().toFloat().reduced (down ? 1.5f : 0.5f), over ? 1.0f : 0.0f, bright ? Time::getMillisecondCounterHiRes() / 1000 : 0.0, bright ? 1.0f : 0.0f, bright);
 }
 
 void FoldArrow::paintButton (Graphics& g, bool over, bool)

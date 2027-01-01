@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # has to be known before project()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Torch VERSION 0.36.1 LANGUAGES C CXX)
+project(Torch VERSION 0.36.2 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -272,7 +272,7 @@ target_sources(Torch PRIVATE
     src/app/Timeline.cpp
     src/app/MidiEditor.cpp
     src/app/Mixer.cpp src/app/Matrix.cpp src/app/MediaPanel.cpp src/app/TransferList.cpp src/app/ActionList.cpp src/app/SessionActions.cpp src/app/SessionMedia.cpp src/app/SessionPads.cpp src/app/TrackTools.cpp src/app/ClickPanel.cpp src/app/ClipMenu.cpp src/app/MapOverlay.cpp src/app/ChatPanel.cpp src/app/Videos.cpp
-    src/app/PluginWindow.cpp src/app/WindowInput.cpp src/app/Outside.cpp $<$<PLATFORM_ID:Darwin>:src/app/Outside.mm> $<$<PLATFORM_ID:Darwin>:src/app/WindowInput.mm>)
+    src/app/PluginWindow.cpp src/app/PluginPage.cpp src/app/WindowInput.cpp src/app/Outside.cpp $<$<PLATFORM_ID:Darwin>:src/app/Outside.mm> $<$<PLATFORM_ID:Darwin>:src/app/WindowInput.mm>)
 target_compile_definitions(Torch PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Torch,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Torch,JUCE_VERSION>")

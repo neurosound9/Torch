@@ -129,6 +129,8 @@ void toggleInactive (Session&, const std::vector<juce::String>&);
 juce::String inputText (const Session&, const juce::String& id);
 /** Its links, its tracks, its name. */
 void addGroupTo (juce::PopupMenu&, Session&, const juce::String& group);
+void addParallelTo (juce::PopupMenu&, Session&, const juce::String& trackId, bool out, juce::Component* below, std::function<void()> before = {});
+void showPorts (Session&, const juce::String& trackId, bool out, juce::Component* below);
 void showInputs (Session&, const juce::String& id, juce::Component& below);
 /** Over a track or strip that is inactive. */
 void paintInactive (juce::Graphics&, const Session&, const juce::String& id, juce::Rectangle<float>);

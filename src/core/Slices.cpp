@@ -104,6 +104,27 @@ std::vector<slices::int64> slices::attacks (juce::AudioFormatReader& reader, int
     return out;
 }
 
+slices::int64 slices::zeroNear (juce::AudioFormatReader& reader, int64 at, int reach)
+{
+    const auto from = juce::jmax ((int64) 1, at - reach), to = juce::jmin (reader.lengthInSamples - 1, at + reach);
+    if (to <= from || at <= 0 || at >= reader.lengthInSamples)
+        return at;
+    const int n = (int) (to - from) + 2, channels = juce::jlimit (1, 2, (int) reader.numChannels);
+    juce::AudioBuffer<float> b (channels, n);
+    reader.read (&b, 0, n, from - 1, true, true);
+    const auto x = [&] (int i) { return channels == 1 ? b.getSample (0, i) : b.getSample (0, i) + b.getSample (1, i); };
+    int64 best = -1;
+    for (int i = 1; i < n; ++i)
+        if ((x (i - 1) <= 0 && x (i) >= 0) || (x (i - 1) >= 0 && x (i) <= 0))
+        {
+            // of the two around the crossing the one that is nearer to the middle
+            const auto here = from - 1 + (std::abs (x (i - 1)) < std::abs (x (i)) ? i - 1 : i);
+            if (best < 0 || std::abs (here - at) < std::abs (best - at))
+                best = here;
+        }
+    return best < 0 ? at : best;
+}
+
 std::vector<slices::int64> slices::every (int64 from, int64 to, double samples)
 {
     std::vector<int64> out;

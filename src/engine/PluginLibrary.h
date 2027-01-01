@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <map>
+#include <set>
 #include <thread>
 
 namespace nd
@@ -26,7 +27,11 @@ public:
         String maker;
         String kind;                                            ///< what the maker calls it, such as "Instrument|Synth"
     };
-    std::vector<Item> all() const;                              ///< by maker, then name
+    std::vector<Item> all (bool withHidden = false) const;      ///< by maker, then name
+
+    /** One that the menus do not show. Projects play it all the same. */
+    bool isHidden (const PluginRef&) const;
+    void setHidden (const PluginRef&, bool);
 
     /** The plugin on this computer that a project means, or nullptr. */
     std::unique_ptr<juce::PluginDescription> find (const PluginRef&) const;
@@ -39,7 +44,15 @@ public:
     /** What is being looked at, for people who wait. */
     String getProgress() const;
 
-    static juce::FileSearchPath folders();
+    /** Where the system keeps its plugins, and the folders that somebody added. */
+    static juce::FileSearchPath standardFolders();
+    juce::StringArray ownFolders() const;
+    /** What lies only in a folder that is gone from here is forgotten with the next scan. */
+    void setOwnFolders (const juce::StringArray&);
+    /** Files that were opened, and nothing came of it. */
+    juce::StringArray failed() const;
+    /** Opens these again, in the background. */
+    void retry (const juce::StringArray& files);
 
     /** The part that runs in the second copy: opens one plugin file and writes down what is in it.
         Returns false if the command line does not ask for it. */
@@ -53,6 +66,8 @@ private:
         String stamp;                           ///< size and time of the program inside
         int interrupted = 0;                    ///< how often Torch was closed while waiting for it
     };
+    juce::StringArray own;
+    std::set<String> hidden;                    ///< as PluginRef writes them
     std::map<String, Seen> seen;                ///< by path: every file that was opened, also those that crashed or held nothing
     std::thread worker;
     std::atomic<bool> scanning { false }, stop { false };

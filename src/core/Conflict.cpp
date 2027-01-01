@@ -54,7 +54,9 @@ Footprint Footprint::of (const Document& before, const Transaction& t)
                 f.values.insert (p->second.toString() + "/line/" + k->second.toString());
 
         // and so is the tempo curve, together with the tempo that counts without one
-        if (auto* e = before.find (c.id); (e != nullptr && e->type == "tempo") || (c.kind == Change::Kind::add && c.type == "tempo"))
+        if (auto* e = before.find (c.id); (e != nullptr && e->type == "tempo") || (c.kind == Change::Kind::add && c.type == "tempo")
+            || (e != nullptr && e->type == "marker" && (c.props.count ("bpm") != 0 || (e->num ("bpm") > 0 && (c.kind == Change::Kind::del || c.props.count ("start") != 0))))
+            || (c.kind == Change::Kind::add && c.type == "marker" && c.props.count ("bpm") != 0 && (double) c.props.at ("bpm") > 0))
             f.values.insert (String (Document::projectId) + "/bpm");
 
         // drawn samples collide where two people draw in the same part of a file

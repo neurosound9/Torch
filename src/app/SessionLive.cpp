@@ -83,8 +83,41 @@ void Session::applyInputs (bool again)
         if (const auto i = inputOf (t); i.id.isNotEmpty())
         {
             const bool heard = monitored.count (t) != 0;
-            wanted[t] = { i.id, i.midi ? inputChannel (t) : 0, armed.count (t) != 0, heard, ! heard && (i.midi ? armed.count (t) == 0 : routedToSomebody (t)) };
+            EngineBridge::TrackInput in;
+            in.id = i.id;
+            in.channel = i.midi ? inputChannel (t) : 0;
+            in.armed = armed.count (t) != 0;
+            in.monitored = heard;
+            in.onlyOthers = ! heard && (i.midi ? armed.count (t) == 0 : routedToSomebody (t));
+            if (const auto p = setup.parallelIn.find (t); i.midi && p != setup.parallelIn.end())
+            {
+                const auto here = audio->getInputs();
+                for (auto& port : p->second)
+                    if (const int n = setup.find (port.device, here); n >= 0)
+                        in.sources.push_back ({ here[(size_t) n].id, port.channels });
+            }
+            wanted[t] = in;
         }
+    // the pads that are recorded together with their rack
+    std::set<String> caught;
+    for (auto* t : doc().tracks())
+        if (isCaught (t->id))
+            if (auto* rack = pads::rackOf (doc(), t->id); armed.count (rack->id) != 0)
+            {
+                if (pads::instrumentOf (doc(), t->id) != nullptr)
+                    caught.insert (t->id);
+                else if (const auto i = inputOf (t->id); recordsInput (t->id) && i.id.isNotEmpty())
+                    wanted[t->id] = { i.id, 0, true, false, false, {} };
+                if (wanted.count (rack->id) == 0)           // no keyboard, but something has to be recorded
+                {
+                    EngineBridge::TrackInput none;
+                    none.id = EngineBridge::computerKeys;
+                    none.sources = { { Setup::noInput, 0 } };
+                    none.armed = true;
+                    wanted[rack->id] = none;
+                }
+            }
+    audio->setCaught (caught);
     audio->setInputs (wanted, again);
     followPiano();
 }
@@ -559,7 +592,12 @@ void Session::followLiveWaves()
     if (sends)
         lastWave = now;
     bool grew = false;
-    for (auto& t : armed)
+    auto recording = armed;
+    for (auto& r : armed)
+        for (auto* p : pads::all (doc(), r))
+            if (isCatching (p->id))
+                recording.insert (p->id);
+    for (auto& t : recording)
     {
         const auto fresh = audio->takeLivePeaks (t);
         if (fresh.empty() || ! recordWanted)
@@ -592,7 +630,7 @@ void Session::followLiveWaves()
                                                          { "data", Base64::toBase64 (w.pieces.data() + from, (size_t) count * 2) } }));
     }
     for (auto i = liveWaves.begin(); i != liveWaves.end();)
-        if (now - i->second.at > 1500 && ! (recordWanted && isArmed (i->first)))
+        if (now - i->second.at > 1500 && ! (recordWanted && recording.count (i->first) != 0))
         {
             i = liveWaves.erase (i);
             grew = true;

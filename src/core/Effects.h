@@ -44,7 +44,10 @@ struct PluginRef
 /** The knobs of the built-in sampler, by number. */
 namespace SamplerKnob
 {
-enum { gain, pitch, fine, start, end, attack, decay, sustain, release, velocity, gate };
+// "reverse" stands where older projects have a 0 for a knob that did not exist, and so do all that come after it up to "fadeOut"
+enum { gain, pitch, fine, start, end, attack, decay, sustain, release, velocity, gate, reverse, mono, warp, fadeOut, filter, pan };
+/** Those that each layer of a pad has for itself. The others count for all its layers. */
+constexpr int ofLayer[] { gain, pitch, fine, start, end, reverse, warp, pan };
 }
 
 /** Whether this insert plays notes: a plugin, or the built-in sampler. */

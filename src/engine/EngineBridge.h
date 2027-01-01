@@ -93,11 +93,20 @@ public:
     {
         String id;                  ///< of getInputs()
         int channel = 0;            ///< MIDI only: 1 to 16, 0 for all
+        /** MIDI only: several devices at once, each with channels of its own. If there are any they count, and not the two above. */
+        struct Source
+        {
+            String id;
+            int channels = 0;       ///< bit 0 for channel 1, and so on. 0: all of them
+            bool lets (int channel) const                       { return channels == 0 || ((channels >> (channel - 1)) & 1) != 0; }
+            bool operator== (const Source&) const = default;
+        };
         bool armed = false;
         /** Heard through the plugins and the fader of the track, and then its clips are not. Notes are heard on an armed track anyway. */
         bool monitored = false;
         /** Goes only to the others: audio through the plugins into the streams, notes through onPlayed. It is not heard here. */
         bool onlyOthers = false;
+        std::vector<Source> sources {};
         bool operator== (const TrackInput&) const = default;
     };
     /** "again": also if nothing is different, because the sound card is. */
@@ -139,7 +148,7 @@ public:
         bool operator== (const MidiTarget&) const = default;
     };
     static std::vector<MidiTarget> getMidiOutputs (juce::StringArray& names);
-    void setMidiTargets (std::map<String, MidiTarget>);
+    void setMidiTargets (std::map<String, std::vector<MidiTarget>>);
     MidiOuts& midiOuts();
 
     /** On the audio thread: what the sound card records, as long as a track is armed. Set it before there is a sound card. */
@@ -152,6 +161,17 @@ public:
     /** Every note that still sounds ends, also one whose end was lost on the way. No track: all of them. */
     void endNotes (const String& track = {});
     void playNote (const String& track, const juce::MidiMessage&);
+
+    /** While a pad is held it is played again and again, at this distance in beats. 0: not. Counts for what is pressed from now on.
+        With playNote() it is said for each note. */
+    void setRepeat (double beats);
+    void playRepeated (const String& rack, const juce::MidiMessage&, double beats);
+
+    /** The sound of these pads is recorded whenever something is recorded: behind the instrument, before effects and fader.
+        What comes of it arrives with the other recordings. Counts from the next recording on. */
+    void setCaught (std::set<String> pads);
+    /** Where each layer of a pad's sampler is just now, 0 to 1 of the sound, below 0: silent. */
+    std::vector<double> samplerPlaces (const String& insertId);
 
     /** Pairs of outputs of the sound card, as far as they are switched on. The master plays on the first one if nothing else was chosen. */
     struct Output { String id, name; };

@@ -36,6 +36,9 @@ struct Entity
     bool operator== (const Entity& o) const     { return id == o.id && type == o.type && author == o.author && props == o.props; }
 };
 
+/** An audio track, or a pad: its playlists hold audio. */
+bool holdsAudio (const Entity& track);
+
 struct Change
 {
     enum class Kind { add, set, del };
@@ -89,6 +92,7 @@ public:
     };
     const Drawn* drawnIn (const String& file) const     { auto i = drawn.find (file); return i == drawn.end() ? nullptr : &i->second; }
     std::vector<const Entity*> tempoPoints() const;     ///< in the order of the song
+    std::vector<const Entity*> tempoMarkers() const;    ///< the markers that change the tempo, in the order of the song
 
     std::vector<const Entity*> childrenOf (const String& parentId) const;
     std::vector<const Entity*> tracks() const;          ///< sorted by their "order", without the master

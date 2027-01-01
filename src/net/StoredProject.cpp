@@ -69,9 +69,14 @@ std::set<String> filesFor (const Document& from, const std::vector<TrackWish>& w
                 out.insert (f);
         if (w.part.plugins)
             for (auto* i : from.insertsOf (w.track))
+            {
                 for (auto* key : { "state", "origin", "sample" })
                     if (const auto f = i->str (key); f.isNotEmpty())
                         out.insert (f);
+                for (auto* l : from.childrenOfType (i->id, "layer"))
+                    if (const auto f = l->str ("sample"); f.isNotEmpty())
+                        out.insert (f);
+            }
     }
     return out;
 }
@@ -163,8 +168,10 @@ Changes takeOver (const Document& here, const Document& from, const Wishes& wish
             continue;
         Props p { { "name", t->str ("name") }, { "kind", t->str ("kind") }, { "colour", t->num ("colour") }, { "comment", t->str ("comment") }, { "order", order++ },
                   { "folder", busFor (t->str ("folder")) } };
-        for (auto* key : { "drums", "inQuantise", "inGrid", "inStrength", "quality", "rack", "pad", "padKey", "choke" })
+        for (auto* key : { "drums", "inQuantise", "inGrid", "inStrength", "quality", "rack", "pad", "padKey", "choke", "catch" })
             p[key] = t->props.at (key);
+        if (const auto i = place.find (t->str ("from")); i != place.end())
+            p["from"] = i->second;
         tracks.push_back (Change::add (place.at (t->id), "track", p));
         if (t->str ("kind") == "audio" && ! w->second->part.clips)
         {
@@ -251,17 +258,24 @@ Changes takeOver (const Document& here, const Document& from, const Wishes& wish
                 c.push_back (Change::add (insert, "insert", p));
                 for (auto* knob : from.childrenOfType (i->id, "param"))
                     c.push_back (Change::add (insert + "-" + knob->str ("key"), "param", { { "parent", insert }, { "key", knob->str ("key") }, { "value", knob->num ("value") } }));
+                for (auto* layer : from.childrenOfType (i->id, "layer"))
+                {
+                    auto lp = layer->props;
+                    lp["parent"] = insert;
+                    lp["sample"] = called (layer->str ("sample"));
+                    c.push_back (Change::add (newId(), "layer", lp));
+                }
                 if (part.automation)
                     takePoints (c, i->id, insert);
             }
         }
 
-        if (part.clips && kind == "audio")
+        if (part.clips && holdsAudio (*t))
         {
             for (auto* l : from.playlistsOf (t->id))
             {
                 const auto list = newId();
-                c.push_back (Change::add (list, "playlist", { { "parent", id }, { "name", l->str ("name") }, { "order", l->num ("order") + (existing ? 1000 : 0) } }));
+                c.push_back (Change::add (list, "playlist", { { "parent", id }, { "name", l->str ("name") }, { "live", l->flag ("live") }, { "order", l->num ("order") + (existing ? 1000 : 0) } }));
                 if (l->id == t->str ("playlist"))
                     c.push_back (Change::set (id, { { "playlist", list } }));
                 for (auto* clip : from.childrenOfType (l->id, "audio"))
@@ -287,7 +301,7 @@ Changes takeOver (const Document& here, const Document& from, const Wishes& wish
                     also (strokes);
                 }
         }
-        if (part.clips && kind == "midi")
+        if (part.clips && kind == "midi" && ! holdsAudio (*t))
         {
             also (c);
             c.clear();

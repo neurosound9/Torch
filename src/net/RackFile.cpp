@@ -100,13 +100,13 @@ juce::Result rackFile::write (const File& target, const Document& d, const Strin
 {
     auto* rack = d.find (rackId);
     if (rack == nullptr || ! routing::isRack (*rack))
-        return juce::Result::fail ("This is not a NeuroRack");
+        return juce::Result::fail ("This is not a Rack");
     return pack ("rack", target, d, rackId, fileFor, missing);
 }
 
 juce::Result rackFile::read (const File& file, const File& folder, StoredProject& out)
 {
-    return unpack ("rack", juce::Result::fail ("This is not a preset of a NeuroRack, or it is damaged"), rackIn, file, folder, out);
+    return unpack ("rack", juce::Result::fail ("This is not a preset of a Rack, or it is damaged"), rackIn, file, folder, out);
 }
 
 juce::Result trackFile::write (const File& target, const Document& d, const String& trackId, const std::function<File (const String&)>& fileFor, int* missing)
@@ -158,7 +158,7 @@ Changes edits::intoRack (const Document& here, const Changes& added, const Strin
     also (moved);
     also (deleteTracks (now, { fresh }));
     const auto was = rack->str ("name");
-    if (name.isNotEmpty() && (was.startsWith ("NeuroRack") || was.startsWith ("Pad Rack")) && was.fromLastOccurrenceOf ("Rack", false, false).trim().containsOnly ("0123456789"))
+    if (name.isNotEmpty() && (was.startsWith ("Rack") || was.startsWith ("NeuroRack") || was.startsWith ("Pad Rack")) && was.fromLastOccurrenceOf ("Rack", false, false).trim().containsOnly ("0123456789"))
         also ({ Change::set (rackId, { { "name", name } }) });
     return out;
 }

@@ -11,7 +11,7 @@ using namespace nd;
 
 namespace
 {
-constexpr double presenceInterval = 100, driftCheckInterval = 1000, largestDrift = 0.04;
+constexpr double presenceInterval = 100, driftCheckInterval = 1000, largestDrift = 0.04, largestPull = 0.15;
 
 File usualProjectsFolder()
 {
@@ -859,20 +859,35 @@ void Session::followTransport (bool on)
 
 bool Session::canPullTempo()
 {
-    if (doc().tempoPoints().size() <= 1)
+    if (tempoSource().isNotEmpty())
         return canChangeTempo();
     showMessage ("THE TEMPO FOLLOWS ITS CURVE. PRESS CLICK TO CHANGE IT");
     return false;
 }
 
+String Session::tempoSource() const
+{
+    const auto beat = getBeat() + 1.0e-6;
+    const auto points = doc().tempoPoints();
+    const Entity* mark = nullptr;
+    for (auto* m : doc().tempoMarkers())
+        if (m->num ("start") <= beat)
+            mark = m;
+    if (mark != nullptr && std::none_of (points.begin(), points.end(), [&] (auto* p) { return p->num ("start") > mark->num ("start") && p->num ("start") <= beat; }))
+        return mark->id;
+    if (points.size() > 1 || mark != nullptr)
+        return {};
+    return points.empty() ? String (Document::projectId) : points.front()->id;
+}
+
 void Session::setBpm (double bpm)
 {
-    const auto points = doc().tempoPoints();
-    if (points.size() > 1)
+    const auto source = tempoSource();
+    if (source.isEmpty())
         return showMessage ("THE TEMPO FOLLOWS ITS CURVE. PRESS CLICK TO CHANGE IT");
-    if (std::abs (bpm - doc().tempo().bpmAt (0)) < 0.0005 || ! canChangeTempo())
+    if (std::abs (bpm - doc().tempo().bpmAt (getBeat())) < 0.0005 || ! canChangeTempo())
         return;
-    perform ({ Change::set (points.empty() ? String (Document::projectId) : points.front()->id, { { "bpm", bpm } }) }, "bpm");
+    perform ({ Change::set (source, { { "bpm", bpm } }) }, "bpm");
 }
 
 bool Session::canChangeTempo()
@@ -1160,11 +1175,39 @@ void Session::followExternal()
         audio->setSpeed (leadSpeed = leadSpeed == 0 ? std::copysign (jmax (0.3, least), error) : 0.0);
 }
 
+/** Brings the engine back to the common time by playing a little faster or slower: a jump would play the last hits again, or leave some
+    out. Called with each look at it; a single look may be wrong by a few ms. */
+void Session::pullIn (double behind)
+{
+    pullError += behind;
+    if (++pullLooks < 30)
+        return;
+    const auto error = pullError / pullLooks;
+    pullError = 0;
+    pullLooks = 0;
+    if (pullSpeed == 0 ? std::abs (error) < 0.012 : error * pullSpeed <= 0 || std::abs (error) < 0.003)
+        return stopPulling();
+    // less than one sample for each block does nothing
+    const auto* device = audio->devices().getCurrentAudioDevice();
+    const auto least = 100.5 / jmax (32, device != nullptr ? const_cast<AudioIODevice*> (device)->getCurrentBufferSizeSamples() : 512);
+    audio->setSpeed (pullSpeed = std::copysign (jlimit (jmax (0.3, least), jmax (1.0, least), std::abs (error) * 100 / 6), error));
+}
+
+void Session::stopPulling()
+{
+    pullError = 0;
+    pullLooks = 0;
+    if (std::exchange (pullSpeed, 0.0) != 0)
+        audio->setSpeed (0);
+}
+
 /** Brings the engine to where the transport is. */
 void Session::updateEngineTransport()
 {
     if (rendering != nullptr)
         return;
+    if (pullSpeed != 0 && (! isPlaying() || ! audio->isPlaying() || recordWanted || audio->isRecording() || audio->isLinkOn() || isExternalLocked() || engineLoop != loop()))
+        stopPulling();
     if (counting.on)
         return followCounting();
     if (! isPlaying())
@@ -1193,7 +1236,9 @@ void Session::updateEngineTransport()
     }
 
     const auto& loop = this->loop();
-    const auto away = [&] { const auto& t = doc().tempo(); return std::abs (inSeconds (t, loop).distance (t.secondsAt (audio->getBeat()), t.secondsAt (getBeat()))); };
+    // above 0: the engine is behind
+    const auto behindBy = [&] { const auto& t = doc().tempo(); return inSeconds (t, loop).distance (t.secondsAt (getBeat()), t.secondsAt (audio->getBeat())); };
+    const auto away = [&] { return std::abs (behindBy()); };
 
     if (! audio->isPlaying())
     {
@@ -1255,13 +1300,26 @@ void Session::updateEngineTransport()
         return;
     }
 
-    // Two sound cards never run at exactly the same speed. Correct only what one could notice.
+    // Two sound cards never run at exactly the same speed, and the line to the others is not always the same.
+    if (follows() && ! shared->getOthers().empty() && ! audio->isLinkOn() && ! isExternalLocked() && hasAudioDevice() && now - engineStarted > 700)
+    {
+        if (late() != 0)
+            lateBy = 0;                     // somebody listens along: back to the common time
+        alignedTo = { shared->transport().at, shared->transport().beat };
+        const auto behind = behindBy();
+        if (std::abs (behind) < largestPull)
+            return pullIn (behind);
+        // somebody jumped elsewhere, or this computer stood still for a moment. Not for a single wrong look
+        if (++farLooks < 3)
+            return;
+        farLooks = 0;
+        stopPulling();
+        return audio->setBeat (getBeat());
+    }
+    farLooks = 0;
     if (! audio->isLinkOn() && ! isExternalLocked() && hasAudioDevice() && now - engineStarted > 700 && now - lastCheck > driftCheckInterval)
     {
         lastCheck = now;
-        const bool alone = ! follows() || shared->getOthers().empty();
-        if (! alone && late() != 0)
-            lateBy = 0;                     // somebody listens along: back to the common time
         const std::pair here (shared->transport().at, shared->transport().beat);
         if (const auto distance = away(); distance > largestDrift)
         {
@@ -1270,7 +1328,7 @@ void Session::updateEngineTransport()
             auto behind = t.secondsAt (getBeat()) - t.secondsAt (audio->getBeat());
             if (std::abs (behind) - distance > 0.001)       // one of them is already at the beginning of the loop again
                 behind = behind > 0 ? -distance : distance;
-            if (! alone || distance > 1 || (follows() && alignedTo != here))
+            if (distance > 1 || (follows() && alignedTo != here))
                 audio->setBeat (getBeat());
             else if (follows())
             {
@@ -2109,7 +2167,21 @@ String Session::markerLabel (const Entity& m, int number)
 {
     const auto name = m.str ("name");
     const bool plain = name.startsWith ("Marker ") && name.substring (7).containsOnly ("0123456789");
-    return plain ? String (number) : String (number) + "  " + name;
+    const auto text = plain ? String (number) : String (number) + "  " + name;
+    return m.num ("bpm") > 0 ? text + "  " + tempoText (m.num ("bpm")) : text;
+}
+
+String Session::tempoText (double bpm)
+{
+    return String (bpm, 2).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+}
+
+void Session::setMarkerTempo (const String& id, double bpm)
+{
+    if (bpm != 0 && (bpm < 20 || bpm > 400))
+        return showMessage ("A NUMBER FROM 20 TO 400, PLEASE");
+    if (canChangeTempo())
+        perform ({ Change::set (id, { { "bpm", bpm } }) });
 }
 
 void Session::goToMarker (int direction)
@@ -2170,14 +2242,21 @@ void Session::toggleArmed (const String& id)
         return showMessage ("THIS TRACK IS INACTIVE. RIGHT-CLICK IT TO MAKE IT ACTIVE");
     if (auto* t = doc().find (id); t != nullptr && routing::isRemote (*t))
         return showMessage ("NOTHING CAN BE RECORDED ON A REMOTE TRACK");
-    if (on && inputOf (id).id.isEmpty())
-        return showMessage ("NO INPUT. CHOOSE A SOUND CARD IN SETTINGS > AUDIO DEVICES");
+    const auto canRecord = [this] (const String& i)
+    {
+        if (inputOf (i).id.isNotEmpty())
+            return true;
+        const auto inside = pads::all (doc(), i);           // a rack without a keyboard can still catch the sound of its pads
+        return std::any_of (inside.begin(), inside.end(), [this] (auto* p) { return isCaught (p->id); });
+    };
+    if (on && ! canRecord (id))
+        return showMessage (setup.inputs.count (id) != 0 && setup.inputs.at (id) == Setup::noInput ? "MIDI IN OF THIS TRACK IS SET TO NONE" : "NO INPUT. CHOOSE A SOUND CARD IN SETTINGS > AUDIO DEVICES");
     for (auto& i : routing::linked (doc(), id, "arm"))
     {
         auto* t = doc().find (i);
         if (! on)
             armed.erase (i);
-        else if (t != nullptr && ! routing::isBus (*t) && ! routing::isRemote (*t) && ! pads::isPad (doc(), i) && ! t->flag ("freeze") && shared->ownerOf (i) == nullptr && inputOf (i).id.isNotEmpty())
+        else if (t != nullptr && ! routing::isBus (*t) && ! routing::isRemote (*t) && ! pads::isPad (doc(), i) && ! t->flag ("freeze") && shared->ownerOf (i) == nullptr && canRecord (i))
             armed.insert (i);
     }
     applyArmed();
@@ -2686,11 +2765,63 @@ void Session::soundsToPads (const String& rack, int note, const Array<File>& fil
         for (auto& f : files)
             if (const auto s = shared.find (f.getFullPathName()); s != shared.end())
                 all.push_back ({ s->second.name, f.getFileNameWithoutExtension() });
+        keepOrigins (shared);
         if (! all.empty())
             if (const auto changes = edits::samplesToPads (doc(), rack, note, all); ! changes.empty())
                 perform (changes);
         tellUnread (files, shared);
     }, "LOADING THE SOUNDS");
+}
+
+void Session::soundsToLayers (const String& rack, int note, const Array<File>& files, const String& layer)
+{
+    if (mayNot() || files.isEmpty())
+        return;
+    share (files, [this, rack, note, files, layer] (auto shared)
+    {
+        keepOrigins (shared);
+        Changes all;
+        auto now = doc();
+        const auto add = [&] (const Changes& c) { now.apply ({ "scratch", {}, c }); all.insert (all.end(), c.begin(), c.end()); };
+        bool full = false;
+        for (auto& f : files)
+            if (const auto s = shared.find (f.getFullPathName()); s != shared.end())
+            {
+                const auto title = f.getFileNameWithoutExtension();
+                if (layer.isNotEmpty())
+                {
+                    // the only sound of a pad gives it its name
+                    auto* e = now.find (layer);
+                    if (e != nullptr && e->type == "insert" && pads::layersOf (now, e->parent()).size() == 1)
+                        add (edits::setSample (now, e->parent(), s->second.name, title));
+                    else
+                        add (edits::setLayerSound (now, layer, s->second.name, title));
+                    break;
+                }
+                const auto there = pads::of (now, rack);
+                if (there.count (note) == 0)
+                    add (edits::samplesToPads (now, rack, note, { { s->second.name, title } }));
+                else if (const auto c = edits::addLayer (now, there.at (note)->id, s->second.name, title); ! c.empty())
+                    add (c);
+                else
+                    full = true;
+            }
+        if (! all.empty())
+            perform (all);
+        if (full)
+            showMessage ("A PAD HAS UP TO " + String (pads::mostLayers) + " SOUNDS");
+        tellUnread (files, shared);
+    }, "LOADING THE SOUNDS");
+}
+
+File Session::originOf (const String& sound) const
+{
+    File found;
+    const auto all = shared->folder().origins();
+    for (auto [i, end] = all.equal_range (sound); i != end; ++i)
+        if (i->second.existsAsFile())
+            found = i->second;
+    return found;
 }
 
 void Session::soundsOntoPads (const String& rack, const std::vector<PadFile>& sounds, const String& mergeKey, std::function<void (StringArray)> done)
@@ -2781,7 +2912,7 @@ void Session::importAudio (const Array<File>& files, String trackId, double beat
         keepOrigins (shared);
         // Onto an audio track, one after the other. Anywhere else, a new track for each file.
         auto* target = doc().find (trackId);
-        const bool ontoTrack = target != nullptr && target->str ("kind") == "audio" && doc().activePlaylist (trackId) != nullptr;
+        const bool ontoTrack = target != nullptr && holdsAudio (*target) && ! (doc().activePlaylist (trackId) != nullptr && doc().activePlaylist (trackId)->flag ("live")) && doc().activePlaylist (trackId) != nullptr;
         auto at = beat;
         Changes out;
         auto scratch = doc();
@@ -4024,7 +4155,7 @@ bool Session::canFreeze (const String& id) const
     if (part.find (id) == nullptr || edits::isKeyed (doc(), id) || ! audio->missingOn (doc(), id).isEmpty())
         return false;
     for (auto& [key, e] : part.all())
-        for (auto& file : e.type == "audio" ? StringArray { warp::soundOf (part, e).file } : e.type == "insert" ? StringArray { e.str ("state"), e.str ("origin"), e.str ("sample") } : StringArray())
+        for (auto& file : e.type == "audio" ? StringArray { warp::soundOf (part, e).file } : e.type == "insert" ? StringArray { e.str ("state"), e.str ("origin"), e.str ("sample") } : e.type == "layer" ? StringArray { e.str ("sample") } : StringArray())
             if (file.isNotEmpty() && ! soundFile (file).existsAsFile())
                 return false;
     return true;

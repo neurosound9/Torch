@@ -13,10 +13,14 @@ bool fits (const File& f, bool presets)     { return presets ? Session::isRack (
 
 PadBrowser::PadBrowser (Session& s) : session (s)
 {
-    pages.set (session.preference ("padBrowser") == "sounds" ? sounds : presets);
+    for (auto& path : StringArray::fromLines (session.preference ("padFavourites")))
+        if (path.isNotEmpty())
+            starred.insert (path);
+    const auto last = session.preference ("padBrowser");
+    pages.set (last == "sounds" ? sounds : last == "favourites" ? favourites : presets);
     pages.onChange = [this] (int p)
     {
-        session.setPreference ("padBrowser", p == sounds ? "sounds" : "presets");
+        session.setPreference ("padBrowser", p == sounds ? "sounds" : p == favourites ? "favourites" : "presets");
         search.clear();
         refresh();
     };
@@ -78,8 +82,24 @@ void PadBrowser::refresh()
     place.setTooltip (where.getFullPathName() + ". Click for another folder");
     up.setEnabled (where.getParentDirectory() != where);
     save.setVisible (pages.get() == presets);
+    up.setVisible (pages.get() != favourites);
+    place.setVisible (pages.get() != favourites);
     resized();
     const auto mine = ++*order;
+    if (pages.get() == favourites)
+    {
+        files.clear();
+        const auto words = StringArray::fromTokens (search.getText().trim(), true);
+        for (auto& path : starred)
+            if (std::all_of (words.begin(), words.end(), [&] (auto& w) { return path.containsIgnoreCase (w); }))
+                files.add (File (path));
+        struct ByName { static int compareElements (const File& a, const File& b) { return a.getFileName().compareNatural (b.getFileName()); } } byName;
+        files.sort (byName);
+        busy = false;
+        list.updateContent();
+        list.deselectAllRows();
+        return repaint();
+    }
     busy = true;
     looking.addJob ([safe = SafePointer<PadBrowser> (this), counts = order, mine, where, words = StringArray::fromTokens (search.getText().trim(), true), wantPresets = pages.get() == presets]
     {
@@ -118,6 +138,32 @@ void PadBrowser::refresh()
     });
 }
 
+void PadBrowser::star (const File& f)
+{
+    if (starred.erase (f.getFullPathName()) == 0)
+        starred.insert (f.getFullPathName());
+    StringArray all;
+    for (auto& s : starred)
+        all.add (s);
+    session.setPreference ("padFavourites", all.joinIntoString ("\n"));
+    if (pages.get() == favourites)
+        refresh();
+    else
+        list.repaint();
+}
+
+File PadBrowser::neighbour (const File& sound, int direction)
+{
+    auto all = sound.getParentDirectory().findChildFiles (File::findFiles | File::ignoreHiddenFiles, false);
+    all.removeIf ([] (auto& f) { return ! Session::isSound (f); });
+    struct ByName { static int compareElements (const File& a, const File& b) { return a.getFileName().compareNatural (b.getFileName()); } } byName;
+    all.sort (byName);
+    const auto i = all.indexOf (sound);
+    if (all.isEmpty() || (i >= 0 && all.size() == 1))
+        return {};
+    return i < 0 ? all[direction > 0 ? 0 : all.size() - 1] : all[(i + direction + all.size()) % all.size()];
+}
+
 void PadBrowser::choosePlace()
 {
     PopupMenu m;
@@ -153,11 +199,14 @@ void PadBrowser::resized()
     auto r = getLocalBounds().reduced (8);
     pages.setBounds (r.removeFromTop (22));
     r.removeFromTop (6);
-    auto row = r.removeFromTop (20);
-    up.setBounds (row.removeFromLeft (32));
-    row.removeFromLeft (4);
-    place.setBounds (row);
-    r.removeFromTop (6);
+    if (place.isVisible())
+    {
+        auto row = r.removeFromTop (20);
+        up.setBounds (row.removeFromLeft (32));
+        row.removeFromLeft (4);
+        place.setBounds (row);
+        r.removeFromTop (6);
+    }
     search.setBounds (r.removeFromTop (22));
     r.removeFromTop (6);
     if (save.isVisible())
@@ -203,7 +252,16 @@ void PadBrowser::paintListBoxItem (int row, Graphics& g, int w, int h, bool chos
     }
     g.setColour (chosen ? look::text : look::text.withAlpha (0.85f));
     g.setFont (look::font (12, false));
-    g.drawText (sound || preset ? f.getFileNameWithoutExtension() : f.getFileName(), 23, 0, w - (f.hasFileExtension ("adg") ? 58 : 27), h, Justification::centredLeft);
+    g.drawText (sound || preset ? f.getFileNameWithoutExtension() : f.getFileName(), 23, 0, w - (f.hasFileExtension ("adg") ? 58 : sound ? 46 : 27), h, Justification::centredLeft);
+    if (sound)
+    {
+        const bool on = starred.count (f.getFullPathName()) != 0;
+        Path p;
+        p.addStar ({ (float) w - 13, (float) h / 2 }, 5, 2.6f, 6.0f);
+        g.setColour (on ? look::warn : look::faint.withAlpha (chosen ? 1.0f : 0.45f));
+        if (on)     g.fillPath (p);
+        else        g.strokePath (p, PathStrokeType (1));
+    }
     if (f.hasFileExtension ("adg"))
     {
         g.setColour (look::faint);
@@ -217,6 +275,8 @@ void PadBrowser::listBoxItemClicked (int row, const MouseEvent& e)
     if (! isPositiveAndBelow (row, files.size()))
         return;
     const auto f = files[row];
+    if (! e.mods.isPopupMenu() && Session::isSound (f) && e.x > list.getVisibleRowWidth() - 24)
+        return star (f);
     if (e.mods.isPopupMenu())
     {
         PopupMenu m;
@@ -225,6 +285,8 @@ void PadBrowser::listBoxItemClicked (int row, const MouseEvent& e)
             m.addItem ("Load in place of these pads", [this, f] { if (onPreset) onPreset (f); });
             m.addSeparator();
         }
+        if (Session::isSound (f))
+            m.addItem ("Favourite", true, starred.count (f.getFullPathName()) != 0, [this, f] { star (f); });
         m.addItem ("Show in the file manager", [f] { f.revealToUser(); });
         if (Session::isRack (f) && f.getParentDirectory() == session.rackFolder())
             m.addItem ("Move to the recycle bin", [this, f] { f.moveToTrash(); refresh(); });
@@ -250,6 +312,9 @@ void PadBrowser::listBoxItemDoubleClicked (int row, const MouseEvent&)
 var PadBrowser::getDragSourceDescription (const SparseSet<int>& rows)
 {
     StringArray all;
+    // Shift adds a layer, so here it does not mean all the sounds since the last click
+    if (const int row = list.getRowContainingPosition (10, list.getMouseXYRelative().y); ModifierKeys::currentModifiers.isShiftDown() && isPositiveAndBelow (row, files.size()))
+        return Session::isSound (files[row]) ? var (carriedAs + files[row].getFullPathName()) : var();
     for (int i = 0; i < rows.size(); ++i)
         if (const auto f = files[rows[i]]; Session::isSound (f) || Session::isRack (f))
             all.add (f.getFullPathName());

@@ -27,6 +27,25 @@ void setInputInside (Component& window, bool on)
    #endif
 }
 
+bool stayAbove (Component& window, Component& main)
+{
+   #if JUCE_WINDOWS
+    auto* peer = window.getPeer();
+    auto* below = main.getTopLevelComponent()->getPeer();
+    if (peer == nullptr || below == nullptr)
+        return false;
+    const auto h = static_cast<HWND> (peer->getNativeHandle()), owner = static_cast<HWND> (below->getNativeHandle());
+    if (h == owner)
+        return false;
+    if (reinterpret_cast<HWND> (GetWindowLongPtr (h, GWLP_HWNDPARENT)) != owner)        // for a window of its own this is its owner
+        SetWindowLongPtr (h, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR> (owner));
+    return true;
+   #else
+    ignoreUnused (window, main);
+    return false;
+   #endif
+}
+
 #if JUCE_WINDOWS
 //==============================================================================
 /** Between the points of JUCE and those of Windows. It goes through the window itself: where the screens have different scales,

@@ -81,7 +81,8 @@ static String nextPlaylistName (const Document& d, const Entity& track)
 {
     // "Vox.01", "Vox.02", ... numbers are not used twice while they exist
     const auto lists = d.playlistsOf (track.id);
-    for (int n = (int) lists.size() + 1;; ++n)
+    const bool pad = track.str ("kind") == "midi" && holdsAudio (track);          // the live one does not count
+    for (int n = juce::jmax (1, (int) lists.size() + (pad ? 0 : 1));; ++n)
     {
         const auto name = track.str ("name") + "." + String (n).paddedLeft ('0', 2);
         if (std::none_of (lists.begin(), lists.end(), [&] (auto* p) { return p->str ("name") == name; }))
@@ -110,10 +111,22 @@ static Changes putAway (const Document& d, const String& trackId, const String& 
     return out;
 }
 
+Changes livePlaylist (const Document& d, const String& padId)
+{
+    auto* t = d.find (padId);
+    if (t == nullptr || t->str ("kind") != "midi" || ! holdsAudio (*t))
+        return {};
+    for (auto* p : d.playlistsOf (padId))
+        if (p->flag ("live"))
+            return {};
+    // the same one whoever makes it
+    return { Change::add (padId.substring (0, 58) + "-live", "playlist", { { "parent", padId }, { "name", "LIVE" }, { "live", true }, { "order", -1 } }) };
+}
+
 Changes newPlaylist (const Document& d, const String& trackId)
 {
     auto* t = d.find (trackId);
-    if (t != nullptr && t->str ("kind") == "midi")
+    if (t != nullptr && t->str ("kind") == "midi" && ! holdsAudio (*t))
     {
         Changes out;
         auto now = d;
@@ -126,13 +139,18 @@ Changes newPlaylist (const Document& d, const String& trackId)
         also ({ Change::set (trackId, { { "playlist", id } }) });
         return out;
     }
-    if (t == nullptr || t->str ("kind") != "audio")
+    if (t == nullptr || ! holdsAudio (*t))
         return {};
 
     const auto id = newId();
-    return { Change::add (id, "playlist", { { "parent", trackId }, { "name", nextPlaylistName (d, *t) },
-                                            { "order", nextOrder (d.playlistsOf (trackId)) } }),
-             Change::set (trackId, { { "playlist", id } }) };
+    auto now = d;
+    auto live = livePlaylist (d, trackId);
+    now.apply ({ "scratch", {}, live });
+    Changes out { Change::add (id, "playlist", { { "parent", trackId }, { "name", nextPlaylistName (now, *t) },
+                                                 { "order", nextOrder (now.playlistsOf (trackId)) } }),
+                  Change::set (trackId, { { "playlist", id } }) };
+    append (out, std::move (live));
+    return out;
 }
 
 Change addPlaylist (const Document& d, const String& trackId, const String& id)
@@ -145,7 +163,7 @@ Changes duplicatePlaylist (const Document& d, const String& trackId)
 {
     auto* source = d.activePlaylist (trackId);
     auto out = newPlaylist (d, trackId);
-    if (auto* t = d.find (trackId); t != nullptr && t->str ("kind") == "midi")
+    if (auto* t = d.find (trackId); t != nullptr && ! holdsAudio (*t))
         for (auto* c : d.childrenOfType (trackId, "midi"))
             append (out, pasteInto (copyClip (d, c->id), trackId, c->num ("start")));
     if (source == nullptr || out.empty())
@@ -163,11 +181,11 @@ Changes duplicatePlaylist (const Document& d, const String& trackId)
 Changes deletePlaylist (const Document& d, const String& playlistId)
 {
     auto* p = d.find (playlistId);
-    if (p == nullptr || p->type != "playlist" || d.playlistsOf (p->parent()).size() < 2)
+    if (p == nullptr || p->type != "playlist" || d.playlistsOf (p->parent()).size() < 2 || p->flag ("live"))
         return {};
 
     Changes out;
-    if (d.find (p->parent())->str ("kind") == "midi" && d.heardPlaylist (p->parent()) == p)
+    if (! holdsAudio (*d.find (p->parent())) && d.heardPlaylist (p->parent()) == p)
     {
         for (auto* c : d.childrenOfType (p->parent(), "midi"))
             out.push_back (Change::del (c->id));
@@ -197,7 +215,7 @@ Changes activatePlaylist (const Document& d, const String& playlistId)
     auto* p = d.find (playlistId);
     if (p == nullptr || p->type != "playlist" || d.heardPlaylist (p->parent()) == p)
         return {};
-    if (d.find (p->parent())->str ("kind") == "midi")
+    if (! holdsAudio (*d.find (p->parent())))
     {
         auto out = putAway (d, p->parent(), d.heardPlaylist (p->parent())->id);
         for (auto* c : d.childrenOf (playlistId))
@@ -249,10 +267,6 @@ Changes addTake (const Document& d, const String& trackId, const String& file, d
 
 Changes addTakes (const Document& d, const String& trackId, const String& file, double source, const std::vector<Take>& takes)
 {
-    auto* active = d.activePlaylist (trackId);
-    if (active == nullptr)
-        return {};
-
     Changes out;
     auto scratch = d;
     const auto also = [&] (Changes c)
@@ -260,6 +274,14 @@ Changes addTakes (const Document& d, const String& trackId, const String& file, 
         scratch.apply ({ "take", {}, c });
         append (out, std::move (c));
     };
+    auto* active = d.activePlaylist (trackId);
+    if (auto* t = d.find (trackId); t != nullptr && holdsAudio (*t) && t->str ("kind") == "midi" && (active == nullptr || active->flag ("live")))
+    {
+        also (newPlaylist (scratch, trackId));          // a pad that was only played so far
+        active = scratch.activePlaylist (trackId);
+    }
+    if (active == nullptr)
+        return {};
 
     std::vector<Span> placed;           // in the playlist that is active now
     bool fresh = false;                 // it was made here, so it may be changed
@@ -297,8 +319,8 @@ Changes addTakes (const Document& d, const String& trackId, const String& file, 
 Changes mergeTakes (const Document& d, const String& trackId, const String& file, double source, const std::vector<Take>& takes)
 {
     auto* active = d.activePlaylist (trackId);
-    if (active == nullptr)
-        return {};
+    if (active == nullptr || active->flag ("live") || d.find (trackId)->str ("kind") == "midi")
+        return addTakes (d, trackId, file, source, takes);
 
     Changes out;
     auto scratch = d;
@@ -497,7 +519,7 @@ Changes copyRangeToActive (const Document& d, const String& sourceId, Span range
     if (source == nullptr || source->type != "playlist" || range.length() < shortest)
         return {};
 
-    if (d.find (source->parent())->str ("kind") == "midi")
+    if (! holdsAudio (*d.find (source->parent())))
     {
         if (d.heardPlaylist (source->parent()) == source)
             return {};
@@ -509,7 +531,7 @@ Changes copyRangeToActive (const Document& d, const String& sourceId, Span range
         return out;
     }
     auto* target = d.activePlaylist (source->parent());
-    if (target == nullptr || target == source)
+    if (target == nullptr || target == source || target->flag ("live"))
         return {};
 
     auto out = clearRange (d, target->id, range);
@@ -1145,7 +1167,7 @@ static std::vector<String> cutOut (Document& scratch, Changes& done, const Strin
 
 Changes clearLane (const Document& d, const String& lane, Span range)
 {
-    if (auto* e = d.find (lane); e == nullptr || (e->type == "playlist" && d.find (e->parent())->str ("kind") == "audio"))
+    if (auto* e = d.find (lane); e == nullptr || (e->type == "playlist" && holdsAudio (*d.find (e->parent()))))
         return e == nullptr ? Changes() : clearRange (d, lane, range);
 
     Changes out;

@@ -43,8 +43,6 @@ private:
     look::Choice bits { { "16 BIT", "24 BIT", "32 FLOAT" }, "24 for further work, 16 for a CD. 32 float cannot clip" };
     look::Choice kbps { { "128", "192", "256", "320" }, "Size and quality of the MP3, in kbit/s" };
     look::Button more { "MORE", look::lit };
-    look::Choice level { { "AS IT IS", "PEAK", "LOUDNESS" }, "Peak: the loudest place gets this level. Loudness: as loud as the services want it, without limiting" };
-    juce::Label target;
     look::Choice tail { { "CUT", "LET IT RING" }, "Whether echoes and reverb are heard to the end after the last bar" };
     look::Choice dither { { "OFF", "ON" }, "A little noise that hides the rounding to 16 bit" };
     look::Choice channels { { "STEREO", "MONO" } };
@@ -53,7 +51,6 @@ private:
     look::Button go { "RENDER", look::lit }, cancel { "CANCEL" }, show { "SHOW THE FILES" };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::File folder;
-    double peakTarget = -1, loudnessTarget = -14;
     juce::String problem;
     std::vector<nd::RenderJob::Outcome> outcomes;
 

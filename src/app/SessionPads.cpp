@@ -6,7 +6,7 @@
 using namespace juce;
 using namespace nd;
 
-/** NeuroRack: presets, and the racks of Ableton Live. */
+/** Racks: presets, and the racks of Ableton Live. */
 
 bool Session::isRack (const File& f)            { return f.hasFileExtension ("adg") || f.hasFileExtension (rackFile::extension); }
 
@@ -78,7 +78,7 @@ void Session::shareUnpacked (std::shared_ptr<StoredProject> from, std::shared_pt
             // a name that says something, instead of a long number
             auto title = f;
             for (auto& [id, e] : from->doc.all())
-                if (e.type == "insert" && e.str ("sample") == n)
+                if ((e.type == "insert" || e.type == "layer") && e.str ("sample") == n)
                     if (auto* pad = from->doc.find (e.parent()))
                     {
                         const auto better = folder->getChildFile (String (sounds.size())).getChildFile (File::createLegalFileName (pad->str ("name")) + f.getFileExtension());

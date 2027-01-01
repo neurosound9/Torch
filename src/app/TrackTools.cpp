@@ -41,7 +41,7 @@ String tracks::nameOf (const Session& s, const String& id)
 void tracks::addNewTo (PopupMenu& m, Session& s)
 {
     m.addSectionHeader ("NEW TRACK");
-    for (auto& [kind, text] : { std::pair ("audio", "Audio track"), std::pair ("midi", "MIDI track"), std::pair ("pads", "NeuroRack"), std::pair ("aux", "Aux track") })
+    for (auto& [kind, text] : { std::pair ("audio", "Audio track"), std::pair ("midi", "MIDI track"), std::pair ("pads", "Rack track"), std::pair ("aux", "Aux track") })
         m.addItem (text, [&s, k = String (kind)] { add (s, k); });
     m.addItem ("Remote track", [&s] { s.addRemote(); });
     m.addItem ("Folder", [&s] { putInFolder (s, {}); });
@@ -104,7 +104,7 @@ public:
 
 private:
     Session& session;
-    look::Choice kind { { "AUDIO", "MIDI", "AUX", "NEURORACK" }, "What kind of track" }, width { { "MONO", "STEREO" }, "What they record from: one input of the sound card, or two" };
+    look::Choice kind { { "AUDIO", "MIDI", "AUX", "RACK" }, "What kind of track" }, width { { "MONO", "STEREO" }, "What they record from: one input of the sound card, or two" };
     look::Button less { "-", look::text, "One less" }, more { "+", look::text, "One more" }, make { "CREATE", look::lit, "All of them, below the selected track" };
     Label number;
     int count = 0;
@@ -205,7 +205,7 @@ String tracks::addSeveral (Session& s, const String& kind, int wanted, bool ster
         auto scratch = d;
         for (int i = 0; i < wanted; ++i)
         {
-            const auto name = (kind == "midi" ? "MIDI " : kind == "aux" ? "Aux " : kind == "pads" ? "NeuroRack " : "Audio ") + String (++count);
+            const auto name = (kind == "midi" ? "MIDI " : kind == "aux" ? "Aux " : kind == "pads" ? "Rack " : "Audio ") + String (++count);
             ids.push_back ({});
             const auto one = edits::addTrack (scratch, kind, name, &ids.back());
             scratch.apply ({ "scratch", {}, one });
@@ -486,12 +486,78 @@ String tracks::inputText (const Session& s, const String& id)
     auto* t = s.doc().find (id);
     if (const auto* there = s.theirInput (id))
         return there->person.toUpperCase() + ": " + there->name;
+    if (s.isParallel (id, false) && t != nullptr && t->str ("kind") == "midi")
+    {
+        const auto all = s.portsOf (id, false);
+        if (all.size() != 1)
+            return all.empty() ? String ("NO IN") : "MIDI x" + String ((int) all.size());
+        return s.setup.nameOf (all.front().device) + " " + Session::channelsText (all.front());
+    }
     const auto in = s.inputOf (id);
     if (in.id.isEmpty() && in.name.isNotEmpty())
         return "NOT HERE: " + in.name;
     const auto from = in.name;
     const auto channel = t != nullptr && t->str ("kind") == "midi" && s.inputChannel (id) > 0 ? " " + String (s.inputChannel (id)) : String();
     return from.isEmpty() ? String ("NO IN") : (from == "ALL MIDI" ? String ("MIDI") : from == "Computer keyboard" ? String ("KEYS") : from) + channel;
+}
+
+/** The tick at the top of the menus for MIDI IN and MIDI OUT. */
+void tracks::addParallelTo (PopupMenu& m, Session& s, const String& id, bool out, Component* below, std::function<void()> before)
+{
+    const bool on = s.isParallel (id, out);
+    m.addItem ("Add parallel", true, on, [&s, id, out, on, safe = Component::SafePointer<Component> (below), before]
+    {
+        if (before)
+            before();
+        s.setParallel (id, out, ! on);
+        if (! on)
+            showPorts (s, id, out, safe.getComponent());
+    });
+    m.addSeparator();
+}
+
+/** Several devices, each with its channels. The menu comes back after each click, until somebody clicks beside it. */
+void tracks::showPorts (Session& s, const String& id, bool out, Component* below)
+{
+    PopupMenu m;
+    addParallelTo (m, s, id, out, below);
+    const auto ports = s.portsOf (id, out);
+    const auto again = [safe = Component::SafePointer<Component> (below), &s, id, out] { showPorts (s, id, out, safe.getComponent()); };
+    m.addItem ("None", true, ports.empty(), [&s, id, out]
+    {
+        if (out)    s.setMidiTarget (id, {});
+        else        s.setNoInput (id);
+    });
+    std::vector<std::pair<String, String>> devices;
+    if (out)
+        for (auto& d : s.engine().getMidiDevices (true))
+            devices.emplace_back (d.id, d.name);
+    else
+        for (auto& i : s.inputs())
+            if (i.midi)
+                devices.emplace_back (i.id, i.name);
+    for (auto& p : ports)
+        if (std::none_of (devices.begin(), devices.end(), [&] (auto& d) { return d.first == p.device; }))
+            devices.emplace_back (p.device, s.setup.nameOf (p.device) + " (not here)");
+    for (auto& [device, name] : devices)
+    {
+        const auto p = std::find_if (ports.begin(), ports.end(), [&d = device] (auto& x) { return x.device == d; });
+        const bool on = p != ports.end();
+        if (device == EngineBridge::computerKeys)
+        {
+            m.addItem (name, true, on, [&s, id, out, device = device, again] { s.togglePort (id, out, device, 0); again(); });
+            continue;
+        }
+        PopupMenu channels;
+        for (int c = 0; c <= 16; ++c)
+            channels.addItem (c == 0 ? String ("All channels") : "Channel " + String (c), true, on && (p->channels == 0 ? c == 0 : c > 0 && ((p->channels >> (c - 1)) & 1) != 0),
+                              [&s, id, out, device = device, c, again] { s.togglePort (id, out, device, c); again(); });
+        // a click on the name marks the device with all its channels
+        m.addSubMenu (name + (on ? "   " + Session::channelsText (*p) : String()), channels, true, nullptr, on, 0);
+    }
+    if (devices.empty())
+        m.addItem (out ? "No MIDI output on this computer" : "No MIDI device", false, false, nullptr);
+    m.showMenuAsync (below != nullptr ? PopupMenu::Options().withTargetComponent (*below) : touch::menuHere());
 }
 
 void tracks::showInputs (Session& s, const String& id, Component& below)
@@ -503,9 +569,16 @@ void tracks::showInputs (Session& s, const String& id, Component& below)
     for (auto& o : s.client().getOthers())
         s.askInputsOf (o.id);
     PopupMenu m;
-    const bool midi = t->str ("kind") == "midi";
+    const bool midi = t->str ("kind") == "midi" && ! s.recordsInput (id);
+    if (midi && s.isParallel (id, false))
+        return showPorts (s, id, false, &below);
     const auto current = s.inputOf (id);
     const auto* there = s.theirInput (id);
+    if (midi)
+    {
+        addParallelTo (m, s, id, false, &below);
+        m.addItem ("None", true, there == nullptr && current.id.isEmpty() && current.name.isEmpty(), [&s, id] { s.setNoInput (id); });
+    }
     if (! s.client().getOthers().empty())
         m.addSectionHeader (midi ? "MY DEVICES" : "MY SOUND CARD");
     const auto now = s.inputChannel (id);
@@ -1009,6 +1082,9 @@ void RoutingSlots::showMidi()
 {
     PopupMenu m;
     m.addSectionHeader ("MIDI OUT, ONLY HERE");
+    if (session.isParallel (trackId, true))
+        return tracks::showPorts (session, trackId, true, &midi);
+    tracks::addParallelTo (m, session, trackId, true, &midi, [this] { create(); });
     const auto now = session.midiTargetOf (trackId);
     m.addItem ("None", true, now.device.isEmpty(), [this] { session.setMidiTarget (trackId, {}); });
     StringArray names;
@@ -1241,7 +1317,7 @@ void CommentBox::store()
 namespace
 {
 struct TrackKind { const char* kind; const char* words; };
-constexpr TrackKind trackKinds[] { { "audio", "Audio track" }, { "midi", "MIDI track" }, { "pads", "NeuroRack" }, { "aux", "Aux track" }, { "remote", "Remote track" }, { "folder", "Folder" } };
+constexpr TrackKind trackKinds[] { { "audio", "Audio track" }, { "midi", "MIDI track" }, { "pads", "Rack track" }, { "aux", "Aux track" }, { "remote", "Remote track" }, { "folder", "Folder" } };
 
 /** A small picture of what a track is, 11 by 11: a wave, keys, an arrow into a bus, headphones, a folder. */
 Path kindPath (const String& kind)

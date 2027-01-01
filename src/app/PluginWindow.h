@@ -8,7 +8,7 @@ class PluginWindow : public juce::DocumentWindow, private juce::ChangeListener, 
 {
 public:
     /** Only for inserts that session.engine().pluginFor() knows. */
-    PluginWindow (Session&, juce::String insertId, std::function<void()> onClose);
+    PluginWindow (Session&, juce::String insertId, juce::Component& main, std::function<void()> onClose);
     /** Appears without taking the keyboard from where somebody types: another person has opened it. */
     void showQuietly();
     ~PluginWindow() override;
@@ -20,6 +20,7 @@ private:
     std::unique_ptr<Mice> mice;
     Session& session;
     const juce::String insertId;
+    const juce::Component::SafePointer<juce::Component> main;
     const std::function<void()> onClose;
     juce::String turnGesture;               ///< of knobs whose effect on the state has not been looked at yet
     juce::String gesture;                   ///< everything in one go is one undo step

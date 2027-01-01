@@ -64,6 +64,38 @@ const Entity* instrumentOf (const Document& d, const String& padId)
     return nullptr;
 }
 
+const Entity* hostOf (const Document& d, const String& padId)
+{
+    auto* pad = d.find (padId);
+    if (pad == nullptr || pad->str ("from").isEmpty() || pad->str ("from") == padId)
+        return nullptr;
+    auto* host = d.find (pad->str ("from"));
+    auto* rack = rackOf (d, padId);
+    return host != nullptr && rack != nullptr && rackOf (d, host->id) == rack && host->str ("from").isEmpty() ? host : nullptr;
+}
+
+std::vector<const Entity*> linkedTo (const Document& d, const String& padId)
+{
+    std::vector<const Entity*> out;
+    if (auto* rack = rackOf (d, padId))
+        for (auto* p : all (d, rack->id))
+            if (p->str ("from") == padId && hostOf (d, p->id) != nullptr)
+                out.push_back (p);
+    return out;
+}
+
+std::vector<const Entity*> layersOf (const Document& d, const String& padId)
+{
+    auto* i = instrumentOf (d, padId);
+    if (i == nullptr || i->str ("effect") != sampler)
+        return {};
+    std::vector<const Entity*> out { i };
+    for (auto* l : d.childrenOfType (i->id, "layer"))
+        if ((int) out.size() < mostLayers)
+            out.push_back (l);
+    return out;
+}
+
 std::vector<const Entity*> chokedBy (const Document& d, const Entity& pad)
 {
     std::vector<const Entity*> out;
@@ -75,14 +107,14 @@ std::vector<const Entity*> chokedBy (const Document& d, const Entity& pad)
     return out;
 }
 
-std::vector<juce::MidiMessage> forPad (int note, int key, bool choked, const juce::MidiMessage& m)
+std::vector<juce::MidiMessage> forPad (const std::map<int, int>& keys, bool choked, const juce::MidiMessage& m)
 {
     if (! m.isNoteOnOrOff() && ! m.isAftertouch())
         return { m };                       // pedals, wheels and the like are for all of them
-    if (m.getNoteNumber() == note)
+    if (const auto i = keys.find (m.getNoteNumber()); i != keys.end())
     {
         auto mine = m;
-        mine.setNoteNumber (key);
+        mine.setNoteNumber (i->second);
         return { mine };
     }
     if (m.isNoteOn() && choked)
@@ -147,15 +179,152 @@ Changes setSample (const Document& d, const String& padId, const String& file, c
         insert = i->id;
     else
         s.add (addInsert (d, padId, sampler, &insert));
-    Props p { { "sample", file } };
-    // another sound begins and ends somewhere else
-    if (auto* now = s.now.find (insert); now != nullptr && now->str ("sample").isNotEmpty())
-        if (auto* e = Effect::find (sampler))
-            for (auto k : { SamplerKnob::start, SamplerKnob::end })
-                p["p" + String (k)] = e->knobs[(size_t) k].toProportion (e->knobs[(size_t) k].initial);
-    s.add ({ Change::set (insert, p) });
+    for (auto* l : s.now.childrenOfType (insert, "layer"))
+        s.add ({ Change::del (l->id) });
+    s.add (setLayerSound (s.now, insert, file, soundName));
     if (soundName.isNotEmpty())
         s.add ({ Change::set (padId, { { "name", soundName } }) });
+    return s.all;
+}
+
+Changes setLayerSound (const Document& d, const String& layer, const String& file, const String& soundName)
+{
+    auto* e = d.find (layer);
+    if (e == nullptr || (e->type != "layer" && (e->type != "insert" || e->str ("effect") != sampler)))
+        return {};
+    Props p { { "sample", file }, { "title", soundName }, { "loopTempo", 0 } };
+    // another sound begins and ends somewhere else
+    if (e->str ("sample").isNotEmpty())
+        for (auto k : { SamplerKnob::start, SamplerKnob::end })
+        {
+            auto& knob = Effect::find (sampler)->knobs[(size_t) k];
+            p["p" + String (k)] = knob.toProportion (knob.initial);
+        }
+    return { Change::set (layer, p) };
+}
+
+Changes addLayer (const Document& d, const String& padId, const String& file, const String& soundName)
+{
+    const auto layers = layersOf (d, padId);
+    if (layers.empty() || layers.front()->str ("sample").isEmpty())
+        return setSample (d, padId, file, soundName);
+    if ((int) layers.size() >= mostLayers)
+        return {};
+    return { Change::add (newId(), "layer", { { "parent", layers.front()->id }, { "sample", file }, { "title", soundName }, { "order", layers.back()->type == "layer" ? layers.back()->num ("order") + 1 : 0.0 },
+                                              { "p0", Effect::find (sampler)->knobs[0].toProportion (0) } }) };
+}
+
+Changes clipOnPad (const Document& d, const String& rackId, int note, const String& clipId, double seconds, bool more, const String& layer)
+{
+    auto* c = d.find (clipId);
+    if (c == nullptr || c->type != "audio" || seconds <= 0)
+        return {};
+    const auto file = c->str ("file");
+    auto name = c->str ("name");
+    if (name.isEmpty())
+        name = "Clip";
+    Steps s { d, {} };
+    auto to = layer;
+    if (to.isNotEmpty())
+        s.add (setLayerSound (s.now, to, file, name));
+    else
+    {
+        String pad;
+        if (const auto there = pads::of (d, rackId); there.count (note) != 0)
+            pad = there.at (note)->id;
+        else
+            s.add (addPad (s.now, rackId, note, name, &pad));
+        if (pad.isEmpty())
+            return {};
+        const auto before = layersOf (s.now, pad).size();
+        s.add (more ? addLayer (s.now, pad, file, name) : setSample (s.now, pad, file, name));
+        const auto now = layersOf (s.now, pad);
+        if (now.empty() || (more && before > 0 && now.size() == before && before >= (size_t) mostLayers))
+            return {};
+        to = more ? now.back()->id : now.front()->id;
+    }
+    const auto& knobs = Effect::find (sampler)->knobs;
+    const auto at = [&] (int k, double time) { return std::pair ("p" + String (k), juce::var (knobs[(size_t) k].toProportion (juce::jlimit (0.0, 100.0, time / seconds * 100)))); };
+    s.add ({ Change::set (to, { at (SamplerKnob::start, c->num ("offset")), at (SamplerKnob::end, c->num ("offset") + c->num ("length")) }) });
+    return s.all;
+}
+
+Changes deleteLayer (const Document& d, const String& layer)
+{
+    auto* e = d.find (layer);
+    if (e == nullptr)
+        return {};
+    if (e->type == "layer")
+        return { Change::del (layer) };
+    const auto others = d.childrenOfType (layer, "layer");
+    if (e->type != "insert" || others.empty())
+        return {};
+    // the next one becomes the first
+    auto p = others.front()->props;
+    p.erase ("parent");
+    p.erase ("order");
+    return { Change::set (layer, p), Change::del (others.front()->id) };
+}
+
+Changes linkPads (const Document& d, const std::vector<String>& padIds, const String& wanted)
+{
+    Steps s { d, {} };
+    if (wanted.isEmpty())
+    {
+        for (auto& id : padIds)
+            if (auto* p = d.find (id); p != nullptr && p->str ("from").isNotEmpty())
+                s.add ({ Change::set (id, { { "from", "" }, { "padKey", 60 } }) });
+        return s.all;
+    }
+    auto* host = d.find (wanted);
+    if (host != nullptr && hostOf (d, wanted) != nullptr)
+        host = hostOf (d, wanted);
+    auto* rack = host != nullptr ? rackOf (d, host->id) : nullptr;
+    if (rack == nullptr)
+        return {};
+    const auto hostId = host->id;
+    for (auto& id : padIds)
+    {
+        auto* pad = d.find (id);
+        if (id == hostId || pad == nullptr || rackOf (d, id) != rack || pad->str ("from") == hostId)
+            continue;
+        // those that played on this one come along
+        for (auto* p : linkedTo (s.now, id))
+            s.add ({ Change::set (p->id, { { "from", hostId } }) });
+        for (auto* i : s.now.insertsOf (id))
+            s.add ({ Change::del (i->id) });
+        Props p { { "from", hostId }, { "catch", false } };
+        // as far from the other one as the pads are, until somebody chooses another
+        if (juce::roundToInt (pad->num ("padKey")) == 60)
+            p["padKey"] = juce::jlimit (0, 127, juce::roundToInt (host->num ("padKey")) + noteOf (*pad) - noteOf (*host));
+        s.add ({ Change::set (id, p) });
+    }
+    return s.all;
+}
+
+Changes clipOfHits (const Document& d, const String& rackId, double beat, const std::vector<PadHit>& hits, const String& name, double length)
+{
+    auto* rack = d.find (rackId);
+    if (rack == nullptr || ! routing::isRack (*rack) || hits.empty())
+        return {};
+    const auto from = beatsToSeconds (d, beat);
+    const auto beats = [&] (double seconds) { return secondsToBeats (d, from + seconds) - beat; };
+    const auto whole = juce::jmax (0.0625, beats (length));
+    Steps s { d, {} };
+    s.add (clearLane (d, rackId, { from, beatsToSeconds (d, beat + whole) }));
+    const auto clip = newId();
+    s.add ({ Change::add (clip, "midi", { { "parent", rackId }, { "name", name }, { "start", beat }, { "length", whole } }) });
+    Changes notes;
+    for (auto& h : hits)
+    {
+        PlayedNote n;
+        n.pitch = h.note;
+        n.start = beats (h.start);
+        n.length = juce::jmax (0.02, beats (h.start + h.length) - n.start);
+        n.velocity = h.velocity;
+        notes.push_back (addNote (clip, n));
+    }
+    s.add (notes);
     return s.all;
 }
 

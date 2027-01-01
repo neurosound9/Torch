@@ -22,7 +22,7 @@ const juce::StringArray& guide()
         "Sends, reverb bus, aux: SENDS in the mixer. The output of a track is the button with MASTER on it",
         "Routing matrix, MIDI in and out of all tracks, OSC lines: VIEW > Routing",
         "Sidechain, a kick that ducks the bass: the SIDECHAIN button in the window of the compressor, for plugins that have such an input",
-        "NeuroRack, drum rack, drum pads, sampler: TRACK > New NeuroRack; its PADS button opens the pads, drop sounds on them, right-click a pad to slice its sound; presets are on the left",
+        "Rack (until 0.36.1 NeuroRack), drum rack, drum pads, sampler: TRACK > New Rack track; its PADS button opens the pads, drop sounds on them, right-click a pad to slice its sound; presets are on the left",
         "Several new tracks at once: TRACK > Several new tracks...",
         "Delay of the plugins in samples: DELAY in the mixer, shown with the mixer's VIEW",
         "Automation: the A button on a track shows its lines; draw them with the pencil",

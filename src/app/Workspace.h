@@ -58,7 +58,7 @@ private:
     /** Whether the MIDI editor has taken the command, because one is working in it. */
     bool forNotes (MidiEditor::Do);
     std::unique_ptr<Mixer> mixer;                       ///< below the tracks, or in the window
-    std::unique_ptr<juce::DocumentWindow> mixerWindow, audioWindow, midiDevicesWindow, touchDesignerWindow, checkWindow, padsWindow, keysWindow, aboutWindow, matrixWindow, mediaWindow;
+    std::unique_ptr<juce::DocumentWindow> mixerWindow, audioWindow, midiDevicesWindow, touchDesignerWindow, checkWindow, padsWindow, pluginsWindow, keysWindow, aboutWindow, matrixWindow, mediaWindow;
     void showMatrix();
     void showMedia();
     int mixerHeight = 330, mixerLowest = 0, mixerExtra = 0;
@@ -224,6 +224,7 @@ private:
     void showMidiSettings();
     void showTouchDesigner();
     void showPads (const juce::String& rackId);
+    void showPlugins();
     void showConnectionCheck();
     void takeOverFrom (std::shared_ptr<nd::StoredProject>);
     void showPlugin (const juce::String& insertId);

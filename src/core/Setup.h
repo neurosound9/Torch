@@ -14,6 +14,11 @@ struct Setup
     std::map<juce::String, juce::String> inputs, outputs;       ///< by track: the ids of the ports
     std::map<juce::String, int> channels;                       ///< of MIDI inputs, 0: all
     std::map<juce::String, Midi> midi;                          ///< MIDI outputs
+    /** Several MIDI devices on one track, each with channels of its own: bit 0 for the first one, 0 for all. A track that is in here has
+        "parallel" ticked, and then the three maps above say nothing for it. */
+    struct Port { juce::String device; int channels = 0; bool operator== (const Port&) const = default; };
+    std::map<juce::String, std::vector<Port>> parallelIn, parallelOut;
+    static constexpr const char* noInput = "none";              ///< in "inputs": no keyboard plays this track
     std::map<juce::String, std::set<juce::String>> routes;      ///< by remote track
     std::set<juce::String> monitored, solo;
     juce::String osc;                                           ///< the lines for its controls, see OscRow

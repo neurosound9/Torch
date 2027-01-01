@@ -164,16 +164,18 @@ private:
     }
 };
 
-PluginWindow::PluginWindow (Session& s, String id, std::function<void()> close)
+PluginWindow::PluginWindow (Session& s, String id, Component& m, std::function<void()> close)
     : DocumentWindow (effectName (s.doc().find (id)->str ("effect")), look::background, closeButton | minimiseButton),
-      session (s), insertId (std::move (id)), onClose (std::move (close))
+      session (s), insertId (std::move (id)), main (&m), onClose (std::move (close))
 {
     auto* plugin = session.engine().pluginFor (insertId);
     AudioProcessorEditor* editor = plugin->createEditorIfNeeded();
     if (editor == nullptr)
         editor = new GenericAudioProcessorEditor (*plugin);
 
+   #if ! JUCE_WINDOWS
     setAlwaysOnTop (true);
+   #endif
     setUsingNativeTitleBar (true);
     auto* content = new Content (session, insertId, editor);
     setContentOwned (content, true);
@@ -219,7 +221,11 @@ void PluginWindow::closeButtonPressed()
 
 void PluginWindow::timerCallback()
 {
-   #if ! JUCE_LINUX     // there it would open the window anew, and the plugin would lose its place in it
+   #if JUCE_WINDOWS
+    // above the tracks, but not above the other windows of TORCH and not above other programs. Again and again, as the system window can be a new one
+    if (main != nullptr)
+        stayAbove (*this, *main);
+   #elif ! JUCE_LINUX     // there it would open the window anew, and the plugin would lose its place in it
     // above the tracks, but not above other programs
     if (const bool front = Process::isForegroundProcess(); front != isAlwaysOnTop())
         setAlwaysOnTop (front);

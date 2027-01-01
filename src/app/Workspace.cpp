@@ -4,6 +4,7 @@
 #include "MediaPanel.h"
 #include "MidiPage.h"
 #include "PadRack.h"
+#include "PluginPage.h"
 #include "CheckPage.h"
 #include "ShowPage.h"
 #include "Workspace.h"
@@ -28,7 +29,9 @@ struct ToolWindow : DocumentWindow
         setResizable (resizable, false);
     }
     void closeButtonPressed() override      { MessageManager::callAsync (onClose); }
+    bool keyPressed (const KeyPress& k) override    { return (onKey && onKey (k)) || DocumentWindow::keyPressed (k); }
     std::function<void()> onClose;
+    std::function<bool (const KeyPress&)> onKey;
 };
 
 /** A line in a menu that says more when the mouse rests on it. */
@@ -55,15 +58,19 @@ struct ToldItem : PopupMenu::CustomComponent, SettableTooltipClient
     look::Tips tips { nullptr, 600 };           // the one of the main window says nothing over a menu
 };
 
-class AboutPage : public Component
+class AboutPage : public Component, private Timer
 {
 public:
-    AboutPage()     { setSize (520, 430); }
+    explicit AboutPage (Session& s) : session (s)
+    {
+        setSize (520, 430);
+        startTimerHz (30);
+    }
     void paint (Graphics& g) override
     {
         auto r = getLocalBounds().reduced (26, 22);
         g.fillAll (look::background);
-        look::drawTorch (g, r.withWidth (84).withHeight (84).withX (r.getRight() - 84).toFloat());
+        look::drawTorch (g, r.withWidth (84).withHeight (84).withX (r.getRight() - 84).toFloat(), 0, burns ? Time::getMillisecondCounterHiRes() / 1000 : 0.0, burns ? 1.0f : 0.0f, burns);
         look::drawLogo (g, r.removeFromTop (46), 26, true);
         r.removeFromTop (6);
         const auto line = [&] (const String& text, float size, Colour colour, int height, bool bold = true)
@@ -95,6 +102,16 @@ public:
         g.setFont (look::font (11, false));
         g.drawFittedText ("GNU GPL v3. Made with JUCE, Tracktion Engine, Opus, OpenH264, Whisper, RNNoise, LAME, iroh, Ableton Link, Space Grotesk, Geist Mono and IBM Plex Mono.",
                           r.removeFromBottom (32), Justification::bottomLeft, 2);
+    }
+
+private:
+    Session& session;
+    bool burns = false;                 ///< as in the header: while somebody else is in the session
+    void timerCallback() override
+    {
+        const bool now = ! session.client().getOthers().empty();
+        if (std::exchange (burns, now) || now)
+            repaint (getLocalBounds().removeFromRight (130).removeFromTop (130));
     }
 };
 
@@ -464,6 +481,7 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     session->place.mixer = mixer != nullptr;
     midiHeight = session->preference ("midiHeight").isNotEmpty() ? session->preference ("midiHeight").getIntValue() : midiHeight;
     session->openPads = [this] (auto& id) { showPads (id); };
+    session->openPluginManager = [this] { showPlugins(); };
     session->openNotes = [this] (std::set<String> clips)
     {
         if (midiEditor == nullptr)
@@ -508,6 +526,7 @@ Workspace::~Workspace()
     midiEditor.reset();
     session->openNotes = nullptr;
     session->openPads = nullptr;
+    session->openPluginManager = nullptr;
     session->askFilesFirst = nullptr;
     session->onUnread = nullptr;
     session->onOpenProject = nullptr;
@@ -526,6 +545,7 @@ Workspace::~Workspace()
     touchDesignerWindow.reset();
     checkWindow.reset();
     padsWindow.reset();
+    pluginsWindow.reset();
     keysWindow.reset();
     aboutWindow.reset();
     matrixWindow.reset();
@@ -838,7 +858,7 @@ void Workspace::showPlugin (const String& id)
 
 void Workspace::openPluginWindow (const String& id, bool quietly)
 {
-    auto w = std::make_unique<PluginWindow> (*session, id, [safe = SafePointer<Workspace> (this), id]
+    auto w = std::make_unique<PluginWindow> (*session, id, *this, [safe = SafePointer<Workspace> (this), id]
     {
         if (safe == nullptr)
             return;
@@ -1080,20 +1100,45 @@ void Workspace::showTouchDesigner()
     window->setVisible (true);
 }
 
+void Workspace::showPlugins()
+{
+    if (pluginsWindow != nullptr)
+        return pluginsWindow->toFront (true);
+    pluginsWindow = std::make_unique<ToolWindow> ("TORCH: Plugin manager", new PluginPage (*session), true,
+                                                  [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->pluginsWindow.reset(); });
+    pluginsWindow->setResizeLimits (PluginPage::smallest.x, PluginPage::smallest.y, 3000, 3000);
+    pluginsWindow->centreAroundComponent (this, pluginsWindow->getWidth(), pluginsWindow->getHeight());
+    look::keepOnScreen (*pluginsWindow);
+    pluginsWindow->setVisible (true);
+}
+
 void Workspace::showPads (const String& rack)
 {
     if (padsWindow != nullptr)
         if (auto* shown = dynamic_cast<PadRack*> (padsWindow->getContentComponent()); shown != nullptr && shown->getRack() == rack)
             return padsWindow->toFront (true);
-    const auto place = padsWindow != nullptr ? std::optional (padsWindow->getPosition()) : std::nullopt;
-    padsWindow = std::make_unique<ToolWindow> ("TORCH: NeuroRack", new PadRack (*session, rack), false,
-                                               [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->padsWindow.reset(); });
-    if (place)
-        padsWindow->setTopLeftPosition (*place);
-    else
+    const auto place = padsWindow != nullptr ? padsWindow->getWindowStateAsString() : session->preference ("padsWindow");
+    auto window = std::make_unique<ToolWindow> ("TORCH: Rack", new PadRack (*session, rack), true,
+                                                [safe = SafePointer<Workspace> (this)]
+                                                {
+                                                    if (safe == nullptr || safe->padsWindow == nullptr)
+                                                        return;
+                                                    safe->session->setPreference ("padsWindow", safe->padsWindow->getWindowStateAsString());
+                                                    safe->padsWindow.reset();
+                                                });
+    window->setResizeLimits (PadRack::smallest.x, PadRack::smallest.y, 4000, 3000);
+    // the shortcuts work here as well
+    window->onKey = [this] (const KeyPress& k)
+    {
+        MessageManager::callAsync ([safe = SafePointer<Workspace> (this), k] { if (safe != nullptr) safe->keyPressed (k); });
+        return true;
+    };
+    padsWindow = std::move (window);
+    if (place.isEmpty() || ! padsWindow->restoreWindowStateFromString (place))
         padsWindow->centreAroundComponent (this, padsWindow->getWidth(), padsWindow->getHeight());
     look::keepOnScreen (*padsWindow);
     padsWindow->setVisible (true);
+    padsWindow->getContentComponent()->grabKeyboardFocus();
 }
 
 void Workspace::showConnectionCheck()
@@ -1632,7 +1677,7 @@ void Workspace::makeCommands()
     commands.menus.push_back ({ "TRACK", {
         item ("New audio track", [&s] { tracks::add (s, "audio"); }, "Ctrl+Shift+N"),
         item ("New MIDI track", [&s] { tracks::add (s, "midi"); }, "Ctrl+Shift+T"),
-        item ("New NeuroRack", [&s] { tracks::add (s, "pads"); }),
+        item ("New Rack track", [&s] { tracks::add (s, "pads"); }),
         item ("New aux track", [&s] { tracks::add (s, "aux"); }),
         item ("Several new tracks...", [&s] { tracks::askForSeveral (s); }),
         item ("New remote track", [&s] { s.addRemote(); }),
@@ -1760,12 +1805,11 @@ void Workspace::makeCommands()
         item ("MIDI mapping", [&s] { s.setMapping (! s.isMapping()); }, "Ctrl+M", [&s] { return s.isMapping(); }),
         item ("Forget all MIDI mappings", [&s] { s.unmapAll(); }, "", {}, [&s] { return s.controls().size() > 0; }),
         line,
-        item ("Look for new plugins", [&s] { s.library().scan(); }, "", {}, [&s] { return ! s.library().isScanning(); }),
-        item ("Scan all plugins again", [&s] { s.library().scan (true); }, "", {}, [&s] { return ! s.library().isScanning(); }),
+        item ("Plugin manager...", [this] { showPlugins(); }),
         line,
         item ("About TORCH", [this]
         {
-            aboutWindow = std::make_unique<ToolWindow> ("TORCH", new AboutPage, false, [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->aboutWindow.reset(); });
+            aboutWindow = std::make_unique<ToolWindow> ("TORCH", new AboutPage (*session), false, [safe = SafePointer<Workspace> (this)] { if (safe != nullptr) safe->aboutWindow.reset(); });
             aboutWindow->centreAroundComponent (this, aboutWindow->getWidth(), aboutWindow->getHeight());
             aboutWindow->setVisible (true);
         }) } });

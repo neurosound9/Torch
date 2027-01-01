@@ -68,6 +68,8 @@ const std::vector<Schema>& schemas()
             { "pad",      K::number, -1, 127, -1 },          // a pad: the note of the rack that it plays
             { "padKey",   K::number, 0, 127, 60 },           // the note that its instrument gets for that
             { "choke",    K::number, 0, 16, 0 },             // pads with the same number cut each other off, 0: none
+            { "from",     K::parentId, 0, 0, 0 },            // a pad: the one whose instrument plays its notes too
+            { "catch",    K::boolean, 0, 0, 0 },             // a pad: its sound is recorded when its rack is
             { "owner",    K::text, 0, 0, 0 },                // remote tracks: who sends what is heard there
             { "master",   K::boolean, 0, 0, 0 },             // their master is in it
             { "quality",  K::boolean, 0, 0, 0 },             // without any loss, but later
@@ -80,9 +82,11 @@ const std::vector<Schema>& schemas()
         // Like in Pro Tools: an audio track holds any number of alternative playlists
         // and plays one of them. On a MIDI track the clips that are heard sit on the track directly, and the playlist
         // that "playlist" names is empty: its clips go back into it when another one is heard.
+        // A pad has playlists with audio like an audio track, and one of them that stays empty: with "live" the pad is only played.
         { "playlist", "track",
           { { "parent",   K::parentId, 0, 0, 0 },
             { "name",     K::text, 0, 0, 0 },
+            { "live",     K::boolean, 0, 0, 0 },
             { "order",    K::number, -1.0e6, 1.0e6, 0 } } },
 
         // Clips start on a beat. Audio lasts seconds and MIDI lasts beats, so audio is
@@ -146,7 +150,7 @@ const std::vector<Schema>& schemas()
             { "pitch",    K::number, 0, 127, 60 },
             { "name",     K::text, 0, 0, 0 } } },
 
-        // An effect or an instrument on a track. The knobs of a built-in effect are p0..p11, from 0 to 1;
+        // An effect or an instrument on a track. The knobs of a built-in effect are p0..p16, from 0 to 1;
         // Effects.h says what they mean. A plugin has "param" children and a file with its complete state.
         { "insert", "track",
           { { "parent",   K::parentId, 0, 0, 0 },
@@ -156,11 +160,29 @@ const std::vector<Schema>& schemas()
             { "p0", K::number, 0, 1, 0 }, { "p1", K::number, 0, 1, 0 }, { "p2", K::number, 0, 1, 0 }, { "p3", K::number, 0, 1, 0 },
             { "p4", K::number, 0, 1, 0 }, { "p5", K::number, 0, 1, 0 }, { "p6", K::number, 0, 1, 0 }, { "p7", K::number, 0, 1, 0 },
             { "p8", K::number, 0, 1, 0 }, { "p9", K::number, 0, 1, 0 }, { "p10", K::number, 0, 1, 0 }, { "p11", K::number, 0, 1, 0 },
+            { "p12", K::number, 0, 1, 0 }, { "p13", K::number, 0, 1, 0 }, { "p14", K::number, 0, 1, 0 }, { "p15", K::number, 0, 1, 0.5 }, { "p16", K::number, 0, 1, 0.5 },
             { "keyFrom",  K::parentId, 0, 0, 0 },           // the track whose sound arrives at its sidechain input
-            { "sample",   K::fileName, 0, 0, 0 },           // what the built-in sampler plays
+            { "sample",   K::fileName, 0, 0, 0 },           // what the built-in sampler plays: its first layer
+            { "title",    K::text, 0, 0, 0 },               // what that sound is called
+            { "loopTempo", K::number, 0, 400, 0 },          // that of the sound, 0: not known. With WARP it follows the song
+            { "layerMute", K::boolean, 0, 0, 0 },           // the first layer alone
+            { "layerSolo", K::boolean, 0, 0, 0 },
+            { "layerPlay", K::number, 0, 2, 0 },            // its layers: 0 together, 1 by strength, 2 in turn
             { "state",    K::fileName, 0, 0, 0 },
             // Settings that it came with from another program. Knobs that nobody has touched are where they are in here.
             { "origin",   K::fileName, 0, 0, 0 } } },
+
+        // One more sound of the built-in sampler. It has those knobs for itself that SamplerKnob::ofLayer names.
+        { "layer", "insert",
+          { { "parent",   K::parentId, 0, 0, 0 },
+            { "order",    K::number, -1.0e6, 1.0e6, 0 },
+            { "sample",   K::fileName, 0, 0, 0 },
+            { "title",    K::text, 0, 0, 0 },
+            { "loopTempo", K::number, 0, 400, 0 },
+            { "layerMute", K::boolean, 0, 0, 0 },
+            { "layerSolo", K::boolean, 0, 0, 0 },
+            { "p0", K::number, 0, 1, 0 }, { "p1", K::number, 0, 1, 0.5 }, { "p2", K::number, 0, 1, 0.5 }, { "p3", K::number, 0, 1, 0 }, { "p4", K::number, 0, 1, 1 },
+            { "p11", K::number, 0, 1, 0 }, { "p13", K::number, 0, 1, 0 }, { "p16", K::number, 0, 1, 0.5 } } },
 
         // A knob of a plugin that somebody has touched. It counts more than the state file.
         // The id is made from the insert and the key, so there is only ever one for each knob.
@@ -193,6 +215,7 @@ const std::vector<Schema>& schemas()
         { "marker", nullptr,
           { { "name",     K::text, 0, 0, 0 },
             { "start",    K::number, 0, maxBeats, 0 },
+            { "bpm",      K::number, 0, 400, 0 },            // from here to the next marker with a tempo the song goes that fast. 0: none
             { "colour",   K::number, 0, anyColour + 0xffffff, 0 } } },
 
         // One point of the tempo curve. Tempo.h says what lies between them. Without any, the project's "bpm" counts.
@@ -452,6 +475,42 @@ void Document::readTempo()
     for (auto* p : tempoPoints())
         points.push_back ({ p->num ("start"), p->num ("bpm"), p->flag ("hold") });
     tempoMap.set (project().num ("bpm"), points);
+    const auto marks = tempoMarkers();
+    if (marks.empty())
+        return;
+
+    // At a marker the curve jumps, and it stays there until its next point
+    std::vector<TempoMap::Point> all;
+    if (points.empty() || points.front().beat > marks.front()->num ("start"))
+        all.push_back ({ 0, tempoMap.bpmAt (0), true });
+    size_t next = 0;
+    for (auto* m : marks)
+    {
+        const auto beat = m->num ("start");
+        for (; next < points.size() && points[next].beat <= beat; ++next)
+            all.push_back (points[next]);
+        if (! all.empty() && ! all.back().hold && all.back().beat < beat)
+            all.push_back ({ beat, tempoMap.bpmAt (beat), true });
+        all.push_back ({ beat, m->num ("bpm"), true });
+    }
+    for (; next < points.size(); ++next)
+        all.push_back (points[next]);
+    tempoMap.set (project().num ("bpm"), all);
+}
+
+std::vector<const Entity*> Document::tempoMarkers() const
+{
+    std::vector<const Entity*> out;
+    for (auto& [id, e] : entities)
+        if (e.type == "marker" && e.num ("bpm") >= 20)
+            out.push_back (&e);
+    std::stable_sort (out.begin(), out.end(), [] (auto* a, auto* b) { return a->num ("start") < b->num ("start"); });
+    return out;
+}
+
+bool holdsAudio (const Entity& t)
+{
+    return t.type == "track" && (t.str ("kind") == "audio" || (t.str ("kind") == "midi" && t.num ("pad") >= 0));
 }
 
 void Document::readDrawn()
@@ -491,7 +550,7 @@ std::vector<const Entity*> Document::childrenOfType (const String& parentId, con
 const Entity* Document::activePlaylist (const String& trackId) const
 {
     auto* t = find (trackId);
-    return t == nullptr || t->str ("kind") == "midi" ? nullptr : heardPlaylist (trackId);
+    return t == nullptr || ! holdsAudio (*t) ? nullptr : heardPlaylist (trackId);
 }
 
 const Entity* Document::heardPlaylist (const String& trackId) const
@@ -576,7 +635,10 @@ bool Document::parentIsValid (const String& type, const String& parent) const
     if (type == "send")
         return parent != masterId;
     if (p->type == "playlist")
-        return find (p->parent())->str ("kind") == type;
+    {
+        auto& t = *find (p->parent());
+        return type == (holdsAudio (t) ? "audio" : "midi") && ! p->flag ("live");
+    }
     return p->type != "track" || p->str ("kind") == "midi" || (type == "playlist" && p->str ("kind") == "audio");
 }
 
@@ -622,7 +684,7 @@ std::set<String> Document::apply (const Transaction& t)
     for (auto& original : t.changes)
     {
         const auto c = settled (original);
-        if (const auto e = entities.find (c.id); c.type == "tempo" || (e != entities.end() && (e->second.type == "tempo" || c.id == projectId)))
+        if (const auto e = entities.find (c.id); c.type == "tempo" || c.type == "marker" || (e != entities.end() && (e->second.type == "tempo" || e->second.type == "marker" || c.id == projectId)))
             otherTempo = true;
         if (const auto e = entities.find (c.id); c.type == "stroke" || (e != entities.end() && e->second.type == "stroke"))
             otherStrokes = true;
@@ -775,7 +837,7 @@ Changes Document::inverseOf (const Transaction& t) const
 /** Parents before children. */
 static const std::vector<const char*>& typesInOrder()
 {
-    static const std::vector<const char*> all { "project", "track", "group", "marker", "tempo", "stroke", "playlist", "audio", "midi", "note", "cc", "noteName", "insert", "param", "send", "point", "lane" };
+    static const std::vector<const char*> all { "project", "track", "group", "marker", "tempo", "stroke", "playlist", "audio", "midi", "note", "cc", "noteName", "insert", "layer", "param", "send", "point", "lane" };
     return all;
 }
 

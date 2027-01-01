@@ -8,8 +8,8 @@ public:
     explicit PadEditor (Session&);
     ~PadEditor() override;
 
-    /** The insert that plays it. Without one, "nothing" stands there. */
-    void show (const juce::String& insert, const juce::String& nothing);
+    /** The layer that plays it, the insert itself or one of the others, and the insert. Without them, "nothing" stands there. */
+    void show (const juce::String& layer, const juce::String& insert, int number, const juce::String& nothing);
     enum Way { byAttacks, byBeats, equally };
     void slice (Way);
     bool isSlicing() const          { return slicing; }
@@ -18,11 +18,14 @@ public:
     std::function<void()> onLoad;                                               ///< a click where there is no sound
     std::function<void (double from, double seconds)> onListen;                 ///< a click on the sound
     /** The pieces, each from 0 to 1 of the file. */
-    std::function<void (const std::vector<std::pair<double, double>>&)> onSlice;
+    /** "bpm": the tempo of the sound if a clip with its rhythm is wanted, else 0. */
+    std::function<void (const std::vector<std::pair<double, double>>&, double bpm)> onSlice;
+    double soundSeconds() const     { return (double) length / rate; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -32,11 +35,15 @@ public:
 
 private:
     Session& session;
-    juce::String insert, file, nothing, gesture;
+    juce::String insert, pad, file, nothing, gesture;      ///< "insert": the layer, "pad": the insert that holds them all
+    int number = 0;                             ///< of the layer
+    double playing = -1;                        ///< where it sounds now, in samples
     juce::int64 length = 0;
     double rate = 44100;
     double from = 0, to = 1;                    ///< what is seen, in samples
-    enum class Hold { none, start, end, range, border, overview } hold = Hold::none;
+    enum class Hold { none, start, end, range, border, overview, attack, decay, fade } hold = Hold::none;
+    Hold point = Hold::none;                    ///< of the envelope, under the mouse
+    Hold pointAt (juce::Point<float>) const;
     int border = -1;
     double grabbed = 0;
     bool moved = false, waiting = false;
@@ -55,11 +62,27 @@ private:
     look::Button beats { {}, look::text, "How long the pieces are" };
     juce::Label bpm;
     look::Button onto { "ONTO THE PADS", look::lit, "The first piece stays here, the others go onto the next free pads" }, cancel { "CANCEL", look::text, "Leaves everything as it is" };
+    look::Button clip { "CLIP", look::lit, "Also makes a MIDI clip on the Rack track that plays the pieces in the rhythm of the sound, at the playhead" };
+    look::Button reverse { "REVERSE", look::lit, "Backwards" }, warp { "WARP", look::lit, "It follows the tempo of the song and keeps its pitch" };
+    juce::Label loopBpm;
     double beatLength = 1;
     int pieces = 8;
     double sensitivity = 0.5;
 
     juce::Rectangle<int> overviewArea() const, waveArea() const;
+    /** A knob of this layer, or of the whole pad, as what it means. */
+    double valueOf (int knob) const;
+    void setValue (int knob, double value);
+    /** How many samples of the sound pass in a second. */
+    double perSecond() const;
+    struct Shape { juce::Point<float> begin, top, sustain, fade, end; };
+    /** The envelope over the wave. */
+    Shape shape() const;
+    double nearZero (double sample) const;
+    void findLoopTempo();
+    /** The same tempo counted twice as fast or half as fast, whatever is nearest to the song. */
+    double nearSong (double bpm) const;
+    void setUpSwitches();
     std::pair<double, double> played() const;                   ///< in samples
     void setPlayed (double from, double to);
     void see (double from, double to);

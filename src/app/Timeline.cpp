@@ -52,7 +52,7 @@ public:
 
         for (auto* c : std::initializer_list<Component*> { &name, &lines, &meter })
             addAndMakeVisible (c);
-        for (auto* c : std::initializer_list<Component*> { &mute, &solo, &arm, &monitor, &toGrid, &listen, &route, &input, &mode, &padsButton, &inserts, &sends, &routing, &comment, &pan, &volume, &open, &phase })
+        for (auto* c : std::initializer_list<Component*> { &mute, &solo, &arm, &monitor, &toGrid, &listen, &route, &input, &mode, &padsButton, &catchButton, &inserts, &sends, &routing, &comment, &pan, &volume, &open, &phase })
             addChildComponent (c);
         const bool master = kind == "master", source = (kind == "audio" || kind == "midi") && ! isPad();
         mute.setVisible (! master);
@@ -61,6 +61,7 @@ public:
         open.setVisible (routing::holds (*session.doc().find (trackId)));
         padsButton.setToggleState (true, dontSendNotification);         // it stands out, or a rack looks like any MIDI track
         padsButton.onClick = [this] { if (session.openPads) session.openPads (trackId); };
+        catchButton.onClick = [this] { session.toggleCatch (trackId); };
         name.setEditable (false, ! master);
         refresh();
     }
@@ -82,7 +83,12 @@ public:
         arm.setVisible (source && v.showArm);
         arm.refresh();
         const bool mine = source && session.client().ownerOf (trackId) == nullptr;         // both are about my sound card
-        input.setVisible (mine && v.showInput);
+        const bool caught = isPad() && session.isCaught (trackId), hasLists = isPad() && ! session.doc().playlistsOf (trackId).empty();
+        input.setVisible ((mine && v.showInput) || (isPad() && session.recordsInput (trackId)));
+        const bool caughtShown = catchButton.isVisible(), modeShown = mode.isVisible();
+        catchButton.setVisible (isPad() && pads::hostOf (session.doc(), trackId) == nullptr);
+        catchButton.setButtonText (isSmall() ? "CATCH" : "CATCH AUDIO");
+        catchButton.setToggleState (caught, dontSendNotification);
         monitor.setVisible (mine && v.showMonitor);
         monitor.refresh();
         toGrid.setVisible (kind == "midi" && source);
@@ -99,7 +105,7 @@ public:
         pan.refresh();
         volume.refresh();
 
-        mode.setVisible (source && ! isSmall());
+        mode.setVisible ((source || hasLists) && ! isSmall());
         if (mode.isVisible())
         {
             const auto [text, colour] = modeNow();
@@ -114,7 +120,7 @@ public:
         routing.show (v.showOutput && ! sending, v.showGroup && kind != "master" && ! sending);
         comment.setVisible (v.showComments);
         phase.setVisible (v.showPhase && kind != "master" && ! sending && ! (padsButton.isVisible() && isSmall()));
-        if (synced != sync.isVisible() || wasShown != arm.isVisible() || chosen != input.isVisible() || monitored != monitor.isVisible() || listened != listen.isVisible())
+        if (caughtShown != catchButton.isVisible() || modeShown != mode.isVisible() || synced != sync.isVisible() || wasShown != arm.isVisible() || chosen != input.isVisible() || monitored != monitor.isVisible() || listened != listen.isVisible())
             resized();
 
         phase.setToggleState (t->flag ("phase"), dontSendNotification);
@@ -288,7 +294,10 @@ public:
             put (monitor, 22);
             put (toGrid, 22);
             if (small)
+            {
                 put (padsButton, 30);
+                put (catchButton, 42);
+            }
             if (small || ! input.isVisible())
                 put (listen, 24);
             put (route, 60);
@@ -312,6 +321,11 @@ public:
         {
             input.setBounds (row.removeFromRight (40));
             row.removeFromRight (4);
+        }
+        if (! small && catchButton.isVisible())
+        {
+            catchButton.setBounds (row.removeFromLeft (mode.isVisible() ? 78 : 86));
+            row.removeFromLeft (4);
         }
         if (! small && padsButton.isVisible())
         {
@@ -365,7 +379,8 @@ private:
     look::Button mute { "M", look::red, "Mute, for everybody" }, solo { "S", look::warn, "Solo, only for you" };
     look::Button input { {}, look::text, "What this track records from" };
     PhaseButton phase;
-    look::Button padsButton { "PADS", look::lit, "The pads of this NeuroRack: their sounds, instruments, outputs" };
+    look::Button padsButton { "PADS", look::lit, "The pads of this Rack: their sounds, instruments, outputs" };
+    look::Button catchButton { "CATCH AUDIO", look::red, "Records the sound of this pad as audio, together with its Rack track. Each take is a new playlist, and where one lies the notes are silent" };
     bool isPad() const          { return pads::isPad (session.doc(), trackId); }
     look::Button lines { "A", look::lit, "Automation: volume, pan and the knobs of plugins" };
     look::Button mode { {}, look::text, "What to work with on this track: its playlists, warp, or ARA plugins and the equaliser of clips" };
@@ -452,11 +467,11 @@ private:
         return { active != nullptr ? active->str ("name") : String ("PLAYLISTS"), look::dim };
     }
 
-    bool isMidi() const         { auto* t = session.doc().find (trackId); return t != nullptr && t->str ("kind") == "midi"; }
+    bool isMidi() const         { auto* t = session.doc().find (trackId); return t != nullptr && ! holdsAudio (*t) && t->str ("kind") == "midi"; }
 
     void showModeMenu()
     {
-        if (isMidi())
+        if (isMidi() || (isPad() && session.doc().activePlaylist (trackId) != nullptr && session.doc().activePlaylist (trackId)->flag ("live")))
             return owner.toggleLanes (trackId);     // there is nothing else to choose
         auto& s = session;
         PopupMenu m;
@@ -551,7 +566,10 @@ class Timeline::LanePanel : public Component, public SettableTooltipClient
 public:
     LanePanel (Session& s, String track, String id) : trackId (std::move (track)), playlistId (std::move (id)), session (s)
     {
-        setTooltip ("Drag clips from here to the track to hear them. Double-click: this playlist takes the place of the one you hear. Right-click: more");
+        if (auto* p = s.doc().find (playlistId); p != nullptr && p->flag ("live"))
+            setTooltip ("The pad itself, without recorded audio. Double-click: back to it");
+        else
+            setTooltip ("Drag clips from here to the track to hear them. Double-click: this playlist takes the place of the one you hear. Right-click: more");
     }
 
     void paint (Graphics& g) override
@@ -572,6 +590,8 @@ public:
             return;
         PopupMenu m;
         m.addItem ("Hear this one", [this] { session.perform (edits::activatePlaylist (session.doc(), playlistId)); });
+        if (p->flag ("live"))
+            return m.showMenuAsync (touch::menuHere());
         m.addItem ("Rename...", [&s = session, id = playlistId, old = p->str ("name")]
         {
             askForName ("Rename playlist", old, [&s, id] (String n) { s.perform ({ Change::set (id, { { "name", n } }) }); });
@@ -983,10 +1003,13 @@ void Timeline::layoutRows()
     {
         const auto kind = t->str ("kind");
         const auto trackHeight = heightOf (t->id);
-        const bool audio = kind == "audio";
+        const bool audio = holdsAudio (*t), pad = pads::isPad (d, t->id);
         auto* active = d.activePlaylist (t->id);
+        // a pad plays what comes to it. Only where its sound was recorded there are clips
+        if (active != nullptr && active->flag ("live"))
+            active = nullptr;
         rows.push_back ({ t->id, audio ? (active != nullptr ? active->id : String()) : kind == "midi" && ! pads::isPad (d, t->id) ? t->id : String(), true, audio, total, trackHeight });
-        rows.back().bus = routing::isBus (*t) || routing::isRemote (*t) || pads::isPad (d, t->id);       // no clips there
+        rows.back().bus = routing::isBus (*t) || routing::isRemote (*t) || (pad && active == nullptr);      // no clips there
         total += trackHeight;
 
         if (openLanes.count (t->id) != 0)
@@ -997,7 +1020,7 @@ void Timeline::layoutRows()
                     lanes.push_back ({ t->id, p->id });
                     total += laneHeight;
                 }
-        if ((audio || kind == "midi") && ! rows.back().bus && openLanes.count (t->id) != 0)
+        if ((audio || kind == "midi") && ! routing::isBus (*t) && ! pad && openLanes.count (t->id) != 0)
         {
             // one more, still empty. It gets its name in the project when something is dropped into it
             auto& next = nextLane[t->id];
@@ -1325,6 +1348,11 @@ void Timeline::fitTempo()
         low = jmin (low, p->num ("bpm"));
         high = jmax (high, p->num ("bpm"));
     }
+    for (auto* m : session.doc().tempoMarkers())
+    {
+        low = jmin (low, m->num ("bpm"));
+        high = jmax (high, m->num ("bpm"));
+    }
     const auto room = jmax (20.0, high * 0.2);
     lowestTempo = jmax (20.0, std::floor ((low - room) / 10) * 10);
     highestTempo = jmin (400.0, std::ceil ((high + room) / 10) * 10);
@@ -1453,17 +1481,16 @@ void Timeline::paintTempo (Graphics& g)
     auto y = yOfTempo (d.tempo().bpmAt (from));
     line.startNewSubPath (left, y);
     bool hold = false;
-    for (auto* p : points)
+    for (auto& p : d.tempo().corners())
     {
-        const auto beat = p->num ("start");
-        if (beat > from && beat < to)
+        if (p.beat > from && p.beat < to)
         {
             if (hold)
-                line.lineTo (xOf (beat), y);
-            line.lineTo (xOf (beat), y = yOfTempo (p->num ("bpm")));
+                line.lineTo (xOf (p.beat), y);
+            line.lineTo (xOf (p.beat), y = yOfTempo (p.bpm));
         }
-        if (beat < to)
-            hold = p->flag ("hold");
+        if (p.beat < to)
+            hold = p.hold;
     }
     line.lineTo (right, yOfTempo (d.tempo().bpmAt (to)));
     auto below = line;
@@ -1888,6 +1915,11 @@ void Timeline::mouseDown (const MouseEvent& e)
         {
             if (e.mods.isPopupMenu())
                 return showMarkerMenu (std::exchange (draggedMarker, {}));
+            if (m->num ("bpm") > 0 && ! session.canChangeTempo())
+            {
+                draggedMarker = {};
+                return;
+            }
             if (e.mods.isAltDown())
                 return session.perform ({ Change::del (std::exchange (draggedMarker, {})) });
             session.clickAt (m->num ("start"));
@@ -2560,6 +2592,13 @@ void Timeline::mouseDrag (const MouseEvent& e)
             drag.zone = Zone::joint;
         }
     dragging = true;
+    if (drag.zone == Zone::move && session.overPads && session.overPads (e.getScreenPosition(), drag.clip, false))
+    {
+        // over the window with the pads: nothing moves here
+        setMouseCursor (MouseCursor::CopyingCursor);
+        preview.clear();
+        return showPreview();
+    }
     preview = changesFor (e);
     showPreview();
 }
@@ -2644,6 +2683,13 @@ void Timeline::mouseUp (const MouseEvent& e)
         else if (session.selectedClips.size() > 1)
             session.select (rows[(size_t) drag.row].track, drag.clip);
     }
+    if (dragging && drag.zone == Zone::move && session.overPads && session.overPads (e.getScreenPosition(), drag.clip, true))
+    {
+        dragging = false;
+        preview.clear();
+        showPreview();
+        copied.clear();
+    }
     if (dragging)
     {
         // worked out again, in case the document changed since the last mouse move
@@ -2693,7 +2739,16 @@ void Timeline::showMarkerMenu (const String& id)
     PopupMenu colours;
     tracks::addColoursTo (colours, session, { id });
     menu.addSubMenu ("Colour", colours);
-    menu.addItem ("Delete", [&s = session, id] { s.perform ({ Change::del (id) }); });
+    menu.addSeparator();
+    const auto bpm = m->num ("bpm");
+    menu.addItem (bpm > 0 ? "Tempo: " + Session::tempoText (bpm) + "..." : String ("Tempo..."), [&s = session, id, now = Session::tempoText (bpm > 0 ? bpm : session.doc().tempo().bpmAt (m->num ("start")))]
+    {
+        askForName ("Tempo from this marker on", now, [&s, id] (String text) { s.setMarkerTempo (id, text.replaceCharacter (',', '.').getDoubleValue()); });
+    });
+    if (bpm > 0)
+        menu.addItem ("No tempo of its own", [&s = session, id] { s.setMarkerTempo (id, 0); });
+    menu.addSeparator();
+    menu.addItem ("Delete", [&s = session, id, bpm] { if (bpm <= 0 || s.canChangeTempo()) s.perform ({ Change::del (id) }); });
     menu.showMenuAsync (touch::menuHere());
 }
 
@@ -3651,7 +3706,7 @@ void Timeline::paint (Graphics& g)
             paintLine (g, row, colour);
             continue;
         }
-        if (row.bus)
+        if (row.bus && ! (session.isRecording() && session.isCatching (row.track)))
         {
             paintBus (g, row, colour);
             continue;
@@ -3687,7 +3742,7 @@ void Timeline::paint (Graphics& g)
             turn ({ x1, (float) row.y + 2, x2 - x1, (float) row.height - 4 });
         }
 
-        if (row.active && session.isArmed (row.track))
+        if (row.active && (session.isArmed (row.track) || session.isCatching (row.track)))
         {
           auto parts = session.punched();
           if (session.isRecording())

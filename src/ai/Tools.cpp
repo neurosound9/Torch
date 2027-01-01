@@ -410,7 +410,7 @@ String addTrack (Desk& desk, const Arguments& a)
     if (kind != "audio" && kind != "midi" && kind != "aux" && kind != "folder" && kind != "remote" && kind != "pads")
         refuse ("kind is audio, midi, pads, aux, folder or remote");
     const auto count = juce::jlimit (1, 32, juce::roundToInt (a.number ("count").value_or (1)));
-    const auto name = a.text ("name").isNotEmpty() ? a.text ("name") : kind == "midi" ? String ("MIDI") : kind == "aux" ? String ("Aux") : kind == "folder" ? String ("Folder") : kind == "remote" ? String ("Remote") : kind == "pads" ? String ("NeuroRack") : String ("Audio");
+    const auto name = a.text ("name").isNotEmpty() ? a.text ("name") : kind == "midi" ? String ("MIDI") : kind == "aux" ? String ("Aux") : kind == "folder" ? String ("Folder") : kind == "remote" ? String ("Remote") : kind == "pads" ? String ("Rack") : String ("Audio");
     auto scratch = d;
     Changes all;
     juce::StringArray made;
@@ -1205,7 +1205,7 @@ String loadPads (Desk& desk, const Arguments& a)
     const auto& d = desk.doc();
     const auto rack = trackFor (desk, a.text ("track"));
     if (! routing::isRack (*d.find (rack)))
-        refuse (quoted (d, rack) + " is not a NeuroRack. add_track with the kind pads makes one");
+        refuse (quoted (d, rack) + " is not a Rack. add_track with the kind pads makes one");
     const auto noteFor = [] (const String& text)
     {
         const auto n = pitchOf (text);
@@ -1759,7 +1759,7 @@ const std::vector<Tool>& all()
           { track, { "bar", "number", "where it begins", true },
             { "notes", "string", "\"pitch beat length velocity\" with commas, beat 1 is the first quarter note. \"C1 1 0.5 110, D1 2 0.5 100\". Middle C is C4. Drums: kick C2, snare D2, hi-hat F#2", true },
             { "repeat", "number", "how many times in a row" }, { "replace", "boolean", "delete the notes that are there" } }, writeMidi },
-        { "load_pads", "Puts sound files of this computer on the pads of a NeuroRack (a track of the kind pads).",
+        { "load_pads", "Puts sound files of this computer on the pads of a Rack (a track of the kind pads).",
           { track, { "sounds", "string", "\"C2=D:\\\\Kit\\\\kick.wav; D2=...\"", true }, { "choke", "string", "notes that cut each other off, as hi-hats: \"F#2, A#2\"" } }, loadPads },
         { "look_at_notes", "The notes and controllers of a MIDI track, bar by bar, as write_midi takes them.",
           { track, { "from_bar", "number", "alone: only this bar" }, { "to_bar", "number", "" } }, lookAtNotes },

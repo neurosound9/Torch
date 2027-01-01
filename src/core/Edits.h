@@ -29,6 +29,8 @@ Changes addTrack (const Document&, const String& kind, const String& name, Strin
 
 /** A new empty playlist that becomes the active one. */
 Changes newPlaylist (const Document&, const String& trackId);
+/** The empty playlist with which a pad is only played. Nothing if it has one, or is no pad. */
+Changes livePlaylist (const Document&, const String& padId);
 /** The same, but only there: what is heard stays. */
 Change addPlaylist (const Document&, const String& trackId, const String& newPlaylistId);
 /** A copy of the active playlist that becomes the active one. */

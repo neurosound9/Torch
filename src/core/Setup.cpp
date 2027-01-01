@@ -27,6 +27,22 @@ juce::var Setup::toVar() const
         one->setProperty ("channel", m.channel);
         return var (one.get());
     }));
+    const auto ports = [] (auto& all)
+    {
+        juce::Array<var> a;
+        for (auto& p : all)
+        {
+            juce::DynamicObject::Ptr one = new juce::DynamicObject();
+            one->setProperty ("device", p.device);
+            one->setProperty ("channels", p.channels);
+            a.add (one.get());
+        }
+        return var (a);
+    };
+    if (! parallelIn.empty())
+        o->setProperty ("parallelIn", object (parallelIn, ports));
+    if (! parallelOut.empty())
+        o->setProperty ("parallelOut", object (parallelOut, ports));
     o->setProperty ("routes", object (routes, list));
     o->setProperty ("monitored", list (monitored));
     o->setProperty ("solo", list (solo));
@@ -37,6 +53,10 @@ juce::var Setup::toVar() const
     for (auto& [t, id] : inputs)    add (id);
     for (auto& [t, id] : outputs)   add (id);
     for (auto& [t, m] : midi)       add (m.device);
+    for (auto* all : { &parallelIn, &parallelOut })
+        for (auto& [t, some] : *all)
+            for (auto& p : some)
+                add (p.device);
     o->setProperty ("names", known.get());
     return o.get();
 }
@@ -55,6 +75,14 @@ Setup Setup::fromVar (const var& v)
     each ("outputs", [&] (const String& t, const var& x)    { s.outputs[t] = x.toString(); });
     each ("channels", [&] (const String& t, const var& x)   { s.channels[t] = juce::jlimit (0, 16, (int) x); });
     each ("midi", [&] (const String& t, const var& x)       { s.midi[t] = { x["device"].toString(), juce::jlimit (1, 16, (int) x["channel"]) }; });
+    for (auto [key, to] : { std::pair ("parallelIn", &s.parallelIn), std::pair ("parallelOut", &s.parallelOut) })
+        each (key, [to = to] (const String& t, const var& x)
+        {
+            auto& some = (*to)[t];
+            if (auto* a = x.getArray())
+                for (auto& p : *a)
+                    some.push_back ({ p["device"].toString(), (int) p["channels"] & 0xffff });
+        });
     each ("routes", [&] (const String& t, const var& x)     { s.routes[t] = list (x); });
     each ("names", [&] (const String& id, const var& x)     { s.names[id] = x.toString(); });
     s.monitored = list (v["monitored"]);
@@ -71,6 +99,8 @@ void Setup::keepOnly (const std::function<bool (const String&)>& isThere)
     std::erase_if (outputs, gone);
     std::erase_if (channels, gone);
     std::erase_if (midi, gone);
+    std::erase_if (parallelIn, gone);
+    std::erase_if (parallelOut, gone);
     std::erase_if (routes, gone);
     std::erase_if (monitored, [&] (auto& t) { return ! isThere (t); });
     std::erase_if (solo, [&] (auto& t) { return ! isThere (t); });

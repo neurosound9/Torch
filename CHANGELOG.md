@@ -1,6 +1,35 @@
 # What is new
 
-[Русский](#что-нового-в-0361)
+[Русский](#что-нового-в-0362)
+
+## 0.36.2
+
+### Fixed
+- **Doubled hits:** with two people in a session, notes could sound two or three times, most of all in the Rack. TORCH jumped back a little to stay in time with the others. Now it evens out small differences by speed.
+- **Rack:** many hits on one pad no longer click.
+- **Plugin windows** stay above TORCH, but no longer above other programs.
+
+### Rack (was NeuroRack)
+- NeuroRack is now called **Rack**, and its track a **Rack track**. Old projects and presets open as before.
+- **Layers:** up to eight sounds on a pad, together, by strength or in turn. Shift and drop adds one.
+- **Sound:** FILTER, REVERSE, MONO, pan, a fade at the end. The knobs can be automated.
+- **Loops** on a pad follow the tempo of the song (WARP).
+- **REP** on every pad: it repeats while you hold it.
+- **One plugin for several pads:** Instrument > From C2, or drag with Ctrl. Each pad keeps its own note.
+- **CATCH AUDIO:** the sound of a pad is recorded as audio together with the track. Pads have playlists.
+- **Window:** it can be resized, and undo and the other keys work in it. Several pads can be selected. The envelope is drawn on the wave. Previous and next sound, favourites, clips from Edit onto a pad, slices also as a MIDI clip.
+
+### New
+- **Plugin manager** (SETTINGS): your own plugin folders, search, hiding plugins from the menus, trying failed ones again.
+- **Markers** can have a tempo of their own.
+- **MIDI IN** has **None**. With **Add parallel**, MIDI IN and MIDI OUT can have several devices, each with its own channels.
+- The torch on the INVITE button and in About burns while somebody else is in the session.
+
+### Changed
+- **Render:** the LEVEL setting is gone. Files have the level of the mix.
+
+### Compatibility
+- Everyone in a session needs 0.36.2. Projects from 0.30 and newer open.
 
 ## 0.36.1
 
@@ -23,6 +52,35 @@
 
 ### Compatibility
 - One session can have 0.35 and 0.36. Projects from 0.30 and newer open.
+
+## Что нового в 0.36.2
+
+### Исправлено
+- **Двойные удары:** когда в сессии двое, ноты могли звучать два или три раза, заметнее всего в Rack. TORCH немного отскакивал назад, чтобы идти вровень с остальными. Теперь небольшую разницу он выравнивает скоростью.
+- **Rack:** много ударов подряд на одном пэде больше не щёлкают.
+- **Окна плагинов** держатся над TORCH, но больше не над другими программами.
+
+### Rack (раньше NeuroRack)
+- NeuroRack теперь называется **Rack**, а его дорожка **Rack track**. Старые проекты и пресеты открываются как раньше.
+- **Слои:** до восьми звуков на пэде, вместе, по силе или по очереди. Добавляются перетаскиванием с Shift.
+- **Звук:** FILTER, REVERSE, MONO, панорама, фейд в конце. Ручки можно автоматизировать.
+- **Лупы** на пэде идут за темпом песни (WARP).
+- **REP** на каждом пэде: он повторяется, пока вы держите кнопку.
+- **Один плагин на несколько пэдов:** Instrument > From C2 или перетаскивание с Ctrl. У каждого пэда своя нота.
+- **CATCH AUDIO:** звук пэда записывается как аудио вместе с дорожкой. У пэдов есть плейлисты.
+- **Окно:** меняет размер, в нём работают отмена и другие клавиши. Можно выделить несколько пэдов. Огибающая рисуется на волне. Предыдущий и следующий звук, избранное, клипы из Edit на пэд, нарезка ещё и в виде MIDI-клипа.
+
+### Новое
+- **Менеджер плагинов** (SETTINGS): свои папки с плагинами, поиск, скрытие плагинов из меню, повтор для тех, что не открылись.
+- У **маркеров** может быть свой темп.
+- В **MIDI IN** есть **None**. С **Add parallel** у MIDI IN и MIDI OUT может быть несколько устройств, у каждого свои каналы.
+- Факел на кнопке INVITE и в About горит, пока в сессии есть кто-то ещё.
+
+### Изменено
+- **Рендер:** настройки LEVEL больше нет. Файлы получаются с уровнем микса.
+
+### Совместимость
+- Всем в сессии нужна 0.36.2. Проекты 0.30 и новее открываются.
 
 ## Что нового в 0.36.1
 

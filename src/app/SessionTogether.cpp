@@ -1169,7 +1169,9 @@ void Session::learnTitles()
             name (e.str ("frozen"), e.str ("name") + ", frozen");
         else if (e.type == "insert")
             for (auto* key : { "state", "origin", "sample" })
-                name (e.str (key), "Settings of " + e.str ("name"));
+                name (e.str (key), String (key) == "sample" && e.str ("title").isNotEmpty() ? e.str ("title") : "Settings of " + e.str ("name"));
+        else if (e.type == "layer")
+            name (e.str ("sample"), e.str ("title"));
     }
     for (auto& m : shared->chat())
         if (m.file.isNotEmpty())

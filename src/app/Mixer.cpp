@@ -389,7 +389,7 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
     {
         m.addSectionHeader ("INSTRUMENTS");
         fill (m, true);
-        m.addItem ("NEURORACK SAMPLER", add (pads::sampler));
+        m.addItem ("RACK SAMPLER", add (pads::sampler));
     }
     if (! instrument)
     {
@@ -397,7 +397,7 @@ PopupMenu InsertSlots::pluginMenu (Rectangle<int> area, const String& instead)
         fill (m, false);
     }
     m.addSeparator();
-    m.addItem (session.library().isScanning() ? "Looking for plugins..." : "Look for new plugins", ! session.library().isScanning(), false, [this] { session.library().scan(); });
+    m.addItem ("Plugin manager...", [this] { if (session.openPluginManager) session.openPluginManager(); });
     return m;
 }
 
@@ -1143,7 +1143,7 @@ private:
     PeakText peak;
     look::Button mute { "M", look::red, "Mute, for everybody" }, soloButton { "S", look::warn, "Solo, only for you" };
     PhaseButton phase;
-    look::Button padsButton { "PADS", look::lit, "The pads of this NeuroRack: their sounds, instruments, outputs" };
+    look::Button padsButton { "PADS", look::lit, "The pads of this Rack: their sounds, instruments, outputs" };
     FoldButton open;
     Rectangle<int> remoteText;
     std::vector<Colour> around;             ///< the folders that this strip is in, the outer one first
