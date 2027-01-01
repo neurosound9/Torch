@@ -8829,6 +8829,8 @@ void testMcp()
     const auto in = post (hello, good);
     CHECK (in.status == 200 && in.json["id"].toString() == "a" && in.json["result"]["protocolVersion"].toString() == "2025-03-26");
     CHECK (in.json["result"]["capabilities"]["tools"].isObject() && in.json["result"]["serverInfo"]["name"].toString() == "torch");
+    const auto rules = in.json["result"]["instructions"].toString();
+    CHECK (rules.contains ("Do only what the person asked for") && rules.contains ("one empty track") && rules.contains (String::fromUTF8 ("\"трек\"")) && rules.contains ("look_at_song"));
     CHECK (post (hello.replace ("2025-03-26", "1999-01-01"), good).json["result"]["protocolVersion"].toString() == "2025-06-18");
     CHECK (post (R"({"jsonrpc":"2.0","method":"notifications/initialized"})", good).status == 202);
 
@@ -9197,7 +9199,7 @@ void testAssistant()
         CHECK (q.run ("find", R"({"what":"qqqq"})").length() > 200);
         CHECK (q.run ("menu", R"({"command":"Mixer"})").contains ("asks the person") && ! q.run ("menu", R"({"command":"Zoom in"})").contains ("asks"));
         const auto told = ai::instructions (q);
-        CHECK (told.containsIgnoreCase ("genre") && told.contains ("add_track"));
+        CHECK (told.containsIgnoreCase ("genre") && told.contains ("add_track") && ai::instructions (q, true).contains (String::fromUTF8 (ai::emptyTrack)));
 
         const auto u = [] (const char* s) { return String (juce::CharPointer_UTF8 (s)); };
         CHECK (ai::isQuestion ("Which one?") && ai::isQuestion ("Which genre? For example rock.") && ! ai::isQuestion ("Done.") && ! ai::isQuestion ({}));
