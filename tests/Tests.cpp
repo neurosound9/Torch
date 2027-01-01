@@ -8828,8 +8828,8 @@ void testClaudeCode()
     };
    #if JUCE_WINDOWS
     const auto system = File::getSpecialLocation (File::windowsSystemDirectory);
-    p.file = system.getChildFile ("cmd.exe");
-    p.arguments = { "/c", "set", "TORCH_TEST" };
+    p.file = system.getChildFile ("WindowsPowerShell/v1.0/powershell.exe");     // cmd.exe has rules of its own for quotation marks
+    p.arguments = { "-NoProfile", "-Command", "'TORCH_TEST=' + $env:TORCH_TEST" };
     if (auto r = started(); r != nullptr)
         CHECK (read (*r).trim() == "TORCH_TEST=here");
     p.file = system.getChildFile ("findstr.exe");
