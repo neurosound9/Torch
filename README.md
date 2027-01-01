@@ -112,7 +112,7 @@ The source also contains a build script for macOS 11 and newer. Ready-made build
 
 ## Installation
 
-1. Download `TORCH-0.36.4-Windows.zip` from [Releases](../../releases).
+1. Download `TORCH-0.36.5-Windows.zip` from [Releases](../../releases).
 2. Unpack it and start `TORCH.exe`. There is no installer.
 3. If Windows Firewall asks, allow TORCH on your private network so that others can find your project.
 
@@ -131,13 +131,13 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 2. Click the torch at the top right and choose **Copy the invite**.
 3. Your partner pastes it on the start screen and presses **JOIN**.
 
-An invite is the key to your project, so send it only to people you want inside. Everyone in a session needs 0.36.4. Projects from 0.30 and newer open.
+An invite is the key to your project, so send it only to people you want inside. Everyone in a session needs 0.36.4 or 0.36.5. Projects from 0.30 and newer open.
 
 **Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md) · **What is new:** [CHANGELOG](CHANGELOG.md)
 
 ## Good to know
 
-- TORCH is at version 0.36.4 and under active development. Keep backups of important work.
+- TORCH is at version 0.36.5 and under active development. Keep backups of important work.
 - The project is reachable while the host has it open, or permanently through `TORCHServer`.
 - Audio is computed 150 ms ahead so that heavy plugins do not interrupt playback. The buffer is bypassed on record-ready tracks.
 - Direct connections depend on both networks. Through a relay, edits work normally but large files are slow.

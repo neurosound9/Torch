@@ -1,6 +1,15 @@
 # What is new
 
-[Русский](#что-нового-в-0364)
+[Русский](#что-нового-в-0365)
+
+## 0.36.5
+
+### Fixed
+- TORCH could freeze when the tempo changed while a Rack or a live MIDI track was in the project, above all with **EXT > MIDI** on.
+- A MIDI device that is unplugged and plugged in again no longer puts TORCH at risk of a crash.
+
+### Compatibility
+- Works in one session with 0.36.4. Projects from 0.30 and newer open.
 
 ## 0.36.4
 
@@ -81,6 +90,15 @@
 
 ### Compatibility
 - One session can have 0.35 and 0.36. Projects from 0.30 and newer open.
+
+## Что нового в 0.36.5
+
+### Исправлено
+- TORCH могла зависнуть при смене темпа, если в проекте есть Rack или живая MIDI-дорожка, чаще всего при включённом **EXT > MIDI**.
+- MIDI-устройство, которое отключили и подключили снова, больше не может привести к падению TORCH.
+
+### Совместимость
+- Работает в одной сессии с 0.36.4. Проекты 0.30 и новее открываются.
 
 ## Что нового в 0.36.4
 

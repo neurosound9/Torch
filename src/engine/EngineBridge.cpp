@@ -135,6 +135,34 @@ struct PluginData
     bool operator== (const PluginData&) const = default;
 };
 
+/** The tempo for the audio threads. They may not ask the engine for it: after a change it works the tempo out anew when it is asked, and
+    for that it waits for the sound card, which waits for them. */
+struct TempoNow
+{
+    std::shared_ptr<const TempoMap> get() const
+    {
+        const juce::SpinLock::ScopedLockType sl (lock);
+        return map;
+    }
+    void set (const TempoMap& t)
+    {
+        if (t == *map)
+            return;
+        std::shared_ptr<const TempoMap> next = std::make_shared<TempoMap> (t);
+        {
+            const juce::SpinLock::ScopedLockType sl (lock);
+            std::swap (map, next);
+        }
+        kept.push_back (std::move (next));      // so that the audio thread never has to delete one
+        if (kept.size() > 8)
+            kept.erase (kept.begin());
+    }
+private:
+    mutable juce::SpinLock lock;
+    std::shared_ptr<const TempoMap> map = std::make_shared<TempoMap>();
+    std::vector<std::shared_ptr<const TempoMap>> kept;
+};
+
 /** The metronome, behind the inserts of the master. */
 struct ClickPlugin : te::Plugin
 {
@@ -157,11 +185,7 @@ struct ClickPlugin : te::Plugin
             return;
         if (onBlock != nullptr)
             onBlock (c.editTime.getStart().inSeconds(), c.bufferNumSamples / rate, c.isPlaying);
-        std::shared_ptr<const TempoMap> tempo;
-        {
-            const juce::SpinLock::ScopedLockType sl (lock);
-            tempo = map;
-        }
+        const auto tempo = tempoNow->get();
         const auto start = c.editTime.getStart().inSeconds();
         if (onSong != nullptr)
             onSong (*tempo, start, c.bufferNumSamples / rate, c.isPlaying, c.bufferNumSamples);
@@ -170,24 +194,8 @@ struct ClickPlugin : te::Plugin
         const auto from = tempo->beatAt (start), to = tempo->beatAt (start + c.bufferNumSamples / rate);
         metronome.process (*c.destBuffer, c.bufferStartSample, c.bufferNumSamples, from, (to - from) / juce::jmax (1, c.bufferNumSamples), c.isPlaying, { countFrom, countTo });
     }
-    void setTempo (const TempoMap& t)
-    {
-        if (t == *map)
-            return;
-        std::shared_ptr<const TempoMap> next = std::make_shared<TempoMap> (t);
-        {
-            const juce::SpinLock::ScopedLockType sl (lock);
-            std::swap (map, next);
-        }
-        kept.push_back (std::move (next));      // so that the audio thread never has to delete one
-        if (kept.size() > 8)
-            kept.erase (kept.begin());
-    }
-
     Metronome metronome;
-    juce::SpinLock lock;
-    std::shared_ptr<const TempoMap> map = std::make_shared<TempoMap>();
-    std::vector<std::shared_ptr<const TempoMap>> kept;
+    std::shared_ptr<TempoNow> tempoNow = std::make_shared<TempoNow>();
     double rate = 44100;
     std::atomic<double> countFrom { -1.0e9 }, countTo { -1.0e9 };       ///< beats that are counted before a recording
     std::function<void (double seconds, double length, bool playing)> onBlock;         ///< audio thread. Set it before anything plays
@@ -493,6 +501,9 @@ private:
         return none;
     }() };
     Capture* capture = nullptr;
+public:
+    std::shared_ptr<TempoNow> tempoNow = std::make_shared<TempoNow>();
+private:
 
     void send (juce::MidiMessage m, double due)
     {
@@ -528,9 +539,9 @@ private:
             if (! sl.isLocked())
                 return;
             const auto perSecond = juce::jmax (1.0, rate);
-            const auto& map = edit.tempoSequence;
+            const auto map = tempoNow->get();
             const auto start = c.editTime.getStart();
-            const auto from = map.toBeats (start).inBeats(), to = map.toBeats (start + te::TimeDuration::fromSeconds (c.bufferNumSamples / perSecond)).inBeats();
+            const auto from = map->beatAt (start.inSeconds()), to = map->beatAt (start.inSeconds() + c.bufferNumSamples / perSecond);
             const auto beatsPerSample = (to - from) / c.bufferNumSamples;
             const auto put = [&] (Repeat& r, bool on, double sample)
             {
@@ -737,7 +748,8 @@ struct SamplerPlugin : te::Plugin
         if (c.destBuffer == nullptr)
             return;
         follow();
-        sampler.setTempo (edit.tempoSequence.getBpmAt (c.editTime.getStart()), tempoStays == nullptr || *tempoStays);
+        const auto tempo = tempoNow->get();
+        sampler.setTempo (tempo->bpmAt (tempo->beatAt (c.editTime.getStart().inSeconds())), tempoStays == nullptr || *tempoStays);
         int done = 0;
         const auto upTo = [&] (int n)
         {
@@ -797,6 +809,7 @@ struct SamplerPlugin : te::Plugin
     Sampler sampler;
     std::array<String, Sampler::mostLayers> files;      ///< the ones that are loaded
     const std::atomic<bool>* tempoStays = nullptr;
+    std::shared_ptr<TempoNow> tempoNow = std::make_shared<TempoNow>();
     static constexpr int numKnobs = SamplerKnob::pan + 1;
     std::array<te::AutomatableParameter*, numKnobs> knobs {};
 
@@ -1186,6 +1199,7 @@ struct ClockEar : te::PhysicalMidiInputDevice::Listener
             onNote (m);
     }
     std::atomic<bool> leads { false }, starts { false };
+    std::atomic<te::PhysicalMidiInputDevice*> device { nullptr };        ///< null: it is not there now
     ExternalClock& clock;
     ExternalClock& starter;
     const int number;
@@ -1264,6 +1278,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         juce::ValueTree v (te::IDs::PLUGIN);
         v.setProperty (te::IDs::type, ClickPlugin::xmlTypeName, nullptr);
         clickPlugin = edit->getPluginCache().createNewPlugin (v);
+        static_cast<ClickPlugin&> (*clickPlugin).tempoNow = tempoNow;
         static_cast<ClickPlugin&> (*clickPlugin).onBlock = [this] (double t, double length, bool on) { ahead.setPlace ({ t, on }, length); };
         static_cast<ClickPlugin&> (*clickPlugin).onSong = [this] (auto& map, double t, double length, bool on, int samples) { leadOthers (map, t, length, on, samples); };
         edit->getMasterPluginList().insertPlugin (clickPlugin, -1, nullptr);
@@ -1302,6 +1317,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         for (int i = 0; i < engine.getDeviceManager().getNumMidiOutDevices(); ++i)
             if (auto* o = engine.getDeviceManager().getMidiOutDevice (i); o->isEnabled())
                 o->setEnabled (false);          // Windows lets only one open it, and that is MidiOuts
+        for (auto& [id, ear] : clockEars)
+            ear->device = nullptr;
         for (auto& m : engine.getDeviceManager().getMidiInDevices())
         {
             if (! m->isEnabled())
@@ -1310,13 +1327,15 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             {
                 auto& c = clockEars[p->getDeviceID()];
                 if (c == nullptr)
-                    c = std::make_unique<ClockEar> (external, starter, (int) clockEars.size(), [this, p, id = p->getDeviceID()] (const juce::MidiMessage& m)
+                    c = std::make_unique<ClockEar> (external, starter, (int) clockEars.size(), [this, &mine = c, id = p->getDeviceID()] (const juce::MidiMessage& m)
                     {
                         // the driver tells the time of the computer; the engine adds the same to what it records
                         const auto at = m.getTimeStamp() == 0 || ! engine.getEngineBehaviour().isMidiDriverUsedForIncommingMessageTiming() ? juce::Time::getMillisecondCounterHiRes() * 0.001 : m.getTimeStamp();
-                        notePlayed (id, m.withTimeStamp (at + p->getAdjustSecs()));
+                        auto* const from = mine->device.load();         // the same device can come back as another object
+                        notePlayed (id, m.withTimeStamp (at + (from != nullptr ? from->getAdjustSecs() : 0.0)));
                         ear.handleIncomingMidiMessage (m);
                     });
+                c->device = p;
                 p->addListener (c.get());
             }
         }
@@ -1557,7 +1576,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
     void applyClick()
     {
         auto& c = static_cast<ClickPlugin&> (*clickPlugin);
-        c.setTempo (tempo);
+        tempoNow->set (tempo);
         c.metronome.set (click, bar, unit, clickOn && only.empty());
     }
 
@@ -1805,6 +1824,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             s.getTempo (0)->set ({}, tempo.steps().front().bpm, 1.0f, false);
             for (size_t i = 1; i < tempo.steps().size(); ++i)       // a curve of 1 holds up to the next one
                 s.insertTempo (te::BeatPosition::fromBeats (tempo.steps()[i].beat), tempo.steps()[i].bpm, 1.0f);
+            s.toBeats (te::TimePosition());         // worked out here and now, before an audio thread asks for it
             tempoStays = tempo.isConstant();
             tellLink();
         }
@@ -2623,6 +2643,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             static_cast<CatchPlugin&> (*entry.caught).carried->delay = juce::roundToInt (have.front().plugin->getLatencySeconds() * engine.getDeviceManager().getSampleRate());
     }
     std::atomic<bool> tempoStays { true };
+    const std::shared_ptr<TempoNow> tempoNow = std::make_shared<TempoNow>();
 
     /** Tells the ARA plugins which clips there are. */
     void syncAra (const Document& d, const std::map<String, ClipData>& wanted)
@@ -2816,6 +2837,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             auto& f = static_cast<FillPlugin&> (*entry.fill);
             f.track = id;
             f.block = &liveBlock;
+            f.tempoNow = tempoNow;
             f.midi = midiTracks.count (id) != 0;
             f.onRepeat = [this, id] (int note, const juce::MidiMessage& m, double at) { repeated (id, note, m, at); };
             if (const auto c = captures.find (id); c != captures.end())
@@ -3460,7 +3482,11 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         if (! ref)
         {
             if (Effect::find (effect) != nullptr)
+            {
                 i.plugin = edit->getPluginCache().createNewPlugin (engineTypeOf (effect), {});
+                if (auto* s = dynamic_cast<SamplerPlugin*> (i.plugin.get()))
+                    s->tempoNow = tempoNow;
+            }
             return i;
         }
 

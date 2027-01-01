@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.36.4. Everyone in a session needs 0.36.4. Projects from 0.30 and newer open.
+A multi-user DAW: several people work in one project at the same time. Version 0.36.5. Everyone in a session needs 0.36.4 or 0.36.5. Projects from 0.30 and newer open.
 
 ## Getting started
 
