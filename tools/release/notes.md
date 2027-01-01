@@ -7,6 +7,8 @@ TORCH @VERSION@ for Windows, 64-bit.
 - **OPEN CLAUDE CODE:** if Claude Code is not signed in, this button opens it in a window of its own. You sign in there with your browser, without typing commands, and TORCH notices when it is done.
 
 ### Rack
+- **Tempo markers inside a sound:** with WARP on, a double-click on the wave adds a marker with its own tempo. The tempo is written beside each marker; click it to change it. The field beside WARP is gone.
+- **The mouse in the sound editor** works as in Edit: the upper half selects a new part, the lower half moves the selected part.
 - A sound from the list goes quiet as soon as you drag it, click it again or press Esc.
 
 ### Install
@@ -16,7 +18,7 @@ TORCH @VERSION@ for Windows, 64-bit.
 The program is not code-signed, so Windows SmartScreen may show a warning on first launch. The manual is included in English and Russian.
 
 ### Compatibility
-- Works in one session with 0.36.3.
+- Everyone in a session needs 0.36.4.
 - Projects from 0.30 and newer open.
 
 Изменения на русском: [CHANGELOG](https://github.com/neurosound9/torch/blob/main/CHANGELOG.md#что-нового-в-0364)

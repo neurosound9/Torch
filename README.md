@@ -131,7 +131,7 @@ The program is not code-signed, so Windows SmartScreen may show a warning on fir
 2. Click the torch at the top right and choose **Copy the invite**.
 3. Your partner pastes it on the start screen and presses **JOIN**.
 
-An invite is the key to your project, so send it only to people you want inside. Everyone in a session needs 0.36.3 or 0.36.4. Projects from 0.30 and newer open.
+An invite is the key to your project, so send it only to people you want inside. Everyone in a session needs 0.36.4. Projects from 0.30 and newer open.
 
 **Manual:** [English](docs/MANUAL.md) · [Русский](docs/MANUAL.ru.md) · **What is new:** [CHANGELOG](CHANGELOG.md)
 

@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.36.4. Everyone in a session needs 0.36.3 or 0.36.4. Projects from 0.30 and newer open.
+A multi-user DAW: several people work in one project at the same time. Version 0.36.4. Everyone in a session needs 0.36.4. Projects from 0.30 and newer open.
 
 ## Getting started
 
@@ -354,9 +354,10 @@ A new take is placed on the track, and what was under it stays in the previous p
 - **The window** can be resized and keeps its size and place. Ctrl+Z and the other keys work in it. A pad struck higher up with the mouse sounds louder.
 - **Several pads at once:** Ctrl or Shift and a click select them. Knobs, colour, output, CHOKE and REPEAT then count for all of them, Delete empties them.
 - **Sound.** Volume, pitch, pan, start and end, envelope, **FILTER** (left takes the highs, right the lows), velocity sensitivity, **REVERSE**, **GATE** or playing to the end, **MONO** (a new hit ends the one before). The knobs of a pad can be automated.
-- **Sound editor.** The mouse wheel zooms in down to single samples. Start, end, attack, decay, release and the fade at the end are dragged on the wave, and a line shows where it plays. Start and end snap to where the wave crosses zero, so that they do not click. **<** and **>** put the previous or next sound of the folder on the pad.
+- **Sound editor.** The mouse wheel zooms in down to single samples. Start, end, attack, decay, release and the fade at the end are dragged on the wave. As in Edit, dragging in the upper half selects a new part, and in the lower half it moves the selected part without changing its length. Shift and a click makes it longer or shorter. A line shows where it plays. Start and end snap to where the wave crosses zero, so that they do not click. **<** and **>** put the previous or next sound of the folder on the pad.
 - **Layers.** Shift and drop adds another sound to a pad, up to eight. Each has its own volume, pitch, pan, start, end, **M** and **S**. They play **TOGETHER**, **BY STRENGTH** or **IN TURN**.
-- **WARP.** A loop on a pad follows the tempo of the song and keeps its pitch. TORCH finds its tempo, and you can correct it.
+- **WARP.** A loop on a pad follows the tempo of the song and keeps its pitch. TORCH finds its tempo and writes it on the wave. Click the number to correct it.
+- **Tempo markers in a sound.** If its tempo changes, turn on **WARP** and double-click the wave: a marker with its own tempo appears, valid up to the next one. Drag it to where the tempo changes, and click its number to type the tempo, have it found, or say how many beats the part lasts. A double-click on a marker deletes it.
 - **REPEAT**, beside the knobs: while it is lit, the pad is repeated as long as you hold it, with the mouse or on a keyboard. Each pad has its own REPEAT and its own step, in the button below it. What you play that way is recorded as ordinary notes. Notes in clips are not repeated.
 - **Slicing.** Right-click a pad with a sound: cut at the attacks, at beats or into equal parts. The borders are moved on the wave, and the finished pieces go onto free pads. With **CLIP** you also get a MIDI clip that plays the loop from its pieces.
 - **One plugin for several pads.** Right-click a pad, **Instrument > From C2**, or drag it with Ctrl onto the pad that holds the plugin. It then plays that plugin, with its own note, which **PLAYS** changes. So C and A of a synthesizer can lie side by side. Such a pad has no effects or recorded audio of its own: its sound is on the pad with the plugin.

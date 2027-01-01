@@ -9,10 +9,12 @@
 - **OPEN CLAUDE CODE:** if Claude Code is not signed in, this button opens it in a window of its own. You sign in there with your browser, without typing commands, and TORCH notices when it is done.
 
 ### Rack
+- **Tempo markers inside a sound:** with WARP on, a double-click on the wave adds a marker with its own tempo. The tempo is written beside each marker; click it to change it. The field beside WARP is gone.
+- **The mouse in the sound editor** works as in Edit: the upper half selects a new part, the lower half moves the selected part.
 - A sound from the list goes quiet as soon as you drag it, click it again or press Esc.
 
 ### Compatibility
-- Works in one session with 0.36.3. Projects from 0.30 and newer open.
+- Everyone in a session needs 0.36.4. Projects from 0.30 and newer open.
 
 ## 0.36.3
 
@@ -87,10 +89,12 @@
 - **OPEN CLAUDE CODE:** если в Claude Code ещё не выполнен вход, эта кнопка открывает его в отдельном окне. Вы входите там через браузер, без команд, а TORCH сам замечает, что вход выполнен.
 
 ### Rack
+- **Темп-маркеры внутри звука:** при включённом WARP двойной щелчок по волне ставит маркер со своим темпом. Темп написан возле каждого маркера, щелчок по числу меняет его. Поля возле WARP больше нет.
+- **Мышь в редакторе звука** работает как в Edit: в верхней половине выделяется новый участок, в нижней двигается выделенный.
 - Звук из списка замолкает, как только вы его тащите, щёлкаете по нему ещё раз или нажимаете Esc.
 
 ### Совместимость
-- Работает в одной сессии с 0.36.3. Проекты 0.30 и новее открываются.
+- 0.36.4 нужна всем участникам сессии. Проекты 0.30 и новее открываются.
 
 ## Что нового в 0.36.3
 
