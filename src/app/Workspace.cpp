@@ -382,11 +382,11 @@ Workspace::Workspace (std::shared_ptr<Session> s) : session (std::move (s)), tim
     invite.onClick = [this] { inviteMenu().showMenuAsync (PopupMenu::Options().withTargetComponent (invite)); };
     toStart.onClick = [this] { session->locate (0); };
     playButton.onClick = [this] { if (session->isPlaying() || session->isCounting()) session->stop(); else session->play(); };
-    stopButton.onClick = [this] { if (session->isPlaying() || session->isRecording() || session->isCounting()) session->stop(); else session->engine().endNotes(); };       // a note that hangs is ended in any case
+    stopButton.onClick = [this] { if (session->isPlaying() || session->isRecording() || session->isCounting() || session->isRecordReady()) session->stop(); else session->engine().endNotes(); };       // a note that hangs is ended in any case
     recButton.onClick = [this]
     {
         if (! recButton.rightClick)
-            return session->toggleRecord();
+            return session->pressRecord();
         PopupMenu m;
         m.addSectionHeader ("WHO RECORDS");
         const auto there = session->recordsAt();
@@ -1480,7 +1480,7 @@ void Workspace::showRecordSign()
                       session->isMultiRec() && session->recordsAt().isEmpty(), session->recordsAt() });
     const auto bars = session->countIn();
     const auto keys = commands.keysOf ("Record");
-    recButton.setTooltip ("Record on the tracks whose own red button is lit. While playing, starts and ends the recording without stopping.\nNow: "
+    recButton.setTooltip ("Record on the tracks whose own red button is lit. Blinks when ready, and play starts the recording. While playing, starts and ends it without stopping.\nNow: "
                           + (session->recordsAt().isNotEmpty() ? "ONLY AT " + session->recordsAt() + ", " : session->isMultiRec() ? String ("MULTI REC, for everybody's armed tracks, ") : String()) + recordModeText (*session, {})
                           + (bars > 0 ? ", COUNT-IN " + String (bars) + (bars == 1 ? " BAR" : " BARS") : String()) + ". Right-click: change it" + (keys.isNotEmpty() ? ".  Key: " + keys : String()));
 }
@@ -1994,7 +1994,7 @@ void Workspace::refresh()
     const bool playing = session->isPlaying() || session->isCounting(), talking = session->voice().isRunning();
     playButton.setToggleState (playing, dontSendNotification);
     playButton.setColour (TextButton::buttonOnColourId, look::lit);
-    recButton.setToggleState (session->isRecIn(), dontSendNotification);
+    recButton.setToggleState (session->isRecIn() || session->isRecordReady(), dontSendNotification);
     lineRec.setToggleState (session->isAutomating(), dontSendNotification);
     {
         look::RecordSign sign { session->isAutomationMerging(), session->isAutomationPunch() };
@@ -2216,6 +2216,8 @@ void Workspace::timerCallback()
     showChosen (unit, bar);
     if (session->isCounting() || recButton.mode.beat > 0)
         showRecordSign();
+    if (session->isRecordReady())               // blinks until it starts
+        recButton.setToggleState (Time::getMillisecondCounter() / 450 % 2 == 0, dontSendNotification);
     if (session->unreadMessages() > 0)          // blinks until somebody looks
         chat.setToggleState (Time::getMillisecondCounter() / 450 % 2 == 0, dontSendNotification);
     const auto link_ = session->engine().isLinkOn() ? "LINK " + String (session->engine().getNumLinkPeers()) : String ("LINK");

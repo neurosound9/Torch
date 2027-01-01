@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.36.2. Everyone in a session needs 0.36.2. Projects from 0.30 and newer open.
+A multi-user DAW: several people work in one project at the same time. Version 0.36.3. Everyone in a session needs 0.36.3. Projects from 0.30 and newer open.
 
 ## Getting started
 
@@ -302,7 +302,7 @@ So that the volume does not jump, the controller's knob starts to act when it re
 ## Recording
 
 1. Choose the input of the track with the **IN 1** button (or **MIDI** on a MIDI track) and press the red dot on the track: it is ready to record. On a very low track the dot is beside the name.
-2. Press **REC**. Pressing it again ends the recording, and playback goes on.
+2. Press **REC**. It blinks: ready. **PLAY** or Space starts the recording. During playback, **REC** starts and ends the recording at once, and playback goes on. The keys Ctrl+Space, F12 and Num 3 start recording right away, without PLAY.
 
 **Hearing the input.** The **I** button on the track plays the sound of the input through its plugins. On a MIDI track it lets the notes from the keyboard through. The buttons are hidden through **VIEW**: **MON** is monitoring, **INPUT** is the choice of the sound card input.
 
@@ -352,12 +352,12 @@ A new take is placed on the track, and what was under it stays in the previous p
 
 - Drop sounds onto the pads or right-click a pad. Several files at once fill the pads in order. Instead of a sample you can put your own VST instrument on a pad. A clip from Edit can be dragged onto a pad too: the pad plays exactly the part that the clip plays.
 - **The window** can be resized and keeps its size and place. Ctrl+Z and the other keys work in it. A pad struck higher up with the mouse sounds louder.
-- **Several pads at once:** Ctrl or Shift and a click select them. Knobs, colour, output and CHOKE then count for all of them, Delete empties them.
+- **Several pads at once:** Ctrl or Shift and a click select them. Knobs, colour, output, CHOKE and REPEAT then count for all of them, Delete empties them.
 - **Sound.** Volume, pitch, pan, start and end, envelope, **FILTER** (left takes the highs, right the lows), velocity sensitivity, **REVERSE**, **GATE** or playing to the end, **MONO** (a new hit ends the one before). The knobs of a pad can be automated.
 - **Sound editor.** The mouse wheel zooms in down to single samples. Start, end, attack, decay, release and the fade at the end are dragged on the wave, and a line shows where it plays. Start and end snap to where the wave crosses zero, so that they do not click. **<** and **>** put the previous or next sound of the folder on the pad.
 - **Layers.** Shift and drop adds another sound to a pad, up to eight. Each has its own volume, pitch, pan, start, end, **M** and **S**. They play **TOGETHER**, **BY STRENGTH** or **IN TURN**.
 - **WARP.** A loop on a pad follows the tempo of the song and keeps its pitch. TORCH finds its tempo, and you can correct it.
-- **REP** on a pad repeats it while you hold it, and what you play that way is recorded as ordinary notes. The **REPEAT** menu sets the step.
+- **REPEAT**, beside the knobs: while it is lit, the pad is repeated as long as you hold it, with the mouse or on a keyboard. Each pad has its own REPEAT and its own step, in the button below it. What you play that way is recorded as ordinary notes. Notes in clips are not repeated.
 - **Slicing.** Right-click a pad with a sound: cut at the attacks, at beats or into equal parts. The borders are moved on the wave, and the finished pieces go onto free pads. With **CLIP** you also get a MIDI clip that plays the loop from its pieces.
 - **One plugin for several pads.** Right-click a pad, **Instrument > From C2**, or drag it with Ctrl onto the pad that holds the plugin. It then plays that plugin, with its own note, which **PLAYS** changes. So C and A of a synthesizer can lie side by side. Such a pad has no effects or recorded audio of its own: its sound is on the pad with the plugin.
 - **CHOKE:** pads with the same number cut each other off, for example an open and a closed hi-hat.

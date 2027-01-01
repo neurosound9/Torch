@@ -11,8 +11,8 @@
 /** Length-prefixed frames over TCP: [u32 size][u8 kind][payload], little endian. */
 namespace nd
 {
-constexpr int protocolVersion = 27;
-constexpr auto versionName = "0.36.2";        ///< the first TORCH that speaks it
+constexpr int protocolVersion = 28;
+constexpr auto versionName = "0.36.3";        ///< the first TORCH that speaks it
 constexpr int defaultPort = 47800;
 
 enum class FrameKind : juce::uint8 { json = 1, data = 2 };

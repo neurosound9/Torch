@@ -48,6 +48,14 @@ public:
             rack.addChokeTo (m, rack.meant (rack.chosen), now);
             m.showMenuAsync (PopupMenu::Options().withTargetComponent (choke).withDeletionCheck (*this));
         };
+        repeat.onClick = [this] { set ({ { "repeat", ! repeat.getToggleState() } }); };
+        step.onClick = [this]
+        {
+            PopupMenu m;
+            for (auto& [text, beats] : repeats)
+                m.addItem (text, true, std::abs (beats - stepNow()) < 0.001, [this, b = beats] { set ({ { "repeat", true }, { "repeatStep", b } }); });
+            m.showMenuAsync (PopupMenu::Options().withTargetComponent (step).withDeletionCheck (*this));
+        };
         key.onClick = [this]
         {
             PopupMenu m;
@@ -81,7 +89,7 @@ public:
             };
             addChildComponent (knob);
         }
-        for (auto* c : std::initializer_list<Component*> { &name, &loadSound, &choke, &key, &inserts, &sends, &routing, &volume, &pan, &meter })
+        for (auto* c : std::initializer_list<Component*> { &name, &loadSound, &choke, &repeat, &step, &key, &inserts, &sends, &routing, &volume, &pan, &meter })
             addAndMakeVisible (c);
         for (auto* c : std::initializer_list<Component*> { &gate, &mono, &open, &before, &after })
             addChildComponent (c);
@@ -116,6 +124,11 @@ public:
         gate.setToggleState (sampler && i->num (("p" + String ((int) SamplerKnob::gate)).toRawUTF8()) >= 0.5, dontSendNotification);
         choke.setButtonText (number ("choke") > 0 ? "CHOKE " + String (number ("choke")) : String ("NO CHOKE"));
         choke.setToggleState (number ("choke") > 0, dontSendNotification);
+        repeat.setToggleState (t->flag ("repeat"), dontSendNotification);
+        for (auto& [text, beats] : repeats)
+            if (std::abs (beats - stepNow()) < 0.001)
+                step.setButtonText (text);
+        step.setAlpha (t->flag ("repeat") ? 1.0f : 0.5f);
         key.setButtonText ("PLAYS " + pads::nameOfNote (number ("padKey")));
         if (host == nullptr)
             routing.show (true, false);
@@ -198,12 +211,15 @@ public:
         r.removeFromTop (4);
         auto grid = r.removeFromTop (3 * 62);
         const auto cell = [&] (int i) { return Rectangle<int> (grid.getX() + i % 5 * (grid.getWidth() / 5), grid.getY() + i / 5 * 62, grid.getWidth() / 5, 62); };
-        // the fifth place of the second row is for the two switches
+        // the last places of the second and the third row are for the switches
         for (int i = 0; i < knobs.size(); ++i)
             knobs[i]->setBounds (cell (i < 9 ? i : i + 1).withTrimmedBottom (1));
-        auto switches = cell (9).reduced (4, 7);
-        mono.setBounds (switches.removeFromTop (21));
-        gate.setBounds (switches.removeFromBottom (21));
+        auto switches = cell (9).getUnion (cell (14)).reduced (4, 1);
+        for (auto* c : { &mono, &gate, &repeat, &step })
+        {
+            c->setBounds (switches.removeFromTop (22));
+            switches.removeFromTop (c == &repeat ? 2 : c == &gate ? 20 : 6);
+        }
         r.removeFromTop (4);
         auto row = r.removeFromTop (22);
         if (linked)
@@ -211,6 +227,12 @@ public:
         key.setBounds (row.removeFromLeft (110));
         row.removeFromLeft (6);
         choke.setBounds (row.removeFromLeft (100));
+        if (linked)
+            for (auto* c : { &repeat, &step })
+            {
+                row.removeFromLeft (6);
+                c->setBounds (row.removeFromLeft (c == &step ? 56 : 80));
+            }
         r.removeFromTop (4);
         row = r.removeFromTop (50);
         meter.setBounds (row.removeFromRight (meter.widthFor (7)));
@@ -238,6 +260,8 @@ private:
     look::Button mono { "MONO", look::lit, "Lit: each hit ends the one before. Otherwise they sound together" };
     look::Button gate { "GATE", look::lit, "Lit: it sounds only as long as the note. Otherwise to its end" };
     look::Button choke { {}, look::lit, "Pads of the same group cut each other off, like an open and a closed hi-hat" };
+    look::Button repeat { "REPEAT", look::lit, "Lit: while this pad is held, it is played again and again" };
+    look::Button step { {}, look::text, "How fast REPEAT plays this pad. Each pad has its own" };
     look::Button key { {}, look::text, "The note that its instrument and its MIDI out get, whichever pad it lies on" };
     bool linked = false;
     static constexpr int shownKnobs[] { SamplerKnob::gain, SamplerKnob::pitch, SamplerKnob::fine, SamplerKnob::pan, SamplerKnob::filter,
@@ -254,6 +278,20 @@ private:
     {
         auto* t = session.doc().find (padId);
         return t != nullptr ? roundToInt (t->num (what)) : 0;
+    }
+    double stepNow() const
+    {
+        auto* t = session.doc().find (padId);
+        return t != nullptr ? t->num ("repeatStep") : 0.25;
+    }
+    /** For this pad and all that are picked with it. */
+    void set (const Props& p)
+    {
+        Changes c;
+        for (auto& id : rack.meant (rack.chosen))
+            if (session.doc().find (id) != nullptr)
+                c.push_back (Change::set (id, p));
+        session.perform (c);
     }
     automation::Target target (int k) const     { return { insert, knobKey (k) }; }
     void setKnob (int k, double value, const String& g = {})
@@ -476,11 +514,9 @@ PadRack::PadRack (Session& s, String id) : session (s), rackId (std::move (id)),
     browser.onPreset = [this] (const File& f) { loadPreset (f); };
     browser.onSave = [this] { savePreset(); };
     layers = std::make_unique<Layers> (*this);
-    step.onClick = [this] { showSteps(); };
     addAndMakeVisible (editor);
     addAndMakeVisible (browser);
     addAndMakeVisible (*layers);
-    addAndMakeVisible (step);
     setWantsKeyboardFocus (true);
     session.overPads = [this] (Point<int> screen, const String& clip, bool letGo) { return carryClip (screen, clip, letGo); };
     if (const auto there = pads::of (session.doc(), rackId); ! there.empty())
@@ -526,9 +562,6 @@ void PadRack::changeListenerCallback (ChangeBroadcaster*)
     layerPad = pad;
     layersBefore = many;
     picked.insert (chosen);
-    for (auto& [text, beats] : repeats)
-        if (std::abs (beats - repeatStep()) < 0.001)
-            step.setButtonText ("REPEAT  " + String (text));
     layers->refresh();
     if (detail != nullptr && detail->getPad() != pad)
         detail.reset();
@@ -590,7 +623,6 @@ Rectangle<int> PadRack::padArea (int note) const
 }
 Rectangle<int> PadRack::muteArea (int note) const   { const auto r = padArea (note); return { r.getX() + 6, r.getBottom() - 22, 22, 16 }; }
 Rectangle<int> PadRack::soloArea (int note) const   { return muteArea (note).translated (26, 0); }
-Rectangle<int> PadRack::repeatArea (int note) const { const auto r = padArea (note); return muteArea (note).withX (r.getX() + 58).withRight (jmin (r.getRight() - 6, r.getX() + 90)); }
 
 Rectangle<int> PadRack::detailArea() const          { return { getWidth() - margin - detailWidth, margin, detailWidth, topHeight() }; }
 
@@ -609,7 +641,6 @@ void PadRack::resized()
     if (layers != nullptr)
         layers->setBounds (below.removeFromTop (layersHeight));
     editor.setBounds (below.withTrimmedTop (4));
-    step.setBounds (gridLeft + 4 * padWidth() + 3 * gap - 110, margin - 3, 110, 20);
     if (detail != nullptr)
         detail->setBounds (detailArea());
     if (empty != nullptr)
@@ -629,7 +660,7 @@ void PadRack::paint (Graphics& g)
     g.drawText (rack->str ("name"), overviewArea().getX(), margin - 2, 300, 20, Justification::centredLeft);
     g.setColour (look::dim);
     g.setFont (look::font (10));
-    g.drawText (String (there.size()) + (there.size() == 1 ? " PAD" : " PADS"), step.getX() - 90, margin - 2, 80, 20, Justification::centredRight);
+    g.drawText (String (there.size()) + (there.size() == 1 ? " PAD" : " PADS"), gridLeft + 4 * padWidth() + 3 * gap - 80, margin - 2, 80, 20, Justification::centredRight);
 
     // all 128 of them, with a frame around the sixteen that are shown
     const auto all = overviewArea().toFloat();
@@ -678,6 +709,10 @@ void PadRack::paint (Graphics& g)
             told.add (String ((int) many) + " SOUNDS");
         if (const int c = roundToInt (i->second->num ("choke")); c > 0)
             told.add ("CH " + String (c));
+        if (i->second->flag ("repeat"))
+            for (auto& [text, beats] : repeats)
+                if (std::abs (beats - i->second->num ("repeatStep")) < 0.001)
+                    told.add ("R " + String (text));
         g.drawText (told.joinIntoString ("  "), padArea (n).reduced (7, 5).withTrimmedRight (24), Justification::topLeft);
         const bool muted = i->second->flag ("mute"), soloed = session.solo.count (i->second->id) != 0;
         for (auto& [area, text, on, light2] : { std::tuple (muteArea (n), "M", muted, look::red), std::tuple (soloArea (n), "S", soloed, look::warn) })
@@ -695,14 +730,6 @@ void PadRack::paint (Graphics& g)
             g.setFont (look::font (10));
             g.drawText (text, area, Justification::centred);
         }
-        const auto area = repeatArea (n);
-        const bool on = repeating && held == n;
-        g.setColour (on ? look::lit : ink.withAlpha (0.45f));
-        if (on)     g.fillRect (area);
-        else        g.drawRect (area, 1);
-        g.setColour (on ? look::wave : ink);
-        g.setFont (look::font (9));
-        g.drawText ("REP", area, Justification::centred);
     }
 
     g.setColour (look::faint);
@@ -748,20 +775,6 @@ String PadRack::layerId() const
     return isPositiveAndBelow (layer, (int) all.size()) ? all[(size_t) layer]->id : String();
 }
 
-double PadRack::repeatStep() const
-{
-    const auto kept = session.preference ("padRepeat").getDoubleValue();
-    return kept > 0 ? kept : 0.25;
-}
-
-void PadRack::showSteps()
-{
-    PopupMenu m;
-    for (auto& [text, beats] : repeats)
-        m.addItem (text, true, std::abs (beats - repeatStep()) < 0.001, [this, b = beats] { session.setPreference ("padRepeat", String (b, 6)); changeListenerCallback (nullptr); });
-    m.showMenuAsync (PopupMenu::Options().withTargetComponent (step).withDeletionCheck (*this));
-}
-
 void PadRack::remove (int note)
 {
     if (const auto ids = meant (note); ! ids.empty() && ! session.mayNot())
@@ -779,12 +792,10 @@ bool PadRack::keyPressed (const KeyPress& k)
     return false;               // everything else works as in the main window
 }
 
-void PadRack::play (int note, bool on, int velocity, bool again)
+void PadRack::play (int note, bool on, int velocity)
 {
     const auto m = on ? MidiMessage::noteOn (1, note, (uint8) velocity) : MidiMessage::noteOff (1, note);
-    if (on && again)    session.engine().playRepeated (rackId, m, repeatStep());
-    else                session.engine().playNote (rackId, m);
-    repeating = on && again;
+    session.engine().playHeld (rackId, m);
     held = on ? note : -1;
     if (on)
         lit[note] = Time::getMillisecondCounterHiRes();
@@ -846,7 +857,7 @@ void PadRack::mouseDown (const MouseEvent& e)
         // the higher up it is hit, the harder
         const auto r = padArea (note);
         const auto height = 1 - (e.position.y - (float) r.getY()) / (float) jmax (1, r.getHeight());
-        play (note, true, repeatArea (note).contains (e.getPosition()) ? 100 : jlimit (1, 127, roundToInt (40 + 100 * height)), repeatArea (note).contains (e.getPosition()));
+        play (note, true, jlimit (1, 127, roundToInt (40 + 100 * height)));
     }
 }
 
@@ -859,9 +870,13 @@ void PadRack::mouseDrag (const MouseEvent& e)
         carried = linking;
         unpick = -1;
     }
-    if ((held < 0 && carried < 0) || repeating)
+    if (held < 0 && carried < 0)
         return;
-    if (carried < 0 && e.getDistanceFromDragStart() > 8)
+    // one that repeats is held for long, so it is only taken along when the mouse leaves it
+    const auto there = pads::of (session.doc(), rackId);
+    const auto pad = there.find (held);
+    const bool repeats = pad != there.end() && pad->second->flag ("repeat");
+    if (carried < 0 && (repeats ? noteAt (e.getPosition()) != held : e.getDistanceFromDragStart() > 8))
     {
         carried = held;
         play (held, false);

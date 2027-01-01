@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # has to be known before project()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Torch VERSION 0.36.2 LANGUAGES C CXX)
+project(Torch VERSION 0.36.3 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()

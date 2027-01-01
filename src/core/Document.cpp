@@ -68,6 +68,8 @@ const std::vector<Schema>& schemas()
             { "pad",      K::number, -1, 127, -1 },          // a pad: the note of the rack that it plays
             { "padKey",   K::number, 0, 127, 60 },           // the note that its instrument gets for that
             { "choke",    K::number, 0, 16, 0 },             // pads with the same number cut each other off, 0: none
+            { "repeat",   K::boolean, 0, 0, 0 },             // a pad: while it is held it is played again and again
+            { "repeatStep", K::number, 0.015625, 4, 0.25 },  // at this distance in beats
             { "from",     K::parentId, 0, 0, 0 },            // a pad: the one whose instrument plays its notes too
             { "catch",    K::boolean, 0, 0, 0 },             // a pad: its sound is recorded when its rack is
             { "owner",    K::text, 0, 0, 0 },                // remote tracks: who sends what is heard there

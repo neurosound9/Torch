@@ -162,10 +162,8 @@ public:
     void endNotes (const String& track = {});
     void playNote (const String& track, const juce::MidiMessage&);
 
-    /** While a pad is held it is played again and again, at this distance in beats. 0: not. Counts for what is pressed from now on.
-        With playNote() it is said for each note. */
-    void setRepeat (double beats);
-    void playRepeated (const String& rack, const juce::MidiMessage&, double beats);
+    /** The same with a pad of a rack that is held: if it has REPEAT it is played again and again until it is let go. */
+    void playHeld (const String& rack, const juce::MidiMessage&);
 
     /** The sound of these pads is recorded whenever something is recorded: behind the instrument, before effects and fader.
         What comes of it arrives with the other recordings. Counts from the next recording on. */

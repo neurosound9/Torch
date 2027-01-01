@@ -12571,17 +12571,46 @@ static void testCatch()
     }
 
     // held: again and again, as long as it is held. 120 BPM, sixteenths: every 6000 samples
-    heard.clear();
-    e.playRepeated (rack, juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), 0.25);
-    run (1.0);
-    e.playRepeated (rack, juce::MidiMessage::noteOff (1, 36), 0.25);
-    const auto until = heard.size();
-    run (0.5);
-    const auto all = hits (heard.data(), heard.size());
-    CHECK (all.size() >= 7 && all.size() <= 9 && all.back() < (double) until + 2000);
-    for (size_t i = 1; i < all.size(); ++i)
-        if (std::abs (all[i] - all[i - 1] - 6000) > (i == 1 ? 240 : 30))       // the first one came when somebody pressed
-            { std::cout << "repeated after " << all[i] - all[i - 1] << " samples instead of 6000" << std::endl; CHECK (false); }
+    // Each pad with its own step, and one without
+    d.apply (tx (edits::samplesToPads (d, rack, 37, { { String::repeatedString ("b", 64) + ".wav", "Two" }, { String::repeatedString ("c", 64) + ".wav", "Three" } })));
+    const auto there = pads::of (d, rack);
+    d.apply (tx ({ Change::set (pad, { { "repeat", true } }), Change::set (there.at (37)->id, { { "repeat", true }, { "repeatStep", 0.5 } }) }));
+    e.sync (d);
+    run (0.3);
+    const auto press = [&] (int note, bool keys, int distance)
+    {
+        heard.clear();
+        const auto send = [&] (const juce::MidiMessage& m)
+        {
+            if (keys)   e.playKeys (m);
+            else        e.playHeld (rack, m);
+        };
+        send (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100));
+        run (1.0);
+        send (juce::MidiMessage::noteOff (1, note));
+        const auto until = heard.size();
+        run (0.5);
+        const auto all = hits (heard.data(), heard.size());
+        if (distance == 0)
+        {
+            CHECK (all.size() == 1);
+            return;
+        }
+        const int wanted = 48000 / distance;
+        CHECK ((int) all.size() >= wanted - 1 && (int) all.size() <= wanted + 1 && all.back() < (double) until + 2000);
+        for (size_t i = 1; i < all.size(); ++i)
+            if (std::abs (all[i] - all[i - 1] - distance) > (i == 1 ? 240 : 30))       // the first one came when somebody pressed
+                { std::cout << "repeated after " << all[i] - all[i - 1] << " samples instead of " << distance << std::endl; CHECK (false); }
+    };
+    // by mouse, and from a keyboard with input monitoring, which has to be heard as well
+    e.setInputs ({ { rack, { EngineBridge::computerKeys, 0, false, true, false } } });
+    run (0.2);
+    for (const bool keys : { false, true })
+    {
+        press (36, keys, 6000);
+        press (37, keys, 12000);
+        press (38, keys, 0);
+    }
 }
 
 /** A kind of devices with one that works, one that never comes back and one that crashes. */

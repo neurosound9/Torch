@@ -61,7 +61,7 @@ Document reduced (const Document& d, const String& trackId, bool withPlugins)
 String digest (const Document& d)
 {
     // these came later than the first projects with frozen tracks, and nobody hears them
-    std::set<String> newer { "retrig", "of", "full", "inactive", "multiRec", "tracksMade", "listenAt", "rack", "pad", "padKey", "choke", "from", "catch", "live", "title" };
+    std::set<String> newer { "retrig", "of", "full", "inactive", "multiRec", "tracksMade", "listenAt", "rack", "pad", "padKey", "choke", "repeat", "repeatStep", "from", "catch", "live", "title" };
     // these are heard, but only where somebody has set them
     const std::set<String> heard { "keyFrom", "sample", "side", "p8", "p9", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "loopTempo", "layerMute", "layerSolo", "layerPlay" };
     newer.insert (heard.begin(), heard.end());

@@ -2861,12 +2861,12 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
     /** The pads of all racks, for what is played live. Under playersLock, but for isPad(). */
     struct PadsOf
     {
-        struct Pad { String rack; std::map<int, int> keys; int choke = 0; FillPlugin* plugin = nullptr; };
+        struct Pad { String rack; std::map<int, int> keys; std::map<int, double> repeats; int choke = 0; FillPlugin* plugin = nullptr; };
         std::map<String, Pad> all;
         bool isPad (const String& id) const                     { return all.count (id) != 0; }
         void setPlugin (const String& id, FillPlugin* p)        { if (const auto i = all.find (id); i != all.end()) i->second.plugin = p; }
-        /** "noted": where it lies in the recording. "repeat": in beats, while it is held. "but": this pad has it already. */
-        void play (const String& rack, const juce::MidiMessage& m, double noted = -2, double repeat = 0, const String& but = {})
+        /** "noted": where it lies in the recording. "held": pads with REPEAT go on while it is. "but": this pad has it already. */
+        void play (const String& rack, const juce::MidiMessage& m, double noted = -2, bool held = false, const String& but = {})
         {
             int cuts = 0;
             if (m.isNoteOn())
@@ -2882,8 +2882,8 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                     {
                         if (m.isNoteOff())
                             p.plugin->endRepeat (k->first);
-                        else if (repeat > 0)
-                            p.plugin->beginRepeat (k->first, k->second, m.getVelocity(), repeat);
+                        else if (const auto r = p.repeats.find (k->first); held && r != p.repeats.end())
+                            p.plugin->beginRepeat (k->first, k->second, m.getVelocity(), r->second);
                     }
                 }
         }
@@ -2898,6 +2898,10 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
             auto& p = padsOf.all[t.id];
             p.rack = rack->id;
             p.keys = keysOf (d, t);
+            p.repeats.clear();                      // also of the pads that play the instrument of this one
+            for (auto& [note, pad] : pads::of (d, rack->id))
+                if (p.keys.count (note) != 0 && pad->flag ("repeat"))
+                    p.repeats[note] = pad->num ("repeatStep");
             p.choke = juce::roundToInt (t.num ("choke"));
         }
         else
@@ -2911,14 +2915,21 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
     std::vector<Played> played;                 ///< during a recording: into which track, and when, as if the loop did not go back. Under playersLock
     String allMidi;                             ///< the input that stands for all of them. Set before anything can play
 
-    /** On a MIDI thread, or on the audio thread. The message has the time of the engine's stream. */
-    void notePlayed (const String& input, const juce::MidiMessage& m)
+    /** Where in the song something lies that is played at this time of the engine's stream. Only during a recording, else -1. */
+    double placeOf (double streamTime) const
     {
-        double at = -1;
         if (hearsRecording)
             if (auto* c = edit->getTransport().getCurrentPlaybackContext())
                 // the engine adds the delay of the card. But what is heard at that moment is what it made that much earlier
-                at = c->globalStreamTimeToEditTimeUnlooped (m.getTimeStamp()).inSeconds() - 2 * engine.getDeviceManager().getOutputLatencySeconds();
+                return c->globalStreamTimeToEditTimeUnlooped (streamTime).inSeconds() - 2 * engine.getDeviceManager().getOutputLatencySeconds();
+        return -1;
+    }
+    void playHere (const String& track, const juce::MidiMessage&, bool held);
+
+    /** On a MIDI thread, or on the audio thread. The message has the time of the engine's stream. */
+    void notePlayed (const String& input, const juce::MidiMessage& m)
+    {
+        const double at = placeOf (m.getTimeStamp());
         const juce::SpinLock::ScopedLockType sl (playersLock);
         for (auto& [id, p] : players)
             if (std::any_of (p.inputs.begin(), p.inputs.end(), [&] (auto& s) { return (s.id == input || (s.id == allMidi && input != computerKeys)) && s.lets (m.getChannel()); }))
@@ -2926,15 +2937,13 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
                 if (p.heard)
                 {
                     p.plugin->play (m);
-                    padsOf.play (id, m, at, repeatStep);
+                    padsOf.play (id, m, at, true);
                 }
                 if (at > -1 && p.armed && played.size() < 200000)
                     played.push_back ({ id, m, at });
                 toOthers.push (id, m);
             }
     }
-
-    std::atomic<double> repeatStep { 0 };
 
     /** On an audio thread: a pad that is held was played once more. */
     void repeated (const String& pad, int note, const juce::MidiMessage& m, double at)
@@ -2947,7 +2956,7 @@ struct EngineBridge::Impl : private te::AbletonLink::Listener, private te::Trans
         const auto& rack = i->second.rack;
         // the others only have to know whether it cuts them off
         if (m.isNoteOn() && i->second.choke > 0)
-            padsOf.play (rack, m, -2, 0, pad);
+            padsOf.play (rack, m, -2, false, pad);
         const auto p = players.find (rack);
         if (p == players.end())
             return;
@@ -3959,27 +3968,30 @@ void EngineBridge::setFilled (std::set<String> tracks, TrackFiller& f)
     impl->applyAhead();
 }
 
-void EngineBridge::playNote (const String& track, const juce::MidiMessage& m)
+void EngineBridge::playNote (const String& track, const juce::MidiMessage& m)      { impl->playHere (track, m, false); }
+void EngineBridge::playHeld (const String& rack, const juce::MidiMessage& m)       { impl->playHere (rack, m, true); }
+
+void EngineBridge::Impl::playHere (const String& track, const juce::MidiMessage& m, bool held)
 {
-    const auto t = impl->tracks.find (track);
-    if (t == impl->tracks.end() || t->second.track == nullptr)
+    const auto t = tracks.find (track);
+    if (t == tracks.end() || t->second.track == nullptr)
         return;
+    const double at = held ? placeOf (juce::Time::getMillisecondCounterHiRes() * 0.001) : -1;
     {
-        const juce::SpinLock::ScopedLockType sl (impl->playersLock);
-        impl->padsOf.play (track, m);
+        const juce::SpinLock::ScopedLockType sl (playersLock);
+        padsOf.play (track, m, at > -1 ? at : -2, held);
+        // what REPEAT adds to it is recorded and heard by the others, so this is too
+        if (const auto p = players.find (track); held && p != players.end())
+        {
+            if (at > -1 && p->second.armed && played.size() < 200000)
+                played.push_back ({ track, m, at });
+            toOthers.push (track, m);
+        }
     }
     if (t->second.fill != nullptr)          // it does not lose anything when the engine puts its tracks together anew
         static_cast<FillPlugin&> (*t->second.fill).play (m);
     else
         t->second.track->injectLiveMidiMessage (m, {});
-}
-
-void EngineBridge::setRepeat (double beats)                 { impl->repeatStep = beats; }
-
-void EngineBridge::playRepeated (const String& rack, const juce::MidiMessage& m, double beats)
-{
-    const juce::SpinLock::ScopedLockType sl (impl->playersLock);
-    impl->padsOf.play (rack, m, -2, beats);
 }
 
 void EngineBridge::setCaught (std::set<String> pads)        { impl->caughtPads = std::move (pads); }

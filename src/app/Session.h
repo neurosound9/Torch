@@ -410,7 +410,11 @@ public:
     std::vector<nd::EngineBridge::Input> inputs() const     { return audio->getInputs(); }
     void inputsChanged();
 
+    /** Starts a recording at once, or ends it. */
     void toggleRecord();
+    /** The large record button: while the song stands it only gets ready, and play starts the recording. */
+    void pressRecord();
+    bool isRecordReady() const                              { return recordReady; }
     bool isRecording() const                                { return recordWanted; }
     double recordingToldAt = 0;                 ///< somebody else pressed the record button for all
     /** Bars that the click counts before a recording starts: 0, 1 or 2. Personal. */
@@ -1352,7 +1356,8 @@ private:
     void oscControl (const nd::automation::Target&, const nd::OscLink::Wish&);
     juce::String oscStep (const juce::String& what);
     void readLiveSettings();
-    bool recordWanted = false;
+    bool recordWanted = false, recordReady = false;
+    bool armForRecording();
     double recordedFrom = 0, lastBeat = 0;
     bool captureRefused = false;
     struct RecordMode { std::optional<bool> merge, punch; bool add = false; };

@@ -168,7 +168,7 @@ Changes takeOver (const Document& here, const Document& from, const Wishes& wish
             continue;
         Props p { { "name", t->str ("name") }, { "kind", t->str ("kind") }, { "colour", t->num ("colour") }, { "comment", t->str ("comment") }, { "order", order++ },
                   { "folder", busFor (t->str ("folder")) } };
-        for (auto* key : { "drums", "inQuantise", "inGrid", "inStrength", "quality", "rack", "pad", "padKey", "choke", "catch" })
+        for (auto* key : { "drums", "inQuantise", "inGrid", "inStrength", "quality", "rack", "pad", "padKey", "choke", "repeat", "repeatStep", "catch" })
             p[key] = t->props.at (key);
         if (const auto i = place.find (t->str ("from")); i != place.end())
             p["from"] = i->second;

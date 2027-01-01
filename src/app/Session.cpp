@@ -563,6 +563,13 @@ void Session::play()
 {
     if (counting.on)
         return cancelCounting();
+    if (std::exchange (recordReady, false))
+    {
+        toggleRecord();
+        if (isRecIn() || counting.on || recordLater || isPlaying())
+            return;
+        sendChangeMessage();                // it could not, and has said why. Then it only plays
+    }
     playUntil.reset();
     followPointer();
     const auto from = std::exchange (pointerAt, std::nullopt).value_or (getBeat());
@@ -647,6 +654,8 @@ void Session::playFrom (double beat)
 
 void Session::stop()
 {
+    if (std::exchange (recordReady, false))
+        sendChangeMessage();
     if (! modes.returns || ! isPlaying() || counting.on)
         return stopAt (getBeat());
     if (recordWanted || audio->isRecording())
@@ -1505,7 +1514,7 @@ void Session::press (const automation::Target& t)
 {
     if (t.key == "play")        return isPlaying() ? stop() : play();
     if (t.key == "stop")        return stop();
-    if (t.key == "record")      return toggleRecord();
+    if (t.key == "record")      return pressRecord();
     if (t.key == "loop")        return toggleLoop();
     if (t.key == "click")       return toggleClick();
     if (t.key == "start")       return locate (0);
@@ -1672,6 +1681,8 @@ void Session::timerCallback()
     followHanding();
     followConsolidating();
     followMultiRec();
+    if (recordReady && isPlaying() && audio->isPlaying())
+        toggleRecord();                     // somebody else, or another program, has pressed play
     followRoom();
     followHands();
     followTurned();
@@ -2265,8 +2276,39 @@ void Session::toggleArmed (const String& id)
 
 void Session::inputsChanged()       { applyArmed(); }
 
+void Session::pressRecord()
+{
+    if (std::exchange (recordReady, false))
+        return sendChangeMessage();
+    if (isPlaying() || isRecIn() || counting.on || recordLater)
+        return toggleRecord();
+    if (mayNot())
+        return;
+    if (slow)
+        return showMessage ("RECORDING WORKS AT FULL SPEED ONLY");
+    if (! startsForOthers() && recordsAt().isEmpty() && ! armForRecording())
+        return;
+    recordReady = true;
+    showMessage ("READY TO RECORD. PLAY STARTS IT", 3000);
+    sendChangeMessage();
+}
+
+/** The chosen track, if none is armed yet. false: there is nothing to record on. */
+bool Session::armForRecording()
+{
+    if (auto* t = doc().find (selectedTrack); ! readyToRecord() && t != nullptr && ! routing::isBus (*t))
+    {
+        auto* rack = pads::rackOf (doc(), selectedTrack);
+        toggleArmed (rack != nullptr ? rack->id : selectedTrack);
+    }
+    if (! readyToRecord())
+        showMessage ("PRESS R ON THE TRACK THAT YOU WANT TO RECORD");
+    return readyToRecord();
+}
+
 void Session::toggleRecord()
 {
+    recordReady = false;
     const auto on = [this] { return recordWanted || counting.on; };
     const bool was = on();
     toggleRecordAlone();
@@ -2337,13 +2379,8 @@ void Session::toggleRecordAlone()
         tellRecording (true);
         return sendChangeMessage();
     }
-    if (auto* t = doc().find (selectedTrack); armed.empty() && t != nullptr && ! routing::isBus (*t))
-    {
-        auto* rack = pads::rackOf (doc(), selectedTrack);
-        toggleArmed (rack != nullptr ? rack->id : selectedTrack);
-    }
-    if (armed.empty())
-        return showMessage ("PRESS R ON THE TRACK THAT YOU WANT TO RECORD");
+    if (! armForRecording())
+        return;
     if (loop().isActive() && inSeconds (doc().tempo(), loop()).length() < EngineBridge::shortestRecordedLoop)
         return showMessage ("A LOOP TO RECORD IN HAS TO BE LONGER THAN 2 SECONDS");
 

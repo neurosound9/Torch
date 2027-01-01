@@ -47,7 +47,6 @@ private:
     juce::String layerPad;
     int layersBefore = 0;
     int layer = 0;                          ///< of the chosen pad, whose sound is shown
-    bool repeating = false;                 ///< it was pressed at its button REP
     int held = -1;                          ///< the note that sounds while the mouse is down
     int linking = -1, unpick = -1;          ///< pressed with Ctrl: perhaps it is pulled onto another one, perhaps it only leaves the choice
     int carried = -1, over = -1;            ///< a pad on its way to another place, and the place under the mouse
@@ -55,7 +54,6 @@ private:
     std::unique_ptr<Detail> detail;
     std::unique_ptr<Empty> empty;           ///< what a place without a pad has
     std::unique_ptr<Layers> layers;
-    look::Button step { {}, look::text, "How fast the button REP of a pad repeats it" };
     Listen listen;
     PadEditor editor;
     PadBrowser browser;
@@ -68,16 +66,13 @@ private:
     juce::Rectangle<int> padArea (int note) const;
     juce::Rectangle<int> muteArea (int note) const;
     juce::Rectangle<int> soloArea (int note) const;
-    juce::Rectangle<int> repeatArea (int note) const;
     int noteAt (juce::Point<int>) const;
     /** The pads that a command for this one is about: all picked ones, if it is among them. */
     std::vector<juce::String> meant (int note) const;
     juce::String layerId() const;
     void showFrom (int note);
     void choose (int note);
-    void play (int note, bool on, int velocity = 100, bool again = false);
-    double repeatStep() const;
-    void showSteps();
+    void play (int note, bool on, int velocity = 100);
     void remove (int note);
     void showMenu (int note);
     void addChokeTo (juce::PopupMenu&, std::vector<juce::String> pads, int now);
