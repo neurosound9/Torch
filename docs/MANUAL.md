@@ -2,7 +2,7 @@
 
 **MUDAW: Multi User Digital Audio Workstation.** Make music in coop.
 
-A multi-user DAW: several people work in one project at the same time. Version 0.36.0. One session can have 0.35 and 0.36; older versions need to be updated. Projects from 0.30 and newer open.
+A multi-user DAW: several people work in one project at the same time. Version 0.36.1. One session can have 0.35 and 0.36; older versions need to be updated. Projects from 0.30 and newer open.
 
 ## Getting started
 
@@ -449,6 +449,8 @@ The program plays from an unpacked copy in the `Cache` folder. It can be deleted
 
 After rendering you see the loudness and true peak of each file. If the chosen loudness would lead to an overload, the file comes out quieter, and TORCH says so.
 
+Samplers such as Kontakt get the time they need to read their samples from the disk, so that no notes are missing. After a render all plugins start afresh.
+
 ## Import from another TORCH project
 
 **PROJECT > Import from TORCH project...** Choose the project, mark the tracks and what to take from each: clips (**CLIPS**), plugins with settings (**PLUGINS**), volume, pan and sends (**MIX**), automation (**AUTO**). **ONTO** shows where it goes: to a new track or to one of yours. On your audio track the clips become a new playlist, the previous one stays. Markers and tempo are switched on separately. All of this together is one undo step, and the source project does not change.
@@ -493,6 +495,32 @@ CHAT, the AI tab. You write or say what to do ("make the vocal 3 dB quieter", "l
 The AI can do almost everything that can be done with the mouse and the keys: transport, tempo, tracks, the mixer, groups and folders, sends, plugins and their knobs, automation, clips, selection, freezing, Split to mono, markers, rendering, chat messages and menu commands. It knows where things are: ask "where is the grid setting?" and it answers or opens it. It writes a MIDI part when you ask for one. It does not ask about genre, and if a request is incomplete, it asks no more than one question. Before anything that cannot be undone, TORCH itself asks you. Only you see the conversation with the AI; everyone sees the result in the project.
 
 **Strong and simple models.** TORCH recognises the level of the model by itself; it can be changed in **MODEL > How good the model is**. A strong model remembers the whole conversation of this project, also after closing, understands complex requests better and, on request, looks into your other projects and the AI conversations in them. With a simple model everything works as before: the smaller it is, the shorter and clearer the requests should be. If the model does not run on your computer, it does not see other projects until you switch on **Other projects and their chats**: their contents then go to that company. The conversation is kept in the project folder on your computer, and **CLEAR** deletes it.
+
+**Notes and controllers.** The AI sees the notes that are already there and can change them: move, transpose, make them longer, louder or less mechanical, or remove them. It writes pitch bend, the modulation wheel, the sustain pedal and other controllers into a clip.
+
+**Samples and audio files.** Say which sound files belong on which pads, and the AI puts them into a NeuroRack. It also puts an audio file at a bar and fits a loop to the tempo if you tell it the loop's own tempo. It needs the whole path, such as `D:\Kit\kick.wav`, without `..` in it. Files on other computers are refused. Like any file you add, the sound goes to everybody in the session.
+
+**Plugins by name.** The AI looks for a plugin by name, maker or kind. If you do not have it, it says so and does not take a similar one.
+
+**Track templates.** Set up a track with its instrument, effects and settings and ask the AI to save it as a template. Later "add Rhodes" brings the track back, ready to play, without its clips. There are no ready-made templates, and there is no button for them yet, only the AI. They lie in the `Templates` folder beside the project folder if there is one, otherwise in `Templates` in the folder for new projects. A project of another program in that folder works as a template too.
+
+**Rendering.** The AI waits until the file is ready and then says where it is and how loud it is. It can also render single tracks.
+
+A frozen track stays as it is: the AI says that it has to be unfrozen first.
+
+### Other AI programs on this computer (MCP)
+
+An AI program outside TORCH, such as Claude Code, can work in the open project with the same commands. This is off at first.
+
+1. CHAT, the AI tab, **MODEL > Other programs on this computer (MCP) > Allow them to control TORCH**.
+2. In the same place choose **Copy the command for Claude Code (contains the key)** and run it in a terminal. Other programs need the address and the key from this command.
+3. To end it, take the tick away. **Make a new key, the old one stops working** shuts out whoever has the old key; copy the command again afterwards.
+
+- Only programs on this computer get in, and only with the key. Do not give the key to anybody.
+- The permission stays on after a restart and applies to every project you open.
+- Such a program can do what the AI in TORCH can: change the project, write to the chat, start a recording and add sound files from your computer, which then go to everybody in the session. It cannot read documents or look into your other projects.
+- Each of its actions appears in the AI tab and is one step for Ctrl+Z.
+- If two TORCH are open, the first one is controlled.
 
 ## OSC
 
