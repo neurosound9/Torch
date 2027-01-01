@@ -104,6 +104,8 @@ var tools (const Desk&, bool otherProjects = false);
 bool isTool (const String& name);
 /** Does it. The answer is for the model; it begins with "ERROR" if nothing was done. */
 String run (Desk&, const String& tool, const var& arguments);
+/** What "create a track" means: in many languages the word for it also means a whole song. */
+extern const char* const emptyTrack;
 /** Whether a path leads to a file on this computer. One that leads to another computer is not even to be looked at: Windows would
     introduce itself there with the name and the scrambled password of the person. Only what surely stays here is let through. */
 bool staysHere (const String& path, bool onWindows);

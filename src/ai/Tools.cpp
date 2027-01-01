@@ -1726,7 +1726,7 @@ const std::vector<Tool>& all()
         { "set_tempo", "Tempo and time signature.",
           { { "bpm", "number", "" }, { "bar", "number", "only from this bar on; leave out for the whole song" },
             { "to_bar", "number", "the tempo moves evenly from bar to to_bar" }, { "signature", "string", "such as 4/4 or 7/8" } }, setTempo },
-        { "add_track", "Adds tracks. An aux is a bus for sends and effects.",
+        { "add_track", "Adds tracks, empty ones. An aux is a bus for sends and effects.",
           { { "kind", "string", "", true, { "audio", "midi", "pads", "aux", "folder", "remote" } }, { "name", "string", "" }, { "count", "number", "how many" } }, addTrack },
         { "change_track", "Changes the mixer settings of a track. Give only what changes.",
           { track, { "name", "string", "new name" }, { "volume_db", "number", "-60 to 6" }, { "change_volume_db", "number", "louder or quieter by this" },
@@ -1943,6 +1943,9 @@ std::optional<double> placeFor (const String& wanted, const std::function<String
     return best;
 }
 
+const char* const emptyTrack = "- A track is a line in the project, not a song. \"Create a track\" (also \"дорожка\", \"доріжка\", \"трек\") means add_track: one empty track, kind audio if nothing else was said. "
+                               "Do not ask which one. Write notes, add instruments or compose only if the person asks for music, and render only if they ask for a file.\n";
+
 String instructions (const Desk& desk, bool strong, bool othersAreSwitchedOff)
 {
     juce::StringArray names;
@@ -1960,6 +1963,7 @@ String instructions (const Desk& desk, bool strong, bool othersAreSwitchedOff)
                "- Act instead of explaining how to do it by hand. Everything you do for one request is one step for undo, so choose sensible values yourself. "
                "Ask only if the answer would change the result a lot and neither the song nor the conversation tells it; then ask one short question.\n"
                "- Do only what was asked. If it is a question, answer it. You may name one thing worth doing next, in one sentence.\n"
+               + String::fromUTF8 (emptyTrack) +
                "- You see the whole conversation of this project, also from earlier days: refer to it, and keep to what the person decided or prefers. The song may have been changed by others since; how it is now is described with the request.\n"
                "- You cannot hear anything. Say so if somebody wants a judgement by ear, and go by levels, settings and names.\n"
                "- Write music when asked: write_midi, in the tempo, meter and key of the song.\n"
