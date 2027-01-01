@@ -15,9 +15,15 @@ class Mcp : private juce::Thread
 public:
     static constexpr int usualPort = 8613;
 
+    struct Manner
+    {
+        bool oneRequest = false;        ///< everything is one step for undo, which began before, and "introduction" stays away
+        bool otherProjects = false;     ///< they may be looked into
+    };
     /** Begins at once. With port 0 it takes a free one. The desk has to outlive this. "told" gets the answer of each tool that did
         something or could not, on the message thread. */
-    Mcp (Desk&, const String& key, int port = usualPort, std::function<void (const String& answer)> told = {});
+    Mcp (Desk&, const String& key, int port, std::function<void (const String& answer)> told, Manner);
+    Mcp (Desk& d, const String& k, int wanted = usualPort, std::function<void (const String& answer)> t = {}) : Mcp (d, k, wanted, std::move (t), Manner()) {}
     ~Mcp() override;
 
     /** False if the port belongs to somebody else, such as a second TORCH. */
@@ -52,6 +58,7 @@ private:
     Desk& desk;
     const String key;
     const std::function<void (const String&)> told;
+    const Manner manner;
     juce::StreamingSocket listener;
     int port = 0;
     juce::WeakReference<Mcp> self;      ///< made on the message thread, copied on the other

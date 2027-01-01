@@ -8,6 +8,10 @@ TORCH @VERSION@ for Windows, 64-bit.
 ### Recording
 - The large **REC** no longer starts the song. It blinks, and **PLAY** starts the recording. While the song plays, it records at once as before. The keys for recording (F12 and others) still start right away.
 
+### Assistant
+- **Claude Code:** with a Claude subscription, the AI in the chat can work through your own Claude Code: **MODEL > Where it runs > Claude Code on this computer**. It only gets the commands of TORCH.
+- "Create a track" makes one empty track, also from other AI programs.
+
 ### Install
 1. Download `TORCH-@VERSION@-Windows.zip` below and unpack it.
 2. Start `TORCH.exe`. There is no installer.

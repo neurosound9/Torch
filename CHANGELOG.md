@@ -10,6 +10,10 @@
 ### Recording
 - The large **REC** no longer starts the song. It blinks, and **PLAY** starts the recording. While the song plays, it records at once as before. The keys for recording (F12 and others) still start right away.
 
+### Assistant
+- **Claude Code:** with a Claude subscription, the AI in the chat can work through your own Claude Code: **MODEL > Where it runs > Claude Code on this computer**. It only gets the commands of TORCH.
+- "Create a track" makes one empty track, also from other AI programs.
+
 ### Compatibility
 - Everyone in a session needs 0.36.3. Projects from 0.30 and newer open.
 
@@ -71,6 +75,10 @@
 
 ### Запись
 - Главный **REC** больше не запускает песню. Он мигает, а запись начинает **PLAY**. Во время воспроизведения он пишет сразу, как раньше. Клавиши записи (F12 и другие) по-прежнему начинают сразу.
+
+### Ассистент
+- **Claude Code:** с подпиской Claude ИИ в чате может работать через ваш Claude Code: **MODEL > Where it runs > Claude Code on this computer**. Ему доступны только команды TORCH.
+- На «создай трек» появляется одна пустая дорожка, в том числе из других программ с ИИ.
 
 ### Совместимость
 - 0.36.3 нужна всем участникам сессии. Проекты 0.30 и новее открываются.

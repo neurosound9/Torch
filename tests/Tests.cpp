@@ -8761,6 +8761,146 @@ void testClicks()
 }
 
 /** Programs outside that use the tools themselves. */
+void testClaudeCode()
+{
+    using Kind = ai::ClaudeCode::Event::Kind;
+    const auto folder = File::createTempFile ("");
+    folder.createDirectory();
+
+    {
+        // the key is not among the arguments, and a conversation from a project can't bring an option or a file along
+        ai::ClaudeCode::Order o;
+        o.address = "http://127.0.0.1:1/mcp";
+        o.key = "secret";
+        o.conversation = "d7e3baff-57c6-4dbc-b717-adbebfbe47fa";
+        const auto a = ai::ClaudeCode::arguments (o, folder.getChildFile ("i.txt"));
+        CHECK (! a.joinIntoString (" ").contains ("secret") && a[a.indexOf ("--tools") + 1].isEmpty() && a.contains ("--strict-mcp-config") && a[a.indexOf ("--resume") + 1] == o.conversation);
+        CHECK (! a.contains ("--model") && juce::JSON::parse (a[a.indexOf ("--mcp-config") + 1])["mcpServers"]["torch"]["url"].toString() == o.address);
+        for (auto* bad : { "", "--dangerously-skip-permissions-please", "/home/somebody/else/conversation.jsonl", "-7e3baff-57c6-4dbc-b717-adbebfbe47fa" })
+        {
+            o.conversation = bad;
+            CHECK (! ai::ClaudeCode::arguments (o, {}).contains ("--resume"));
+        }
+    }
+    {
+        const auto one = [] (const char* line) { const auto all = ai::ClaudeCode::read (line); return all.size() == 1 ? all.front() : ai::ClaudeCode::Event { Kind::failed, "?" }; };
+        const auto begun = one (R"({"type":"system","subtype":"init","session_id":"abc","tools":["mcp__torch__set_tempo"],"model":"m","apiKeySource":"none"})");
+        CHECK (begun.kind == Kind::begun && begun.text == "abc" && begun.model == "m" && ! begun.paidByUse);
+        CHECK (one (R"({"type":"system","subtype":"init","session_id":"abc","tools":["mcp__torch__set_tempo"],"apiKeySource":"ANTHROPIC_API_KEY"})").paidByUse);
+        // anything that is not ours ends it
+        for (auto* tools : { R"(["mcp__torch__set_tempo","Bash"])", R"(["mcp__other__set_tempo"])", "[]", "null" })
+            CHECK (one ((R"({"type":"system","subtype":"init","session_id":"abc","tools":)" + String (tools) + "}").toRawUTF8()).kind == Kind::failed);
+        CHECK (one (R"({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text","text":""}}})").kind == Kind::newText);
+        const auto text = one (R"({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Done"}}})");
+        CHECK (text.kind == Kind::text && text.text == "Done");
+        CHECK (one (R"({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"mcp__torch__add_track"}}})").text == "add_track");
+        CHECK (one (R"({"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"OK, yes"}]}]}})").text == "OK, yes");
+        CHECK (one (R"({"type":"user","message":{"content":[{"type":"tool_result","content":"ERROR: no"}]}})").text == "ERROR: no");
+        CHECK (one (R"({"type":"result","subtype":"success","is_error":false,"result":"All done"})").kind == Kind::done);
+        const auto failed = one (R"({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found"]})");
+        CHECK (failed.kind == Kind::failed && failed.text == "No conversation found");
+        for (auto* nothing : { "", "hello", "[]", R"({"type":"rate_limit_event"})", R"({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hm"}}})" })
+            CHECK (ai::ClaudeCode::read (nothing).empty());
+    }
+
+    CHECK (ai::Program::commandLine ({ "a b", "", R"({"x":"y"})", R"(C:\My Kit\)", R"(\")" }) == R"("a b" "" "{\"x\":\"y\"}" "C:\My Kit\\" "\\\"")");
+
+    // another program gets its text, and can be ended while it is at work
+    ai::Program::Order p;
+    p.folder = folder;
+    p.input = folder.getChildFile ("in put.txt");
+    p.errors = folder.getChildFile ("errors.txt");
+    p.input.replaceWithText ("first\nsecond\n", false, false, "\n");
+    p.environment.set ("TORCH_TEST", "here");
+    const auto started = [&]
+    {
+        auto r = ai::Program::start (p);
+        CHECK (r != nullptr);
+        return r;
+    };
+    const auto read = [] (ai::Program& r)
+    {
+        std::string all;
+        char block[100];
+        for (int n; (n = r.read (block, sizeof (block))) > 0;)
+            all.append (block, (size_t) n);
+        return String (all).replace ("\r", "");
+    };
+   #if JUCE_WINDOWS
+    const auto system = File::getSpecialLocation (File::windowsSystemDirectory);
+    p.file = system.getChildFile ("cmd.exe");
+    p.arguments = { "/c", "set", "TORCH_TEST" };
+    if (auto r = started(); r != nullptr)
+        CHECK (read (*r).trim() == "TORCH_TEST=here");
+    p.file = system.getChildFile ("findstr.exe");
+    p.arguments = { "s" };
+   #else
+    p.file = File ("/bin/sh");
+    p.arguments = { "-c", "cat; echo $TORCH_TEST $1; pwd; echo wrong >&2", "sh", "a  \"b" };
+    if (auto r = started(); r != nullptr)
+        CHECK (read (*r) == "first\nsecond\nhere a \"b\n" + folder.getLinkedTarget().getFullPathName() + "\n");
+    CHECK (p.errors.loadFileAsString() == "wrong\n");
+    p.file = File ("/bin/cat");
+    p.arguments = {};
+   #endif
+    if (auto r = started(); r != nullptr)
+        CHECK (read (*r) == "first\nsecond\n");
+   #if JUCE_WINDOWS
+    p.file = system.getChildFile ("ping.exe");
+    p.arguments = { "-n", "30", "127.0.0.1" };
+   #else
+    p.file = File ("/bin/sh");
+    p.arguments = { "-c", "sleep 30 & sleep 30" };
+   #endif
+    const auto before = monotonicMs();
+    if (auto r = started(); r != nullptr)
+    {
+        std::thread t ([&] { juce::Thread::sleep (300); r->stop(); });
+        read (*r);
+        t.join();
+    }
+    CHECK (monotonicMs() - before < 5000);
+    p.file = folder.getChildFile ("nobody");
+    if (auto r = ai::Program::start (p))
+        CHECK (read (*r).isEmpty());
+
+   #if ! JUCE_WINDOWS
+    {
+        // a whole run, with somebody who only plays Claude Code
+        ai::ClaudeCode::Order o;
+        o.folder = folder.getChildFile ("work");
+        o.program = folder.getChildFile ("claude");
+        o.request = "louder";
+        o.key = "secret";
+        const auto play = [&] (const String& script)
+        {
+            o.program.replaceWithText ("#!/bin/sh\n" + script, false, false, "\n");
+            o.program.setExecutePermission (true);
+            juce::StringArray heard;
+            bool over = false;
+            ai::ClaudeCode c (o, [&] (const ai::ClaudeCode::Event& e)
+            {
+                heard.add (String ((int) e.kind) + ":" + e.text);
+                over = e.kind == Kind::done || e.kind == Kind::failed;
+            });
+            for (const auto until = monotonicMs() + 10000; ! over && monotonicMs() < until;)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (3);
+            return heard.joinIntoString ("|");
+        };
+        const auto of = [] (Kind k, const char* text) { return String ((int) k) + ":" + text; };
+        const String init (R"(echo '{"type":"system","subtype":"init","session_id":"abc","tools":["mcp__torch__x"]}')");
+        CHECK (play (init + "\n" + R"(echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"$(cat) $TORCH_MCP_KEY\"}")") == of (Kind::begun, "abc") + "|" + of (Kind::done, "louder secret"));
+        const auto touched = folder.getChildFile ("touched");
+        CHECK (play (R"(echo '{"type":"system","subtype":"init","session_id":"abc","tools":["Bash"]}'; sleep 1; touch )" + touched.getFullPathName()).startsWith (of (Kind::failed, "Claude Code came with a tool")));
+        juce::Thread::sleep (1200);
+        CHECK (! touched.exists());
+        CHECK (play ("echo unknown option >&2; exit 1") == of (Kind::failed, "unknown option") && play ("exit 0").startsWith (of (Kind::failed, "Claude Code ended")));
+        CHECK (o.folder.getNumberOfChildFiles (File::findFiles) == 0);
+    }
+   #endif
+    folder.deleteRecursively();
+}
+
 void testMcp()
 {
     DeskOnPaper q;
@@ -12698,7 +12838,7 @@ int main (int argc, char** argv)
         std::_Exit (0);
     const String only = argc > 1 ? argv[1] : "";
     const std::pair<const char*, void (*)()> suites[] { { "document", testDocument }, { "midi", testMidi }, { "editing", testEditing }, { "devices", testDevices }, { "pictures", testPictures }, { "keys", testKeys }, { "copying", testCopying }, { "clipeq", testClipEq }, { "warp", testWarp }, { "controls", testControls }, { "livekeys", testLiveKeys }, { "midisetup", testMidiSetup }, { "setup", testSetup }, { "deviceguard", testDeviceGuard }, { "pieces", testPieces }, { "ownversion", testOwnVersion }, { "pads", testPads }, { "sidechain", testSidechain }, { "show", testShow }, { "dawproject", testDawProject }, { "routing", testRouting }, { "groups", testGroups }, { "mixing", testMixing }, { "render", testRender }, { "splitting", testSplitting }, { "takingover", testTakingOver }, { "click", testClick }, { "history", testHistory }, { "regions", testRegions }, { "oldprojects", testOldProjects }, { "colours", testTrackColours }, { "actions", testActions }, { "conflicts", testConflicts }, { "reaper", testReaper }, { "reaperplugins", testReaperPlugins }, { "ableton", testAbleton }, { "studioone", testStudioOne }, { "protools", testProTools }, { "flstudio", testFlStudio }, { "folder", testFolder }, { "playlists", testPlaylists },
-                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "sampler", testSampler }, { "rack", testRack }, { "tempomarkers", testTempoMarkers }, { "catch", testCatch }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "mcp", testMcp }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
+                                                         { "network", testNetwork }, { "connecting", testConnecting }, { "internet", testInternet }, { "together", testTogether }, { "files", testFiles }, { "passing", testPassing }, { "lossless", testLossless }, { "names", testNames }, { "touch", testTouch }, { "voice", testVoice }, { "video", testVideo }, { "sound", testSound }, { "cleaner", testCleaner }, { "live", testLive }, { "engine", testEngine }, { "automation", testAutomation }, { "freeze", testFreeze }, { "aaf", testAaf }, { "ahead", testAhead }, { "external", testExternal }, { "fades", testFades }, { "library", testLibrary }, { "neurorack", testNeuroRack }, { "sampler", testSampler }, { "rack", testRack }, { "tempomarkers", testTempoMarkers }, { "catch", testCatch }, { "waves", testWaves }, { "recording", testRecording }, { "listening", testListening }, { "loops", testLoops }, { "tempo", testTempo }, { "pencil", testPencil }, { "assistant", testAssistant }, { "mcp", testMcp }, { "claudecode", testClaudeCode }, { "clicks", testClicks }, { "ara", testAra }, { "reaperreal", testReaperReal }, { "carryover", testCarryOver }, { "plugins", testPlugins } };
     for (auto& [name, run] : suites)
         if (only.isEmpty() || only == name)
         {

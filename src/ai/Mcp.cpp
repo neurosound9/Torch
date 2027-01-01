@@ -26,13 +26,13 @@ var textResult (const String& text)
 }
 
 /** The same tools that the assistant has, and the song, which the assistant gets with each request. */
-var toolList (const Desk& desk)
+var toolList (const Desk& desk, bool otherProjects)
 {
     juce::Array<var> out;
     out.add (object ({ { "name", lookAtSong },
                        { "description", "Tells how the song is now: tempo, meter, tracks with their levels, plugins, sends and clips, markers, playhead and selection. Look here first." },
                        { "inputSchema", object ({ { "type", "object" }, { "properties", object ({}) } }) } }));
-    const auto all = tools (desk);
+    const auto all = tools (desk, otherProjects);
     for (auto& t : *all.getArray())
         out.add (object ({ { "name", t["function"]["name"] }, { "description", t["function"]["description"] }, { "inputSchema", t["function"]["parameters"] } }));
     return object ({ { "tools", out } });
@@ -70,7 +70,7 @@ bool isHere (const String& hostOrOrigin)
 
 String Mcp::newKey()        { return randomChallenge(); }
 
-Mcp::Mcp (Desk& d, const String& k, int wanted, std::function<void (const String&)> t) : Thread ("Torch MCP"), desk (d), key (k), told (std::move (t))
+Mcp::Mcp (Desk& d, const String& k, int wanted, std::function<void (const String&)> t, Manner m) : Thread ("Torch MCP"), desk (d), key (k), told (std::move (t)), manner (m)
 {
     self = this;
     if (key.isEmpty() || ! listener.createListener (wanted, "127.0.0.1"))
@@ -188,7 +188,7 @@ Mcp::Reply Mcp::answer (const Request& r)
         result = object ({ { "protocolVersion", known ? wanted : String ("2025-06-18") },
                            { "capabilities", object ({ { "tools", object ({}) } }) },
                            { "serverInfo", object ({ { "name", "torch" }, { "title", "TORCH" }, { "version", "1" } }) },
-                           { "instructions", introduction() } });
+                           { "instructions", manner.oneRequest ? String ("The music program that is open") : introduction() } });
     }
     else if (method == "ping")          result = object ({});
     else if (method == "tools/list" || method == "tools/call")
@@ -239,14 +239,15 @@ var Mcp::call (const String& name, const var& arguments)
             return;
         auto& d = weak->desk;
         if (name.isEmpty())
-            job->result = toolList (d);
+            job->result = toolList (d, weak->manner.otherProjects);
         else if (name == lookAtSong)
             job->result = textResult (describe (d.doc(), d.now(), 200));
-        else if (name == "other_projects")
+        else if (name == "other_projects" && ! weak->manner.otherProjects)
             job->result = textResult ("ERROR: programs from outside only see the project that is open");
         else
         {
-            d.begin();
+            if (! weak->manner.oneRequest)
+                d.begin();
             const auto text = ai::run (d, name, arguments);
             if (weak != nullptr)
                 weak->end (job, text);

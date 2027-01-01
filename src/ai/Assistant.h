@@ -1,5 +1,7 @@
 #pragma once
 #include "Claude.h"
+#include "ClaudeCode.h"
+#include "Mcp.h"
 #include "Tools.h"
 #include <juce_events/juce_events.h>
 #include <memory>
@@ -12,12 +14,13 @@ bool isStrong (const String& model, int room);
 /** Talks with a neural network and lets it use the tools.
 
     Any program or service that speaks the "chat completions" language will do, and Claude in its own. Without further settings that is
-    LM Studio on this computer. Everything except the network happens on the message thread.
+    LM Studio on this computer. Or Claude Code does the whole request, with the person's own subscription. Everything except the network happens on the message thread.
 */
 class Assistant : public juce::ChangeBroadcaster
 {
 public:
     static constexpr const char* usualAddress = "http://127.0.0.1:1234";
+    static constexpr const char* claudeCode = "claude-code";        ///< instead of an address
 
     struct Settings
     {
@@ -47,6 +50,9 @@ public:
     bool isStrong() const;
     bool mayLookIntoOtherProjects() const       { return isStrong() && (isOnThisComputer() || wanted.otherProjects); }
     bool isOnThisComputer() const;
+    bool usesClaudeCode() const                 { return wanted.address.trim() == claudeCode; }
+    /** An empty folder that Claude Code works in. */
+    void setWorkFolder (const juce::File& f)    { workFolder = f; }
     /** The one in use, once it is known. */
     String currentModel() const                 { return model.isNotEmpty() ? model : wanted.model; }
     /** What was said in the conversation in this file. */
@@ -96,6 +102,8 @@ private:
     void prepareService (std::function<void()> then);
     bool isAService() const                     { return speaksClaude() || base().startsWith ("https"); }
     void load (const String& model, int most, std::function<void()> then);
+    void askClaudeCode (const String&);
+    void heard (const ClaudeCode::Event&);
     String withWhatWasAsked (const String& text);
     void next();
     void answered (int status, const String& body);
@@ -136,6 +144,12 @@ private:
     Answer answer;
     claude::Reader reader;
     bool answerShown = false;
+
+    juce::File workFolder;
+    String thread;                              ///< the conversation that Claude Code has here
+    std::unique_ptr<Mcp> door;                  ///< for one request, with a key of its own
+    std::unique_ptr<ClaudeCode> coder;
+    bool saidPaid = false;
 
     std::shared_ptr<Http> running;
     juce::ThreadPool network { juce::ThreadPoolOptions().withThreadName ("Torch AI").withNumberOfThreads (2) };
