@@ -13,24 +13,7 @@ constexpr size_t largestPicture = 4 << 20;
 constexpr int lowestRate = 150000;
 constexpr double keysApart = 1500;          // ms
 
-/** What a rate is good for. */
-struct Step
-{
-    int rate, width, height;
-    double fps;
-};
-constexpr Step faces[]   { { 0, 480, 270, 10 }, { 220000, 640, 360, 15 }, { 600000, 960, 540, 20 } };
-constexpr Step screens[] { { 0, 1280, 720, 3 }, { 300000, 1280, 720, 7 }, { 800000, 1920, 1080, 10 } };
-
-const Step& stepFor (bool isScreen, int rate, const Step* now)
-{
-    auto& steps = isScreen ? screens : faces;
-    const Step* best = steps;
-    for (auto& s : steps)
-        if (rate >= (now != nullptr && s.rate > now->rate ? s.rate * 5 / 4 : s.rate))       // not to and fro
-            best = &s;
-    return *best;
-}
+constexpr int highestScreen = 6000000, highestFace = 1400000, highestChosenFace = 3000000;
 
 std::unique_ptr<FrameSocket> signIn (const ServerAddress& address, const std::function<bool()>& cancelled, std::initializer_list<std::pair<const char*, juce::var>> more)
 {
@@ -49,10 +32,41 @@ std::unique_ptr<FrameSocket> signIn (const ServerAddress& address, const std::fu
 }
 
 //==============================================================================
+VideoStep videoStepFor (bool isScreen, const VideoQuality& q, int rate, double cost, const VideoStep& now)
+{
+    std::vector<int> heights;
+    if (q.height > 0)       heights = { q.height };
+    else if (isScreen)      heights = { 1080, 720 };
+    else                    heights = { 540, 360, 270 };
+    const double wanted = q.fps > 0 ? q.fps : isScreen ? 24 : 20;
+    const auto fits = [&] (const VideoStep& s)
+    {
+        // what is more than now needs some room to spare
+        const bool more = now.width > 0 && s.needs() > now.needs() * 1.01;
+        return rate >= s.needs() * (more ? 1.25 : 1.0) && cost * s.width * s.height / 1.0e6 * s.fps <= (more ? 650.0 : 850.0);
+    };
+    VideoStep s;
+    for (auto h : heights)
+    {
+        s = { h * 16 / 9, h, wanted };
+        if (fits (s))
+            return s;
+    }
+    for (const double fps : { 20.0, 15.0, 10.0, 7.0, 5.0, 3.0 })
+        if (fps < wanted)
+        {
+            s.fps = fps;
+            if (fits (s))
+                break;
+        }
+    return s;
+}
+
+//==============================================================================
 VideoSender::VideoSender (ServerAddress a, String n, int me, int s, std::unique_ptr<VideoSource> from)
     : slot (s), address (std::move (a)), name (std::move (n)), person (me), source (std::move (from))
 {
-    rate = source->choice.isScreen ? 1200000 : 700000;
+    rate = source->choice.isScreen ? 2500000 : 700000;
     network = std::thread ([this] { talk(); });
     pictures = std::thread ([this] { show(); });
 }
@@ -79,10 +93,30 @@ void VideoSender::setPerson (int p)
         socket->close();
 }
 
-juce::Image VideoSender::getPreview() const
+juce::Image VideoSender::getPreview (int width, int height) const
 {
     const std::lock_guard<std::mutex> l (lock);
+    previewSize = { juce::jlimit (160, 1920, width), juce::jlimit (90, 1080, height) };
+    previewAsked = monotonicMs();
     return preview;
+}
+
+void VideoSender::setQuality (const VideoQuality& q)
+{
+    const std::lock_guard<std::mutex> l (lock);
+    quality = q;
+}
+
+VideoQuality VideoSender::getQuality() const
+{
+    const std::lock_guard<std::mutex> l (lock);
+    return quality;
+}
+
+VideoStep VideoSender::getStep() const
+{
+    const std::lock_guard<std::mutex> l (lock);
+    return step;
 }
 
 void VideoSender::talk()
@@ -147,13 +181,16 @@ void VideoSender::show()
 {
     juce::Thread::setCurrentThreadName ("Torch video");
     std::unique_ptr<VideoEncoder> encoder;
-    const Step* step = nullptr;
+    VideoStep current;
+    VideoQuality chosen;
     Yuv before;
     juce::Image image;
     juce::uint32 number = 0;
     double next = 0, lastKey = -1.0e9, lastSent = 0, lastChange = 0, lastLook = 0, lastPreview = 0;
     int calm = 0, encodedAt = 0;
     const bool isScreen = source->choice.isScreen;
+    double owed = 0, paid = 0;      // bits that are more than the rate allows, and since when that is counted
+    double cost = 0, ceiling = highestScreen, previewTook = 0;
 
     while (! stop)
     {
@@ -164,11 +201,16 @@ void VideoSender::show()
             continue;
         }
         std::shared_ptr<FrameSocket> s;
-        bool full = false;
+        bool full = false, seen = false;
+        juce::Point<int> mirror;
+        VideoQuality asked;
         {
             const std::lock_guard<std::mutex> l (lock);
             s = socket;
             full = flight.isFull (now);
+            seen = now - previewAsked < 600;
+            mirror = previewSize;
+            asked = quality;
         }
         const bool sends = s != nullptr && online && watching > 0;
 
@@ -182,13 +224,37 @@ void VideoSender::show()
                 tooMuch = flight.takeSlow() || tooMuch;
             }
             calm = tooMuch || ! sends ? 0 : calm + 1;
+            // where it was too much it is not tried again at once: each time the voices would notice
             if (tooMuch)
+            {
+                ceiling = juce::jmax ((double) lowestRate, rate * 0.85);
                 rate = juce::jmax (lowestRate, (int) (rate * 0.7));
-            else if (calm >= 4)
-                rate = juce::jmin (isScreen ? 2500000 : 1400000, (int) (rate * 1.12));
+            }
+            else
+            {
+                if (calm > 10)
+                    ceiling = juce::jmin ((double) highestScreen, ceiling * 1.04);
+                const auto most = isScreen ? highestScreen : asked == VideoQuality() ? highestFace : highestChosenFace;
+                if (rate > most)
+                    rate = most;
+                else if (calm >= 4)
+                    rate = juce::jmax (rate.load(), juce::jmin (most, (int) ceiling, (int) (rate * 1.12)));
+            }
+            cost *= 0.97;               // perhaps something else kept the computer busy
         }
-        const auto& wanted = stepFor (isScreen, rate, step);
-        const auto fps = sends ? wanted.fps : isScreen ? 1.0 : 8.0;
+        if (std::exchange (chosen, asked) != asked)
+        {
+            // begins as chosen, and becomes less only if it has to
+            current = {};
+            const auto needs = videoStepFor (isScreen, chosen, 1 << 30, 0, {}).needs() * 1.1;
+            rate = juce::jmax (rate.load(), (int) juce::jmin (needs, ceiling, (double) (isScreen ? highestScreen : highestChosenFace)));
+        }
+        const auto wanted = videoStepFor (isScreen, chosen, rate, cost, current);
+        {
+            const std::lock_guard<std::mutex> l (lock);
+            step = wanted;
+        }
+        const auto fps = sends || seen ? wanted.fps : isScreen ? 1.0 : 8.0;
         next = juce::jmax (now - 20, next) + 1000.0 / fps;
         next = juce::jlimit (now, now + 1000, next);
 
@@ -197,22 +263,29 @@ void VideoSender::show()
             s->write (FrameKind::data, nullptr, 0);         // still here
             lastSent = now;
         }
+        owed = juce::jmax (0.0, owed - (now - std::exchange (paid, now)) / 1000 * rate);
+        // rather a pause after a large picture than a full line
+        full = full || owed > rate * 0.35;
         const bool isNew = source->grab (image);
         if (! image.isValid())
             continue;
-        if (isNew && now - lastPreview > 100)
+        const auto grabbed = monotonicMs();
+        // looking at oneself must not cost the others anything
+        if (isNew && now - lastPreview > juce::jmax (sends ? 60.0 : 25.0, previewTook * 3))
         {
             lastPreview = now;
-            auto small = Yuv::from (image, 640, 360).toImage (640, 360);
+            auto small = Yuv::from (image, mirror.x, mirror.y).toImage (mirror.x, mirror.y);
+            previewTook = monotonicMs() - grabbed;
             const std::lock_guard<std::mutex> l (lock);
             preview = small;
         }
+        const auto begun = monotonicMs();
         if (! sends || full || (! isNew && ! wantsKey))
             continue;
 
-        if (step != &wanted || encoder == nullptr)
+        if (current != wanted || encoder == nullptr)
         {
-            step = &wanted;
+            current = wanted;
             encoder.reset();
         }
         auto picture = Yuv::from (image, wanted.width, wanted.height);
@@ -242,6 +315,8 @@ void VideoSender::show()
 
         bool isKey = false;
         const auto data = encoder->encode (before, key, isKey, now);
+        const auto took = (grabbed - now + monotonicMs() - begun) / (wanted.width * wanted.height / 1.0e6);
+        cost += (took - cost) * (took > cost ? 0.15 : 0.05);
         if (data.empty())
             continue;
         if (isKey)
@@ -258,6 +333,7 @@ void VideoSender::show()
             const std::lock_guard<std::mutex> l (lock);
             flight.sent (number, monotonicMs());
         }
+        owed += (double) packet.size() * 8;
         address.meter->add (Meter::up, packet.size());
         if (s->write (FrameKind::data, packet.data(), packet.size()))
             ++sent;

@@ -41,7 +41,12 @@ private:
     double playing = -1;                        ///< where it sounds now, in samples
     juce::int64 length = 0;
     double rate = 44100;
-    double from = 0, to = 1;                    ///< what is seen, in samples
+    double from = 0, to = 1;                    ///< what is seen, in samples, and with tempo markers in samples of the stretched sound
+    /** Where the sound lies when its parts are stretched: samples, and the place of each. In between it runs evenly. */
+    using Lay = std::vector<std::pair<double, double>>;
+    Lay lay;
+    double reference = 0;                       ///< the tempo at which a sample is as wide as without markers
+    std::vector<double> wanted;                 ///< markers that wait until the tempo of the sound is known
     enum class Hold { none, start, end, range, border, overview, attack, decay, fade, mark, move } hold = Hold::none;
     Hold point = Hold::none;                    ///< of the envelope, under the mouse
     Hold pointAt (juce::Point<float>) const;
@@ -68,7 +73,7 @@ private:
     juce::Label bpm;
     look::Button onto { "ONTO THE PADS", look::lit, "The first piece stays here, the others go onto the next free pads" }, cancel { "CANCEL", look::text, "Leaves everything as it is" };
     look::Button clip { "CLIP", look::lit, "Also makes a MIDI clip on the Rack track that plays the pieces in the rhythm of the sound, at the playhead" };
-    look::Button reverse { "REVERSE", look::lit, "Backwards" }, warp { "WARP", look::lit, "It follows the tempo of the song and keeps its pitch. If the sound changes its own tempo, double-click there: each marker has one of its own" };
+    look::Button reverse { "REVERSE", look::lit, "Backwards" }, warp { "WARP", look::lit, "It follows the tempo of the song and keeps its pitch. A double-click on the wave sets a marker: pull it to the beat, and the sound is stretched on both sides, as in Edit" };
     double beatLength = 1;
     int pieces = 8;
     double sensitivity = 0.5;
@@ -88,6 +93,13 @@ private:
     int markAt (juce::Point<float>) const;
     juce::Rectangle<float> signOf (const nd::pads::TempoMark&) const;
     void addMark (double sample);
+    /** The same, and WARP goes on if it was off. */
+    void wantMark (double sample);
+    /** The sound at this marker goes to another place, and what lies on both sides is stretched. */
+    void dragMark (int, double place);
+    /** Lines like those of Edit: where the first is, and how far apart they are. */
+    std::pair<double, double> beatLines() const;
+    double tempoOfSong() const;
     void deleteMark (int);
     void showMarkMenu (int);
     void setMarkTempo (int, double bpm);
@@ -110,6 +122,13 @@ private:
     void setPlayed (double from, double to);
     void see (double from, double to);
     void zoom (double factor, double around);
+    Lay layNow() const;
+    /** After the markers changed. What is seen stays in its place. */
+    void layOut();
+    double placeOf (double sample) const;
+    double sampleOf (double place) const;
+    double placeAt (double x) const;
+    double placesInAll() const;
     double sampleAt (double x) const;
     float xOf (double sample) const;
     int borderAt (float x) const;

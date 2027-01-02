@@ -466,7 +466,7 @@ void Assistant::beginRequest (const String& text)
 }
 
 //============================================================================== Claude Code does the whole request
-namespace { constexpr const char* notSignedIn = "Claude Code is not signed in. Open it, sign in, and ask again."; }
+namespace { constexpr const char* notSignedIn = "Claude is not signed in. Choose MODEL > Use Claude on your computer > Sign in, and ask again."; }
 
 void Assistant::askClaudeCode (const String& text)
 {
@@ -550,7 +550,7 @@ void Assistant::heard (const ClaudeCode::Event& e)
         dropRequest();
         for (auto* sign : { "/login", "not logged in", "login expired", "login reached" })
             if (e.text.containsIgnoreCase (sign))
-                return problem (notSignedIn, Line::Help::openClaudeCode);
+                return problem (notSignedIn);
         return problem ("Claude Code: " + trimmed (e.text, 400));
     }
     sendChangeMessage();
@@ -579,7 +579,7 @@ void Assistant::lookAtClaudeCode()
     askWhetherSignedIn ([this] (bool yes)
     {
         if (! yes && ! busy)
-            tell (notSignedIn, Line::Help::openClaudeCode);
+            tell (notSignedIn);
     });
 }
 

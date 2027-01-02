@@ -2,6 +2,7 @@
 #include "../core/Freeze.h"
 #include "../core/Pads.h"
 #include "../core/Routing.h"
+#include "../engine/Spectrum.h"
 #include "../net/RackFile.h"
 
 using namespace juce;
@@ -224,6 +225,69 @@ struct Session::Desk : ai::Desk
             loading->rendering = true;
         }
         return problem;
+    }
+
+    String measure (const Render& r, bool spectrum) override
+    {
+        RenderJob::Order o;
+        o.from = edits::beatsToSeconds (doc(), r.beats.getStart());
+        o.to = r.beats.isEmpty() ? s.lengthInSeconds() : edits::beatsToSeconds (doc(), r.beats.getEnd());
+        if (o.to - o.from < 0.01)
+            return "there is nothing in the song yet";
+        o.tail = false;
+        o.finish.bits = 32;
+        const auto place = File::getSpecialLocation (File::tempDirectory).getChildFile ("torch-measure-" + newId());
+        if (! place.createDirectory())
+            return "there is no room for it on this computer";
+        if (r.tracks.empty())
+            o.items.push_back ({ {}, "The mix", place.getChildFile ("mix.wav") });
+        for (auto& id : r.tracks)
+            if (auto* t = doc().find (id))
+                o.items.push_back ({ id, t->str ("name"), place.getChildFile (String (o.items.size()) + ".wav") });
+        const auto problem = s.startRender (std::move (o), [l = loading, place, spectrum] (auto& results)
+        {
+            l->rendering = false;
+            // reading it again takes a moment for a long song
+            Thread::launch ([l, place, spectrum, all = results]
+            {
+                StringArray lines, wrong;
+                WavAudioFormat wav;
+                for (auto& x : all)
+                {
+                    if (x.error.isNotEmpty())
+                    {
+                        wrong.add (x.name + ": " + x.error);
+                        continue;
+                    }
+                    auto& m = x.measured;
+                    auto line = x.name + ", " + String (m.seconds, 1) + " s: " + (m.peak <= finish::silence ? String ("SILENT") : String (m.loudness, 1) + " LUFS, true peak " + String (m.truePeak, 1) + " dB" + (x.clipped ? ", CLIPPED" : ""));
+                    if (spectrum && m.peak > finish::silence)
+                        if (std::unique_ptr<AudioFormatReader> reader (wav.createReaderFor (x.file.createInputStream().release(), true)); reader != nullptr)
+                            line << "; " << spectrumOf (*reader).text();
+                    lines.add (line);
+                }
+                place.deleteRecursively();
+                MessageManager::callAsync ([l, lines, trouble = wrong.joinIntoString ("; ")]
+                {
+                    l->news.addArray (lines);
+                    l->end (trouble);
+                });
+            });
+        });
+        if (problem.isNotEmpty())
+        {
+            place.deleteRecursively();
+            return problem;
+        }
+        StringArray live;       // a silence that would be a riddle otherwise
+        for (auto* t : doc().tracks())
+            if (s.isMonitored (t->id) && ! s.inputOf (t->id).midi && (r.tracks.empty() || std::find (r.tracks.begin(), r.tracks.end(), t->id) != r.tracks.end()))
+                live.add (t->str ("name"));
+        if (! live.isEmpty())
+            loading->news.add ("I is lit on " + live.joinIntoString (", ") + ": it plays its input, its clips are not in this");
+        ++loading->left;
+        loading->rendering = true;
+        return {};
     }
 
     void chat (const String& text) override             { s.client().say (text); }

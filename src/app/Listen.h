@@ -35,8 +35,7 @@ public:
     void stop()
     {
         session.engine().devices().removeAudioCallback (this);
-        transport.stop();
-        transport.setSource (nullptr);
+        transport.setSource (nullptr);      // not stop(): without the callback it would wait a second for the end
         source.reset();
         playing = {};
     }

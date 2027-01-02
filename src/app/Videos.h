@@ -42,6 +42,8 @@ private:
 
     void share (const juce::String& source);
     void stop (int slot);
+    nd::VideoQuality qualityOf (bool screens) const;
+    void setQuality (bool screens, nd::VideoQuality);
     void refresh();
     void setFloating (Tile&, bool, juce::Point<int> mouse = {}, juce::Point<int> grip = {});
     void hide (Tile&);

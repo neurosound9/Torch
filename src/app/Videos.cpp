@@ -32,7 +32,7 @@ public:
     {
         dock.setButtonText (window == nullptr ? "WINDOW" : "DOCK");
         dock.setTooltip (window == nullptr ? "A window of its own" : "Back into the chat. Closing the window does the same");
-        setTooltip (name() + ": " + title + (window == nullptr ? "\nPull it out for a window of its own" : "\nDouble-click: as large as the screen, and back"));
+        setTooltip (name() + ": " + title + (isMine() ? "\nRight-click: resolution and pictures in a second" : "") + (window == nullptr ? "\nPull it out for a window of its own" : "\nDouble-click: as large as the screen, and back"));
         repaint();
     }
 
@@ -92,7 +92,7 @@ public:
         {
             for (auto& s : owner.mine)
                 if (s->slot == key.second && shown)
-                    if (const auto p = s->getPreview(); p.isValid() && p != picture)
+                    if (const auto p = s->getPreview (pixels().x, pixels().y); p.isValid() && p != picture)
                     {
                         picture = p;
                         repaint();
@@ -113,8 +113,7 @@ public:
         }
         if (watcher == nullptr)
             return;
-        const auto scale = Component::getApproximateScaleFactorForComponent (this) * (float) Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds())->scale;
-        watcher->setWanted (roundToInt ((float) getWidth() * scale), roundToInt ((float) getHeight() * scale));
+        watcher->setWanted (pixels().x, pixels().y);
         if (const auto n = watcher->getCount(); n != count)
         {
             count = n;
@@ -123,9 +122,16 @@ public:
         }
     }
 
-    void mouseDown (const MouseEvent& e) override              { grip = e.getPosition(); }
+    void mouseDown (const MouseEvent& e) override
+    {
+        grip = e.getPosition();
+        if (e.mods.isPopupMenu())
+            showMenu();
+    }
     void mouseDrag (const MouseEvent& e) override
     {
+        if (e.mods.isPopupMenu())
+            return;
         if (window == nullptr && e.getDistanceFromDragStart() > 24)
         {
             pulled = true;
@@ -138,8 +144,10 @@ public:
         }
     }
     void mouseUp (const MouseEvent&) override                   { pulled = false; }
-    void mouseDoubleClick (const MouseEvent&) override
+    void mouseDoubleClick (const MouseEvent& e) override
     {
+        if (e.mods.isPopupMenu())
+            return;
         if (window != nullptr)
             window->setFullScreen (! window->isFullScreen());
         else
@@ -161,6 +169,44 @@ private:
     uint32 lastShown = 0;
     bool pulled = false;
     Point<int> grip;
+
+    /** On the screen. */
+    Point<int> pixels() const
+    {
+        const auto* display = Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
+        const auto scale = Component::getApproximateScaleFactorForComponent (this) * (float) (display != nullptr ? display->scale : 1.0);
+        return { roundToInt ((float) getWidth() * scale), roundToInt ((float) getHeight() * scale) };
+    }
+
+    /** How good it is, is for the one who sends it to say: everybody gets the same. */
+    void showMenu()
+    {
+        PopupMenu m;
+        if (isMine())
+        {
+            const auto q = owner.qualityOf (isScreen);
+            const auto set = [safe = SafePointer<Tile> (this)] (VideoQuality next) { if (safe != nullptr) safe->owner.setQuality (safe->isScreen, next); };
+            m.addSectionHeader ("RESOLUTION");
+            m.addItem ("Auto", true, q.height == 0, [set, q] { set ({ 0, q.fps }); });
+            for (const int h : isScreen ? std::vector<int> { 1080, 720 } : std::vector<int> { 720, 540, 360 })
+                m.addItem (String (h) + "p", true, q.height == h, [set, q, h] { set ({ h, q.fps }); });
+            m.addSectionHeader ("PICTURES IN A SECOND");
+            m.addItem ("Auto", true, q.fps == 0, [set, q] { set ({ q.height, 0 }); });
+            for (const int n : { 10, 24, 30 })
+                m.addItem (String (n), true, q.fps == n, [set, q, n] { set ({ q.height, n }); });
+            for (auto& s : owner.mine)
+                if (s->slot == key.second && s->getStep().width > 0)
+                    m.addSectionHeader ("NOW: " + String (s->getStep().height) + "p, " + String (roundToInt (s->getStep().fps)) + " IN A SECOND");
+        }
+        else
+            m.addSectionHeader (name().toUpperCase() + " SETS THE QUALITY");
+        m.addSeparator();
+        m.addItem (window == nullptr ? "Window of its own" : "Back into the chat", [this] { owner.setFloating (*this, window == nullptr); });
+        if (window != nullptr)
+            m.addItem ("Full screen", true, window->isFullScreen(), [this] { window->setFullScreen (! window->isFullScreen()); });
+        m.addItem (isMine() ? "Stop sharing" : "Do not watch", [this] { later ([] (Videos& o, Tile& t) { if (t.isMine()) o.stop (t.key.second); else o.hide (t); }); });
+        m.showMenuAsync (touch::menuHere().withDeletionCheck (*this));
+    }
 
     /** Not while a button of this is still being clicked: it may be gone afterwards. */
     void later (std::function<void (Videos&, Tile&)> what)
@@ -273,7 +319,23 @@ void Videos::share (const String& id)
     if (source == nullptr)
         return session.showMessage (problem.toUpperCase());
     mine.push_back (std::make_unique<VideoSender> (session.serverAddress(), session.client().userName(), session.client().myId(), slot, std::move (source)));
+    mine.back()->setQuality (qualityOf (mine.back()->choice().isScreen));
     refresh();
+}
+
+VideoQuality Videos::qualityOf (bool screens) const
+{
+    const auto all = StringArray::fromTokens (session.preference (screens ? "screenQuality" : "cameraQuality"), ",", {});
+    return { jlimit (0, 1080, all[0].getIntValue()), jlimit (0, 30, all[1].getIntValue()) };
+}
+
+/** For all of this kind, also the next time. */
+void Videos::setQuality (bool screens, VideoQuality q)
+{
+    session.setPreference (screens ? "screenQuality" : "cameraQuality", String (q.height) + "," + String (q.fps));
+    for (auto& v : mine)
+        if (v->choice().isScreen == screens)
+            v->setQuality (q);
 }
 
 void Videos::stop (int slot)

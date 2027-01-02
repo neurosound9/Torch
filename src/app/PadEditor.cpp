@@ -26,7 +26,7 @@ String timeOf (double samples, double rate)
 
 PadEditor::PadEditor (Session& s) : session (s)
 {
-    setTooltip ("What the pad plays. Drag its edges. In the upper half drag across the sound for a new part, in the lower half move the part. Shift and a click makes it longer or shorter. The wheel zooms, with Shift it moves. A click plays it. With WARP a double-click sets a marker, from which on the sound has another tempo");
+    setTooltip ("What the pad plays. Drag its edges. In the upper half drag across the sound for a new part, in the lower half move the part. Shift and a click makes it longer or shorter. The wheel zooms, with Shift it moves. A click plays it. A double-click sets a warp marker: pull it to the beat, and the sound is stretched on both sides");
     for (auto* c : std::initializer_list<Component*> { &in, &out, &part, &whole })
         addAndMakeVisible (c);
     for (auto* c : std::initializer_list<Component*> { &way, &amount, &beats, &bpm, &onto, &cancel, &clip, &reverse, &warp })
@@ -46,10 +46,10 @@ PadEditor::PadEditor (Session& s) : session (s)
         if (auto* e = session.doc().find (insert); on && e != nullptr && e->num ("loopTempo") <= 0)
             findLoopTempo();
     };
-    in.onClick = [this] { const auto [a, b] = played(); zoom (0.5, a >= from && a <= to ? a : (from + to) / 2); ignoreUnused (b); };
+    in.onClick = [this] { const auto a = placeOf (played().first); zoom (0.5, a >= from && a <= to ? a : (from + to) / 2); };
     out.onClick = [this] { zoom (2, (from + to) / 2); };
-    whole.onClick = [this] { see (0, (double) length); };
-    part.onClick = [this] { const auto [a, b] = played(); const auto room = (b - a) * 0.05; see (a - room, b + room); };
+    whole.onClick = [this] { see (0, placesInAll()); };
+    part.onClick = [this] { const auto a = placeOf (played().first), b = placeOf (played().second), room = (b - a) * 0.05; see (a - room, b + room); };
     way.onChange = [this] (int) { setUpBar(); search(); };
     amount.onValueChange = [this]
     {
@@ -128,11 +128,15 @@ void PadEditor::show (const String& id, const String& padInsert, int layer, cons
         insert = id;
         file = now;
         length = 0;
+        lay.clear();
+        reference = 0;
+        wanted.clear();
         if (auto* r = file.isNotEmpty() ? session.samplesOf (file) : nullptr; r != nullptr && r->lengthInSamples > 0)
         {
             length = r->lengthInSamples;
             rate = r->sampleRate;
-            see (0, (double) length);
+            layOut();
+            see (0, placesInAll());
         }
         waiting = file.isNotEmpty();
         startTimer (200);
@@ -140,6 +144,7 @@ void PadEditor::show (const String& id, const String& padInsert, int layer, cons
     for (auto* b : { &in, &out, &part, &whole })
         b->setVisible (length > 0);
     setUpSwitches();
+    layOut();
     if (! isTimerRunning())
         startTimer (40);
     repaint();
@@ -158,33 +163,39 @@ void PadEditor::setUpSwitches()
 
 double PadEditor::nearSong (double bpm) const
 {
-    const auto song = session.doc().tempo().bpmAt (session.getBeat());
+    const auto song = tempoOfSong();
     while (bpm > 0 && bpm * 1.42 < song)   bpm *= 2;
     while (bpm > song * 1.42)              bpm /= 2;
     return bpm;
 }
 
+double PadEditor::tempoOfSong() const       { return jlimit (pads::slowest, pads::fastest, session.doc().tempo().bpmAt (session.getBeat())); }
+
+/** Its own if it has one that can be found, or else that of the song. */
 void PadEditor::findLoopTempo()
 {
+    if (searchesNow)
+        return;
     const auto [a, b] = played();
     searchesNow = true;
-    searching.addJob ([safe = SafePointer<PadEditor> (this), id = insert, source = session.placeOfSound (file), from = a / rate, to = jmin (b, a + 60 * rate) / rate]
+    searching.addJob ([safe = SafePointer<PadEditor> (this), id = insert, step = gesture, source = session.placeOfSound (file), from = a / rate, to = jmin (b, a + 60 * rate) / rate]
     {
         const auto found = warp::findTempo (source, from, to);
-        MessageManager::callAsync ([safe, id, found]
+        MessageManager::callAsync ([safe, id, step, found]
         {
             if (safe == nullptr)
                 return;
             safe->searchesNow = false;
             auto* e = safe->session.doc().find (id);
             if (e != nullptr && e->num ("loopTempo") <= 0)
-            {
-                if (found > 0)
-                    safe->session.perform ({ Change::set (id, { { "loopTempo", safe->nearSong (found) } }) });
-                else
-                    safe->session.showMessage ("NO TEMPO FOUND IN THIS SOUND. CLICK THE SIGN ON THE WAVE TO TYPE IT", 6000);
-            }
+                safe->session.perform ({ Change::set (id, { { "loopTempo", found > 0 ? safe->nearSong (found) : safe->tempoOfSong() } }) }, step);
+            if (safe->insert == id)
+                for (auto at : std::exchange (safe->wanted, {}))
+                    safe->addMark (at);
             safe->setUpSwitches();
+            // another sound was chosen meanwhile, and a marker waits there
+            if (! safe->wanted.empty())
+                safe->findLoopTempo();
         });
     });
     setUpSwitches();
@@ -271,8 +282,123 @@ void PadEditor::setMarks (std::vector<pads::TempoMark> all)
     if (! canMark())
         return;
     session.perform ({ Change::set (insert, { { "tempoMarks", pads::textOf (all) } }) }, gesture);
+    layOut();
     repaint();
 }
+
+void PadEditor::wantMark (double sample)
+{
+    if (session.doc().find (insert) == nullptr || slicing || length == 0 || session.mayNot())
+        return;
+    if (! isWarped())
+        setValue (SamplerKnob::warp, 1);
+    if (canMark())
+        return addMark (sample);
+    wanted.push_back (sample);
+    findLoopTempo();
+}
+
+void PadEditor::dragMark (int i, double place)
+{
+    auto all = marks();
+    if (! isPositiveAndBelow (i - 1, (int) all.size()))
+        return;
+    const auto n = (size_t) i - 1;
+    const auto here = all[n].at * (double) length;
+    // the neighbours stay where they are, and so do the edges of the part
+    auto left = n > 0 ? all[n - 1].at * (double) length : 0.0, right = n + 1 < all.size() ? all[n + 1].at * (double) length : (double) length;
+    for (const auto edge : { played().first, played().second })
+    {
+        if (edge < here)    left = jmax (left, edge);
+        if (edge > here)    right = jmin (right, edge);
+    }
+    const auto before = here - left, after = right - here, first = placeOf (left), last = placeOf (right);
+    if (before < 1 || after < 1 || reference <= 0)
+        return;
+    const auto low = jmax (first + before * pads::slowest / reference, last - after * pads::fastest / reference);
+    const auto high = jmin (first + before * pads::fastest / reference, last - after * pads::slowest / reference);
+    if (low > high)
+        return;
+    place = jlimit (low, high, place);
+    const auto bpm = jlimit (pads::slowest, pads::fastest, (place - first) / before * reference);
+    all[n].bpm = jlimit (pads::slowest, pads::fastest, (last - place) / after * reference);
+    Props p;
+    if (n > 0)  all[n - 1].bpm = bpm;
+    else        p["loopTempo"] = bpm;
+    p["tempoMarks"] = pads::textOf (all);
+    session.perform ({ Change::set (insert, p) }, gesture);
+    layOut();
+    repaint();
+}
+
+std::pair<double, double> PadEditor::beatLines() const
+{
+    if (! canMark() || reference <= 0)
+        return { 0.0, 0.0 };
+    const auto pixel = (to - from) / jmax (1, waveArea().getWidth());
+    auto step = 60 * rate / reference / 8;
+    while (step < 14 * pixel)
+        step *= 2;
+    return { placeOf (valueOf (SamplerKnob::reverse) >= 0.5 ? played().second : played().first), step };
+}
+
+PadEditor::Lay PadEditor::layNow() const
+{
+    const auto all = marks();
+    if (all.empty() || reference <= 0)
+        return { { 0.0, 0.0 }, { (double) length, (double) length } };
+    Lay out { { 0.0, 0.0 } };
+    auto bpm = session.doc().find (insert)->num ("loopTempo");
+    for (size_t i = 0; i <= all.size(); ++i)
+    {
+        const auto at = i < all.size() ? all[i].at * (double) length : (double) length;
+        out.push_back ({ at, out.back().second + (at - out.back().first) * bpm / reference });
+        if (i < all.size())
+            bpm = all[i].bpm;
+    }
+    return out;
+}
+
+void PadEditor::layOut()
+{
+    if (length == 0)
+        return;
+    if (auto* e = session.doc().find (insert); e != nullptr && (marks().empty() || reference <= 0))
+        reference = e->num ("loopTempo");
+    auto now = layNow();
+    if (now == lay)
+        return;
+    const auto a = sampleOf (from), b = sampleOf (to), edge = placeOf (played().first);
+    const bool first = lay.empty();
+    lay = std::move (now);
+    if (first)
+        return;
+    if (hold != Hold::mark)
+        return see (placeOf (a), placeOf (b));
+    // in the hand nothing else may move, even if there is a gap at the end now
+    const auto by = placeOf (played().first) - edge;
+    from += by;
+    to += by;
+}
+
+/** Along the lines between these points, and straight on beyond them. */
+static double along (const std::vector<std::pair<double, double>>& points, double x, bool back)
+{
+    if (points.size() < 2)
+        return x;
+    const auto in = [back] (auto& p) { return back ? p.second : p.first; };
+    const auto out = [back] (auto& p) { return back ? p.first : p.second; };
+    size_t i = 1;
+    while (i + 1 < points.size() && x > in (points[i]))
+        ++i;
+    const auto& p = points[i - 1];
+    const auto& q = points[i];
+    return in (q) <= in (p) ? out (p) : out (p) + (x - in (p)) * (out (q) - out (p)) / (in (q) - in (p));
+}
+
+double PadEditor::placeOf (double sample) const     { return along (lay, sample, false); }
+double PadEditor::sampleOf (double place) const     { return along (lay, place, true); }
+double PadEditor::placesInAll() const               { return lay.empty() ? (double) length : lay.back().second; }
 
 double PadEditor::tempoAt (double sample) const
 {
@@ -312,7 +438,7 @@ void PadEditor::addMark (double sample)
     if (! canMark() || at <= 0 || at >= 1)
         return;
     if ((int) all.size() >= pads::mostTempoMarks)
-        return session.showMessage ("NO MORE THAN " + String (pads::mostTempoMarks) + " TEMPO MARKERS IN ONE SOUND");
+        return session.showMessage ("NO MORE THAN " + String (pads::mostTempoMarks) + " WARP MARKERS IN ONE SOUND");
     all.push_back ({ at, tempoAt (sample) });
     std::sort (all.begin(), all.end(), [] (auto& x, auto& y) { return x.at < y.at; });
     setMarks (all);
@@ -336,6 +462,7 @@ void PadEditor::setMarkTempo (int i, double bpm)
     if (i == 0 && isWarped())
     {
         session.perform ({ Change::set (insert, { { "loopTempo", bpm } }) }, gesture);
+        layOut();
         return repaint();
     }
     auto all = marks();
@@ -397,6 +524,7 @@ void PadEditor::showMarkMenu (int i)
             });
     });
     menu.addItem ("Find its tempo", [this, i] { findMarkTempo (i); });
+    menu.addItem ("The tempo of the song, " + String (tempoOfSong(), 2) + " BPM", true, std::abs (tempoOfSong() - now) < 0.01, [this, i] { setMarkTempo (i, tempoOfSong()); });
     // the part up to the next one is so many beats long
     PopupMenu lasts;
     for (auto beats : { 1, 2, 3, 4, 6, 8, 12, 16, 32 })
@@ -507,7 +635,7 @@ void PadEditor::setPlayed (double a, double b)
 
 void PadEditor::see (double a, double b)
 {
-    const auto all = (double) jmax ((int64) 1, length);
+    const auto all = jmax (1.0, placesInAll());
     const auto n = jlimit (jmin (all, fewest * 2), all, b - a);
     from = jlimit (0.0, all - n, a);
     to = from + n;
@@ -517,12 +645,13 @@ void PadEditor::see (double a, double b)
 void PadEditor::zoom (double factor, double around)
 {
     const auto left = (around - from) / jmax (1.0, to - from);
-    const auto n = jlimit (jmin ((double) length, fewest * 2), (double) jmax ((int64) 1, length), (to - from) * factor);
+    const auto n = jlimit (jmin (placesInAll(), fewest * 2), jmax (1.0, placesInAll()), (to - from) * factor);
     see (around - left * n, around - left * n + n);
 }
 
-double PadEditor::sampleAt (double x) const     { const auto w = waveArea(); return from + (x - w.getX()) / jmax (1, w.getWidth()) * (to - from); }
-float PadEditor::xOf (double sample) const      { const auto w = waveArea(); return (float) (w.getX() + (sample - from) / (to - from) * w.getWidth()); }
+double PadEditor::placeAt (double x) const      { const auto w = waveArea(); return from + (x - w.getX()) / jmax (1, w.getWidth()) * (to - from); }
+double PadEditor::sampleAt (double x) const     { return sampleOf (placeAt (x)); }
+float PadEditor::xOf (double sample) const      { const auto w = waveArea(); return (float) (w.getX() + (placeOf (sample) - from) / (to - from) * w.getWidth()); }
 
 int PadEditor::borderAt (float x) const
 {
@@ -538,6 +667,7 @@ int PadEditor::borderAt (float x) const
 }
 
 //==============================================================================
+/** From a to b, as places. The colour is asked for with samples. */
 void PadEditor::paintWave (Graphics& g, Rectangle<int> r, double a, double b, const std::function<Colour (double)>& colourOf)
 {
     auto* reader = session.samplesOf (file);
@@ -546,12 +676,13 @@ void PadEditor::paintWave (Graphics& g, Rectangle<int> r, double a, double b, co
         return;
     const int channels = jlimit (1, 2, (int) reader->numChannels);
     const auto step = (b - a) / r.getWidth();
-    const bool close = step < 200;          // then the samples themselves are read
+    const auto firstSample = jmax (0.0, sampleOf (a)), lastSample = jmin ((double) length, sampleOf (b));
+    const bool close = (lastSample - firstSample) / r.getWidth() < 200;          // then the samples themselves are read
     AudioBuffer<float> samples;
-    const auto first = jmax ((int64) 0, (int64) a - 1);
+    const auto first = jmax ((int64) 0, (int64) firstSample - 1);
     if (close)
     {
-        samples.setSize (channels, (int) jmin (length - first, (int64) (b - a) + 4));
+        samples.setSize (channels, (int) jmax ((int64) 1, jmin (length - first, (int64) (lastSample - firstSample) + 4)));
         reader->read (&samples, 0, samples.getNumSamples(), first, true, true);
     }
     for (int c = 0; c < channels; ++c)
@@ -566,7 +697,7 @@ void PadEditor::paintWave (Graphics& g, Rectangle<int> r, double a, double b, co
             const auto* s = samples.getReadPointer (c);
             for (int i = 0; i < samples.getNumSamples(); ++i)
             {
-                const Point<float> at (lane.getX() + (float) (((double) (first + i) - a) / step), middle - jlimit (-1.0f, 1.0f, s[i]) * half);
+                const Point<float> at (lane.getX() + (float) ((placeOf ((double) (first + i)) - a) / step), middle - jlimit (-1.0f, 1.0f, s[i]) * half);
                 i == 0 ? p.startNewSubPath (at) : p.lineTo (at);
                 if (step < 0.2)
                 {
@@ -574,24 +705,26 @@ void PadEditor::paintWave (Graphics& g, Rectangle<int> r, double a, double b, co
                     g.fillEllipse (Rectangle<float> (5, 5).withCentre (at));
                 }
             }
-            g.setColour (colourOf ((a + b) / 2));
+            g.setColour (colourOf (sampleOf ((a + b) / 2)));
             g.strokePath (p, PathStrokeType (1.2f));
             continue;
         }
         for (int x = 0; x < r.getWidth(); ++x)
         {
-            const auto at = a + x * step;
+            const auto at = sampleOf (a + x * step), next = sampleOf (a + (x + 1) * step);
+            if (at < 0 || at >= (double) length)
+                continue;
             float low = 0, high = 0;
             if (close)
             {
-                const int i = jlimit (0, samples.getNumSamples() - 1, (int) ((int64) at - first)), n = jmin (samples.getNumSamples() - i, (int) std::ceil (step) + 1);
+                const int i = jlimit (0, samples.getNumSamples() - 1, (int) ((int64) at - first)), n = jmin (samples.getNumSamples() - i, (int) std::ceil (next - at) + 1);
                 const auto range = samples.findMinMax (c, i, n);
                 low = range.getStart();
                 high = range.getEnd();
             }
             else if (wave != nullptr)
             {
-                const auto span = wave->look (c, at, at + step);
+                const auto span = wave->look (c, at, next);
                 low = span.low;
                 high = span.high;
             }
@@ -631,6 +764,18 @@ void PadEditor::paint (Graphics& g)
     {
         g.setColour (look::panel);
         g.fillRect (Rectangle<float> (x1, (float) w.getY(), x2 - x1, (float) w.getHeight()));
+    }
+    if (const auto [origin, step] = beatLines(); step > 0)
+    {
+        // the beats of the song, counted from where it begins
+        const auto beat = 60 * rate / reference;
+        for (auto i = (int64) std::ceil ((from - origin) / step); origin + (double) i * step <= to; ++i)
+        {
+            const auto beats = std::abs ((double) i * step / beat);
+            const auto on = [beats] (double n) { return std::abs (beats / n - std::round (beats / n)) < 1.0e-6; };
+            g.setColour (look::dim.withAlpha (on (4) ? 0.5f : on (1) ? 0.3f : 0.13f));
+            g.drawVerticalLine (w.getX() + roundToInt ((origin + (double) i * step - from) / (to - from) * w.getWidth()), (float) w.getY(), (float) w.getBottom());
+        }
     }
     paintWave (g, w, from, to, colourOf);
     if (slicing)
@@ -706,8 +851,8 @@ void PadEditor::paint (Graphics& g)
     // where one is
     g.setColour (look::panelDark);
     g.fillRect (o);
-    paintWave (g, o, 0, (double) length, colourOf);
-    const auto x1 = (float) (o.getX() + from / (double) length * o.getWidth()), x2 = (float) (o.getX() + to / (double) length * o.getWidth());
+    paintWave (g, o, 0, placesInAll(), colourOf);
+    const auto x1 = (float) (o.getX() + from / placesInAll() * o.getWidth()), x2 = (float) (o.getX() + to / placesInAll() * o.getWidth());
     g.setColour (look::text.withAlpha (0.12f));
     g.fillRect (Rectangle<float> (x1, (float) o.getY(), jmax (3.0f, x2 - x1), (float) o.getHeight()));
     g.setColour (look::text);
@@ -840,11 +985,11 @@ void PadEditor::mouseDown (const MouseEvent& e)
         {
             if (hold == Hold::mark)
                 showMarkMenu (mark);
-            else if (canMark())
+            else
             {
                 PopupMenu m;
-                m.addItem ("Tempo marker here", [this, at = sampleAt (x)] { addMark (at); });
-                m.addItem ("Delete all tempo markers", ! marks().empty(), false, [this] { setMarks ({}); });
+                m.addItem ("Warp marker here", [this, at = sampleAt (x)] { wantMark (at); });
+                m.addItem ("Delete all warp markers", ! marks().empty(), false, [this] { setMarks ({}); });
                 m.showMenuAsync (touch::menuHere().withDeletionCheck (*this));
             }
             hold = Hold::none;
@@ -863,7 +1008,7 @@ void PadEditor::mouseDrag (const MouseEvent& e)
     if (hold == Hold::overview)
     {
         const auto o = overviewArea();
-        const auto at = (double) (e.x - o.getX()) / jmax (1, o.getWidth()) * (double) length, half = (to - from) / 2;
+        const auto at = (double) (e.x - o.getX()) / jmax (1, o.getWidth()) * placesInAll(), half = (to - from) / 2;
         return see (at - half, at + half);
     }
     if (! moved && e.getDistanceFromDragStart() < 3)
@@ -878,7 +1023,7 @@ void PadEditor::mouseDrag (const MouseEvent& e)
     }
     // cut where the wave crosses the middle, or it clicks. With Ctrl exactly where the mouse is
     const auto there = sampleAt (jlimit (w.getX(), w.getRight(), e.x));
-    const auto at = e.mods.isCommandDown() || hold == Hold::attack || hold == Hold::decay || hold == Hold::fade || hold == Hold::mark || hold == Hold::move ? there : nearZero (there);
+    const auto at = e.mods.isCommandDown() || hold == Hold::attack || hold == Hold::decay || hold == Hold::fade || hold == Hold::move ? there : nearZero (there);
     const auto [a, b] = played();
     const bool back = valueOf (SamplerKnob::reverse) >= 0.5;
     const auto since = [&, a = a, b = b] { return secondsTo (back ? b - at : at - a) * 1000; };       // ms
@@ -900,14 +1045,14 @@ void PadEditor::mouseDrag (const MouseEvent& e)
             break;
         }
         case Hold::mark:
-            if (auto all = marks(); isPositiveAndBelow (mark - 1, (int) all.size()))
-            {
-                const auto i = (size_t) mark - 1;
-                const auto low = (i > 0 ? all[i - 1].at * (double) length : 0.0) + fewest, high = (i + 1 < all.size() ? all[i + 1].at * (double) length : (double) length) - fewest;
-                all[i].at = jlimit (low, jmax (low, high), at) / (double) length;
-                setMarks (all);
-            }
+        {
+            // as in Edit: onto the lines, with Ctrl anywhere
+            auto place = placeAt (jlimit (w.getX(), w.getRight(), e.x));
+            if (const auto [origin, step] = beatLines(); step > 0 && ! e.mods.isCommandDown())
+                place = origin + std::round ((place - origin) / step) * step;
+            dragMark (mark, place);
             break;
+        }
         case Hold::start:   setPlayed (jmin (at, b - fewest), b);               break;
         case Hold::end:     setPlayed (a, jmax (at, a + fewest));               break;
         case Hold::range:
@@ -932,6 +1077,8 @@ void PadEditor::mouseDrag (const MouseEvent& e)
 void PadEditor::mouseUp (const MouseEvent& e)
 {
     const auto held = std::exchange (hold, Hold::none);
+    if (held == Hold::mark)
+        see (from, to);
     if (length == 0)
     {
         if (e.mouseWasClicked() && ! e.mods.isPopupMenu() && onLoad)
@@ -971,16 +1118,14 @@ void PadEditor::mouseDoubleClick (const MouseEvent& e)
 {
     if (length == 0 || ! waveArea().contains (e.getPosition()))
         return;
-    if (! slicing && canMark())
+    if (! slicing)
     {
         if (onListen)
             onListen (0, 0);            // the first click has begun to play it
         if (mark >= 0)
             return deleteMark (mark);
-        return pointAt (e.position) == Hold::none ? addMark (sampleAt (e.position.x)) : void();
+        return pointAt (e.position) == Hold::none ? wantMark (sampleAt (e.position.x)) : void();
     }
-    if (! slicing)
-        return part.onClick();
     if (const auto i = borderAt (e.position.x); i >= 0)
         borders.erase (borders.begin() + i);
     else if (const auto [a, b] = played(); (int) borders.size() < slices::mostPieces - 1)
@@ -999,13 +1144,13 @@ void PadEditor::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
         const auto by = -(std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * (to - from) * 0.5;
         return see (from + by, to + by);
     }
-    zoom (std::exp (-w.deltaY * 1.6), waveArea().contains (e.getPosition()) ? sampleAt (e.position.x) : (from + to) / 2);
+    zoom (std::exp (-w.deltaY * 1.6), waveArea().contains (e.getPosition()) ? placeAt (e.position.x) : (from + to) / 2);
 }
 
 void PadEditor::mouseMagnify (const MouseEvent& e, float scale)
 {
     if (length > 0 && scale > 0)
-        zoom (1 / scale, sampleAt (e.position.x));
+        zoom (1 / scale, placeAt (e.position.x));
 }
 
 //==============================================================================

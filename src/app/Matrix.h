@@ -12,6 +12,7 @@ public:
     ~Matrix() override;
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
     struct Row { juce::String id, name; int depth = 0, colour = 0; bool bus = false, midi = false; };

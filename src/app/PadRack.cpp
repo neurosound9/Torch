@@ -313,6 +313,8 @@ public:
         more.onClick = [this] { rack.load (rack.chosen, How::more); };
         addChildComponent (play);
         addChildComponent (more);
+        fold.onClick = [this] { rack.session.setPreference ("padEditor", rack.isFolded() ? "open" : "folded"); rack.resized(); rack.repaint(); };
+        addAndMakeVisible (fold);
     }
 
     void refresh()
@@ -329,6 +331,9 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
+        fold.setButtonText (rack.isFolded() ? "SHOW SOUND" : "HIDE SOUND");
+        fold.setBounds (r.removeFromRight (96).reduced (0, 1));
+        r.removeFromRight (6);
         play.setBounds (r.removeFromRight (230).reduced (0, 1));
         more.setBounds (tab ((int) layers().size()).withWidth (26).reduced (0, 1));
     }
@@ -389,6 +394,7 @@ private:
     Session& session;
     look::Choice play { { "TOGETHER", "BY STRENGTH", "IN TURN" }, "How several sounds play: all at once, a softer hit the first and a harder one the last, or each hit the next one" };
     look::Button more { "+", look::text, "One more sound on this pad" };
+    look::Button fold { "HIDE SOUND", look::text, "Hides or shows the sound of the pad, for larger pads" };
 
     std::vector<const Entity*> layers() const
     {
@@ -399,7 +405,7 @@ private:
     String padName() const                  { const auto there = pads::of (session.doc(), rack.rackId); return there.count (rack.chosen) != 0 ? there.at (rack.chosen)->str ("name") : String(); }
     Rectangle<int> tab (int i) const
     {
-        const int many = jmax (1, (int) layers().size()), each = jlimit (64, 190, (getWidth() - 230 - 40) / many);
+        const int many = jmax (1, (int) layers().size()), each = jlimit (64, 190, (getWidth() - 230 - 102 - 40) / many);
         return { i * (each + 3), 1, each, getHeight() - 2 };
     }
     Rectangle<int> mute (int i) const       { return tab (i).removeFromRight (42).withWidth (16).withSizeKeepingCentre (16, 14); }
@@ -617,7 +623,8 @@ void PadRack::timerCallback()
         detail->refreshKnobs();
 }
 
-int PadRack::topHeight() const      { return jmax (lowestTop, getHeight() - margin * 4 - layersHeight - jmax (lowestEditor, roundToInt (getHeight() * 0.3))); }
+bool PadRack::isFolded() const       { return session.preference ("padEditor") == "folded"; }
+int PadRack::topHeight() const      { return isFolded() ? jmax (lowestTop, getHeight() - margin * 3 - layersHeight) : jmax (lowestTop, getHeight() - margin * 4 - layersHeight - jmax (lowestEditor, roundToInt (getHeight() * 0.3))); }
 int PadRack::padWidth() const       { return jmax (60, (getWidth() - gridLeft - margin * 2 - detailWidth - 3 * gap) / 4); }
 int PadRack::padHeight() const      { return (topHeight() - 46 - 3 * gap) / 4; }
 Rectangle<int> PadRack::overviewArea() const        { return { margin * 2 + browserWidth, margin + 24, overviewWidth, 4 * padHeight() + 3 * gap }; }
@@ -647,8 +654,12 @@ void PadRack::resized()
     browser.setBounds (margin, margin, browserWidth, topHeight());
     auto below = getLocalBounds().reduced (margin).withTrimmedTop (topHeight() + margin);
     if (layers != nullptr)
+    {
         layers->setBounds (below.removeFromTop (layersHeight));
-    editor.setBounds (below.withTrimmedTop (4));
+        layers->resized();          // the button says what it does next
+    }
+    editor.setVisible (! isFolded());
+    editor.setBounds (isFolded() ? Rectangle<int>() : below.withTrimmedTop (4));
     if (detail != nullptr)
         detail->setBounds (detailArea());
     if (empty != nullptr)
@@ -1011,9 +1022,19 @@ void PadRack::showMenu (int note)
     if (editor.canSlice() && id.isNotEmpty() && pads::layersOf (session.doc(), id).size() == 1)
     {
         PopupMenu cut;
-        cut.addItem ("By its attacks", [this] { editor.slice (PadEditor::byAttacks); });
-        cut.addItem ("By beats", [this] { editor.slice (PadEditor::byBeats); });
-        cut.addItem ("Into equal parts", [this] { editor.slice (PadEditor::equally); });
+        const auto slice = [this] (PadEditor::Way way)
+        {
+            if (isFolded())
+            {
+                session.setPreference ("padEditor", "open");
+                resized();
+                repaint();
+            }
+            editor.slice (way);
+        };
+        cut.addItem ("By its attacks", [slice] { slice (PadEditor::byAttacks); });
+        cut.addItem ("By beats", [slice] { slice (PadEditor::byBeats); });
+        cut.addItem ("Into equal parts", [slice] { slice (PadEditor::equally); });
         m.addSubMenu ("Slice onto the pads", cut);
     }
     if (id.isNotEmpty())

@@ -492,6 +492,13 @@ void Matrix::chooseChannel (int row, int column)
     m.showMenuAsync (PopupMenu::Options().withMousePosition());
 }
 
+/** Also over the names and the headings. */
+void Matrix::mouseWheelMove (const MouseEvent& e, const MouseWheelDetails& w)
+{
+    if (isOsc() || ! view.useMouseWheelMoveIfNeeded (e, w))
+        Component::mouseWheelMove (e, w);
+}
+
 void Matrix::hover (Point<int> cell)
 {
     if (cell == over)

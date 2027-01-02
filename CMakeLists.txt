@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # has to be known before project()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 
-project(Torch VERSION 0.36.5 LANGUAGES C CXX)
+project(Torch VERSION 0.36.6 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -205,7 +205,7 @@ add_library(nd_shared STATIC ${ND_CORE_SOURCES}
     src/engine/EngineBridge.cpp src/engine/Metronome.cpp src/engine/MidiOuts.cpp src/engine/ClockOut.cpp src/engine/Sampler.cpp src/engine/ShowFeed.cpp src/net/OscLink.cpp src/net/ShowNet.cpp
     src/engine/PluginLibrary.cpp
     src/engine/TrackFreezer.cpp
-    src/engine/Ara.cpp src/engine/ClipEq.cpp src/engine/Aiff.cpp src/engine/Lossless.cpp src/engine/Consolidate.cpp src/engine/Warper.cpp src/engine/Finish.cpp src/engine/RenderJob.cpp src/engine/CarryOver.cpp src/engine/AheadDevice.cpp
+    src/engine/Ara.cpp src/engine/ClipEq.cpp src/engine/Aiff.cpp src/engine/Lossless.cpp src/engine/Consolidate.cpp src/engine/Warper.cpp src/engine/Finish.cpp src/engine/Spectrum.cpp src/engine/RenderJob.cpp src/engine/CarryOver.cpp src/engine/AheadDevice.cpp
     src/engine/PluginState.cpp
     src/aaf/AafExport.cpp
     src/aaf/CompoundFile.cpp

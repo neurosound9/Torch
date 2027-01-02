@@ -75,6 +75,8 @@ struct Desk
     struct Render { juce::Range<double> beats; String format; bool plugins = true; std::vector<String> tracks; };
     /** Into the folder for renders: the mix, or a file for each of the tracks. It goes on after this. Says what went wrong, or nothing. */
     virtual String render (const Render&)                   { return "it can't be rendered here"; }
+    /** How loud these are, and with "spectrum" where their energy lies. It takes as long as a render and leaves no file behind. Says what went wrong, or nothing. */
+    virtual String measure (const Render&, bool /*spectrum*/)   { return "it can't be measured here"; }
     virtual void chat (const String&)                       {}
     /** Something that a tool has begun still goes on, such as loading sounds. */
     virtual bool isBusy() const                             { return false; }

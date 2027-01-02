@@ -70,7 +70,7 @@ public:
                 look::drawPanel (g, i.button.toFloat(), look::control);
                 g.setColour (look::lit);
                 g.setFont (look::font (11));
-                g.drawText (i.line.help == Said::Help::startServer ? "START LM STUDIO" : i.line.help == Said::Help::moreRoom ? "GIVE THE MODEL MORE ROOM" : i.line.help == Said::Help::openClaudeCode ? "OPEN CLAUDE CODE" : "DOWNLOAD, " + String (ai::Speech::megabytes) + " MB",
+                g.drawText (i.line.help == Said::Help::startServer ? "START LM STUDIO" : i.line.help == Said::Help::moreRoom ? "GIVE THE MODEL MORE ROOM" : "DOWNLOAD, " + String (ai::Speech::megabytes) + " MB",
                             i.button, Justification::centred);
             }
         }
@@ -335,7 +335,7 @@ void AiPanel::openMenu()
     m.addSeparator();
     using Settings = ai::Assistant::Settings;
     PopupMenu where;
-    for (auto& [name, address] : std::initializer_list<std::pair<const char*, const char*>> { { "LM Studio on this computer", ai::Assistant::usualAddress }, { "Claude Code on this computer (your own subscription)", ai::Assistant::claudeCode }, { "ChatGPT (OpenAI)...", "https://api.openai.com" },
+    for (auto& [name, address] : std::initializer_list<std::pair<const char*, const char*>> { { "LM Studio on this computer", ai::Assistant::usualAddress }, { "ChatGPT (OpenAI)...", "https://api.openai.com" },
                                                                                                { "Claude (Anthropic)...", "https://api.anthropic.com" } })
         where.addItem (name, true, now.address == address, [safe = SafePointer<AiPanel> (this), a = String (address), now]
         {
@@ -356,8 +356,20 @@ void AiPanel::openMenu()
         });
     where.addItem ("Address and key...", [safe = SafePointer<AiPanel> (this), now, coder] { if (safe != nullptr) safe->askForAddress (coder ? String (ai::Assistant::usualAddress) : now.address); });
     m.addSubMenu ("Where it runs", where);
-    if (coder)
-        m.addItem ("Open Claude Code to sign in", [this] { session.assistant().help (ai::Assistant::Line::Help::openClaudeCode); });
+    PopupMenu own;
+    own.addItem ("With your own subscription (Claude Code)", true, coder, [this, now, coder]
+    {
+        if (coder)
+            return;
+        auto s = now;
+        s.address = ai::Assistant::claudeCode;
+        s.key.clear();
+        s.model.clear();
+        session.setAssistant (s);
+        session.assistant().lookAtClaudeCode();
+    });
+    own.addItem ("Sign in...", coder, false, [this] { session.assistant().help (ai::Assistant::Line::Help::openClaudeCode); });
+    m.addSubMenu ("Use Claude on your computer", own, true, nullptr, coder);
 
     const auto choose = [this, now] (Settings::Level l) { return [this, now, l] { auto s = now; s.level = l; session.setAssistant (s); }; };
     PopupMenu levels;

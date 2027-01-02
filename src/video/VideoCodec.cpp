@@ -1,5 +1,6 @@
 #include "VideoCodec.h"
 #include <codec_api.h>
+#include <thread>
 
 namespace nd
 {
@@ -21,6 +22,9 @@ static juce::Point<int> fitted (int w, int h, int maxW, int maxH)
     const auto even = [factor] (int n) { return juce::jmax (16, (int) (n * factor / 2 + 0.01) * 2); };
     return { even (w), even (h) };
 }
+
+/** The sound needs the other cores. */
+static int threadsForVideo()            { return juce::jlimit (1, 3, juce::SystemStats::getNumCpus() / 2); }
 
 /** Where the pixels that become one begin. One more than there are. */
 static std::vector<int> cuts (int from, int to)
@@ -45,11 +49,13 @@ Yuv Yuv::from (const juce::Image& image, int maxWidth, int maxHeight)
     const auto step = data.pixelStride;
     const auto across = cuts (data.width, w), down = cuts (data.height, h);
 
+    const auto some = [&] (int begin, int end)
+    {
     // the colours of a row, and of the one above it
     std::vector<int> rows[2];
     for (auto& r : rows)
         r.resize ((size_t) w * 3);
-    for (int py = 0; py < h; ++py)
+    for (int py = begin; py < end; ++py)
     {
         auto& row = rows[py & 1];
         const int top = down[(size_t) py], bottom = juce::jmax (top + 1, down[(size_t) py + 1]);
@@ -93,6 +99,15 @@ Yuv Yuv::from (const juce::Image& image, int maxWidth, int maxHeight)
             out.v[at + (size_t) cx] = (uint8) (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
         }
     }
+    };
+    // large ones in parts at the same time
+    const int parts = h < 700 ? 1 : threadsForVideo();
+    std::vector<std::thread> others;
+    for (int i = 1; i < parts; ++i)
+        others.emplace_back (some, h / 2 * i / parts * 2, h / 2 * (i + 1) / parts * 2);
+    some (0, h / 2 / parts * 2);
+    for (auto& t : others)
+        t.join();
     return out;
 }
 
@@ -155,16 +170,18 @@ VideoEncoder::VideoEncoder (int w, int h, bool isScreen, double fps, int rate) :
     encoder->SetOption (ENCODER_OPTION_TRACE_LEVEL, &quiet);
     SEncParamExt p;
     encoder->GetDefaultParams (&p);
-    p.iUsageType = isScreen ? SCREEN_CONTENT_REAL_TIME : CAMERA_VIDEO_REAL_TIME;
+    juce::ignoreUnused (isScreen);          // the way for screens takes much longer when something moves, and then ten times the bits
+    p.iUsageType = CAMERA_VIDEO_REAL_TIME;
     p.iPicWidth = w;
     p.iPicHeight = h;
     p.iTargetBitrate = rate;
     p.iMaxBitrate = UNSPECIFIED_BIT_RATE;
     p.fMaxFrameRate = (float) fps;
     p.iRCMode = RC_BITRATE_MODE;
-    p.bEnableFrameSkip = true;
+    p.bEnableFrameSkip = false;             // it would leave out many in a row. The sender waits instead, see VideoLink.cpp
     p.uiIntraPeriod = 0;                    // only when somebody needs one
-    p.iMultipleThreadIdc = 1;               // the sound needs the other cores
+    const int parts = h < 700 ? 1 : threadsForVideo();
+    p.iMultipleThreadIdc = (unsigned short) parts;
     p.iSpatialLayerNum = p.iTemporalLayerNum = 1;
     p.iComplexityMode = LOW_COMPLEXITY;
     auto& layer = p.sSpatialLayers[0];
@@ -174,7 +191,8 @@ VideoEncoder::VideoEncoder (int w, int h, bool isScreen, double fps, int rate) :
     layer.iSpatialBitrate = rate;
     layer.iMaxSpatialBitrate = UNSPECIFIED_BIT_RATE;
     layer.uiProfileIdc = PRO_BASELINE;
-    layer.sSliceArgument.uiSliceMode = SM_SINGLE_SLICE;
+    layer.sSliceArgument.uiSliceMode = parts > 1 ? SM_FIXEDSLCNUM_SLICE : SM_SINGLE_SLICE;
+    layer.sSliceArgument.uiSliceNum = (unsigned) parts;
     if (encoder->InitializeExt (&p) != 0)
     {
         WelsDestroySVCEncoder (encoder);

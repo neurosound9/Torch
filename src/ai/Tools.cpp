@@ -644,7 +644,9 @@ String knobList (const Desk& desk, const String& insert)
             s.add ("...");
             break;
         }
-        s.add (k.name + "=" + k.text);
+        // how far it goes, so that nobody has to try
+        const auto least = desk.textOf (insert, k.key, 0), most = desk.textOf (insert, k.key, 1);
+        s.add (k.name + "=" + k.text + (least != most && least.isNotEmpty() && most.isNotEmpty() ? " (" + least + " to " + most + ")" : String()));
     }
     return s.isEmpty() ? String ("no knobs can be seen, it may not be installed here") : s.joinIntoString (", ");
 }
@@ -847,6 +849,30 @@ String automate (Desk& desk, const Arguments& a)
         refuse ("points look like \"5=-3, 9=-60\": bar=value");
     std::stable_sort (line.begin(), line.end(), [] (auto& x, auto& y) { return x.beat < y.beat; });
 
+    const auto given = (int) line.size();
+    if (const auto shape = plain (a.text ("shape")); shape.isNotEmpty() && shape != "straight")
+    {
+        const bool start = shape.contains ("start"), end = shape.contains ("end");
+        if (! start && ! end && ! shape.contains ("smooth"))
+            refuse ("shape is straight, smooth, slow_start or slow_end");
+        // lines are made of straight pieces, so a curve is many short ones
+        automation::Line curve;
+        for (size_t i = 0; i < line.size(); ++i)
+        {
+            curve.push_back (line[i]);
+            if (i + 1 == line.size() || line[i + 1].value == line[i].value)
+                continue;
+            const auto beats = line[i + 1].beat - line[i].beat;
+            const int pieces = beats < 0.05 ? 1 : juce::jlimit (6, 24, (int) (beats * 4));
+            for (int k = 1; k < pieces; ++k)
+            {
+                const auto t = (double) k / pieces, v = start && ! end ? t * t : end && ! start ? 1 - (1 - t) * (1 - t) : t * t * (3 - 2 * t);
+                curve.push_back ({ line[i].beat + beats * t, line[i].value + (line[i + 1].value - line[i].value) * v });
+            }
+        }
+        line = std::move (curve);
+    }
+
     Changes c;
     auto scratch = d;
     if (a.flag ("clear").value_or (false))
@@ -859,7 +885,7 @@ String automate (Desk& desk, const Arguments& a)
     else
         add (c, automation::write (scratch, target, line, automation::restingValue (d, target).value_or (line.front().value)));
     change (desk, c);
-    return "OK, " + String ((int) line.size()) + " points for the " + what + " of " + quoted (d, track) + " from bar " + barText (d, line.front().beat) + " to " + barText (d, line.back().beat);
+    return "OK, " + String (given) + " points for the " + what + " of " + quoted (d, track) + " from bar " + barText (d, line.front().beat) + " to " + barText (d, line.back().beat);
 }
 
 String editClips (Desk& desk, const Arguments& a)
@@ -1584,6 +1610,42 @@ String render (Desk& desk, const Arguments& a)
     return "OK, " + r.format.toUpperCase() + (r.plugins ? "" : " without plugins") + " in the folder Renders of the project";
 }
 
+/** Only when it is asked for: it plays everything once, as fast as the computer can. */
+String measure (Desk& desk, const Arguments& a)
+{
+    const auto& d = desk.doc();
+    Desk::Render r;
+    String what = "the mix";
+    if (a.has ("tracks") && plain (a.text ("tracks")) != "mix")
+    {
+        r.tracks = tracksFor (desk, a.raw ("tracks"));
+        what = list (d, r.tracks);
+    }
+    if (const auto from = a.number ("from_bar"))
+    {
+        const auto to = a.number ("to_bar");
+        if (! to || *to <= *from)
+            refuse ("to_bar has to be after from_bar");
+        r.beats = { beatOf (d, *from), beatOf (d, *to) };
+    }
+    else if (const auto chosen = desk.now().clips; a.flag ("selection").value_or (false))
+    {
+        // the bars of the selected clips
+        bool any = false;
+        for (auto& id : chosen)
+            if (auto* c = d.find (id))
+            {
+                const juce::Range<double> span (c->num ("start"), edits::secondsToBeats (d, edits::spanOf (d, *c).end));
+                r.beats = std::exchange (any, true) ? r.beats.getUnionWith (span) : span;
+            }
+        if (! any)
+            refuse ("no clip is selected. Give from_bar and to_bar");
+    }
+    if (const auto problem = desk.measure (r, a.flag ("spectrum").value_or (false)); problem.isNotEmpty())
+        refuse (problem);
+    return "OK, measured " + what + (r.beats.isEmpty() ? String (", all of the song") : ", bars " + barText (d, r.beats.getStart()) + " to " + barText (d, r.beats.getEnd()));
+}
+
 String find (Desk& desk, const Arguments& a)
 {
     auto all = guide();
@@ -1749,7 +1811,8 @@ const std::vector<Tool>& all()
         { "automate", "Draws automation of volume, pan or a knob of a plugin: fades and moves over time.",
           { track, { "what", "string", "volume, pan, or the name of a knob", true }, { "plugin", "string", "only for a knob: its plugin" },
             { "points", "string", "bar=value with commas, such as \"17=0, 21=-60\". dB for volume, -100 to 100 for pan, the unit of the knob for a knob" },
-            { "clear", "boolean", "remove the old automation first" } }, automate },
+            { "clear", "boolean", "remove the old automation first" },
+            { "shape", "string", "", false, { "straight", "smooth", "slow_start", "slow_end" } } }, automate },
         { "edit_clips", "Works on clips. Bars from from_bar up to to_bar, or whole clips, or the selected clips if nothing is given.",
           { { "action", "string", "", true, { "select", "split", "delete", "move", "copy", "mute", "unmute", "gain", "fade_in", "fade_out", "pitch", "name", "transpose", "velocity", "quantise" } },
             { "track", "string", "name or number of the track, or \"all\"" }, { "clip", "string", "number of the clip on its track, or \"all\"" }, { "from_bar", "number", "" }, { "to_bar", "number", "" },
@@ -1779,6 +1842,9 @@ const std::vector<Tool>& all()
           { { "file", "string", "whole path", true }, { "bar", "number", "" }, { "track", "string", "an audio track; without it a new one" }, { "bpm", "number", "of a loop, to follow the song" } }, addAudio },
         { "render", "Renders the song or some bars of it into an audio file, and tells how loud it is.",
           { { "from_bar", "number", "" }, { "to_bar", "number", "" }, { "format", "string", "", false, { "wav", "flac", "mp3" } }, { "plugins", "boolean", "false: without effects" }, { "tracks", "string", "names or all: a file for each instead of the mix" } }, render },
+        { "measure", "Measures loudness, peak and spectrum. Slow: only if the person asks about levels or sound.",
+          { { "tracks", "string", "without it the mix" }, { "from_bar", "number", "" }, { "to_bar", "number", "" },
+            { "selection", "boolean", "the selected clips" }, { "spectrum", "boolean", "" } }, measure },
         { "chat", "Writes a message to the other people in the session.", { { "text", "string", "", true } },
           [] (Desk& d, const Arguments& a) { if (! a.has ("text")) refuse ("say the text"); d.chat (a.text ("text")); return String ("OK, sent to the chat"); } },
         { "find", "Tells where something is in the program: buttons, windows, menus, keys. For questions such as \"where is ...?\".",
@@ -1965,7 +2031,7 @@ String instructions (const Desk& desk, bool strong, bool othersAreSwitchedOff)
                "- Do only what was asked. If it is a question, answer it. You may name one thing worth doing next, in one sentence.\n"
                + String::fromUTF8 (emptyTrack) +
                "- You see the whole conversation of this project, also from earlier days: refer to it, and keep to what the person decided or prefers. The song may have been changed by others since; how it is now is described with the request.\n"
-               "- You cannot hear anything. Say so if somebody wants a judgement by ear, and go by levels, settings and names.\n"
+               "- You cannot hear anything, but you can measure. Use measure only if the person asks about loudness, levels, balance or frequencies: it takes a while. Say so if somebody wants a judgement by ear.\n"
                "- Write music when asked: write_midi, in the tempo, meter and key of the song.\n"
                "- For where something is in the program use find, and answer with its place. To open it use menu, or change_plugin with open.\n"
                + String (othersAreSwitchedOff ? "- You cannot look into other projects. If the person wants that, tell them to switch on \"Other projects and their chats\" under MODEL.\n"

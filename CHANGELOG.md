@@ -1,6 +1,29 @@
 # What is new
 
-[Русский](#что-нового-в-0365)
+[Русский](#что-нового-в-0366)
+
+## 0.36.6
+
+### Rack
+- **Warp markers as in Edit.** Drag a marker in the sound editor, and the sound is stretched on both sides of it, onto the beats of the project. The tempo at each marker is worked out by itself.
+- **Markers always go in.** A double-click sets one and switches **WARP** on. If TORCH finds no tempo in the sound, it takes that of the project.
+- **HIDE SOUND** hides the sound editor and gives its place to the pads.
+
+### Video
+- A screen is shared with 24 pictures in a second instead of 10, in 1080p or 720p.
+- **Right-click your own picture** for resolution and pictures in a second. The chosen quality counts for everyone who watches.
+
+### Assistant
+- It can measure when asked: loudness, true peak and spectrum of the mix, of tracks or of the selected clips.
+- It sees how far each knob goes, and draws smooth automation curves.
+- The sign-in for Claude Code is now in **MODEL > Use Claude on your computer**.
+
+### Fixed
+- In Routing the mouse wheel scrolls over the whole window.
+- Contains the fix of 0.36.5: TORCH could freeze when the tempo changed, above all with **EXT > MIDI** on.
+
+### Compatibility
+- Works in one session with 0.36.4 and 0.36.5. Projects from 0.30 and newer open.
 
 ## 0.36.5
 
@@ -90,6 +113,29 @@
 
 ### Compatibility
 - One session can have 0.35 and 0.36. Projects from 0.30 and newer open.
+
+## Что нового в 0.36.6
+
+### Rack
+- **Варп-маркеры как в Edit.** Тяните маркер в редакторе звука, и звук по обе стороны растягивается под доли проекта. Темп у каждого маркера считается сам.
+- **Маркер ставится всегда.** Двойной щелчок ставит его и сам включает **WARP**. Если TORCH не нашёл темп звука, берётся темп проекта.
+- **HIDE SOUND** прячет редактор звука и отдаёт его место пэдам.
+
+### Видео
+- Экран передаётся с 24 кадрами в секунду вместо 10, в 1080p или 720p.
+- **Правая кнопка на своей картинке:** разрешение и число кадров в секунду. Выбор действует для всех, кто смотрит.
+
+### Ассистент
+- По просьбе измеряет громкость, истинный пик и спектр микса, дорожек или выделенных клипов.
+- Видит, в каких пределах ходит каждая ручка, и рисует плавные кривые автоматизации.
+- Вход в Claude Code теперь в меню **MODEL > Use Claude on your computer**.
+
+### Исправлено
+- В Routing колесо мыши листает во всём окне.
+- Есть и исправление из 0.36.5: TORCH могла зависнуть при смене темпа, чаще всего при включённом **EXT > MIDI**.
+
+### Совместимость
+- Работает в одной сессии с 0.36.4 и 0.36.5. Проекты 0.30 и новее открываются.
 
 ## Что нового в 0.36.5
 

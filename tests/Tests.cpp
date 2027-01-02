@@ -1651,6 +1651,16 @@ static void testVideo()
     juce::Image image;
     auto picture = VideoSource::testPicture (1280, 720, false);
     CHECK (picture->grab (image) && image.getWidth() == 1280);
+    {
+        // what is sent: as chosen if the line and the computer allow it, and less if not
+        const auto is = [] (const VideoStep& s, int h, double fps) { return s.height == h && s.fps == fps; };
+        CHECK (is (videoStepFor (true, {}, 2500000, 0, {}), 720, 24) && is (videoStepFor (true, {}, 4000000, 0, {}), 1080, 24) && is (videoStepFor (true, {}, 4000000, 30, {}), 720, 24));
+        CHECK (videoStepFor (true, {}, 200000, 0, {}).fps == 3 && is (videoStepFor (true, { 1080, 30 }, 6000000, 0, {}), 1080, 30) && is (videoStepFor (true, { 1080, 24 }, 2000000, 0, {}), 1080, 15));
+        CHECK (is (videoStepFor (true, { 0, 10 }, 2000000, 0, {}), 1080, 10) && is (videoStepFor (false, {}, 700000, 0, {}), 540, 20) && is (videoStepFor (false, {}, 300000, 0, {}), 360, 20));
+        // not to and fro
+        const auto small = videoStepFor (true, {}, 2500000, 0, {});
+        CHECK (is (videoStepFor (true, {}, 3200000, 0, small), 720, 24) && is (videoStepFor (true, {}, 3200000, 0, { 1920, 1080, 24 }), 1080, 24));
+    }
     const auto yuv = Yuv::from (image, 1280, 720);
     CHECK (yuv.width == 1280 && yuv.height == 720 && difference (yuv.toImage (1280, 720), image.convertedToFormat (juce::Image::RGB)) < 3);
     const auto small = Yuv::from (image, 640, 640);
@@ -1719,7 +1729,17 @@ static void testVideo()
     CHECK (pumpUntil (all, [&] { return b1->getCount() > 10 && b2->getCount() > 5; }, 15000));
     CHECK (camera->getWatching() == 1 && b1->getImage().getWidth() == 640 && b1->getImage().getHeight() == 360);
     b2->setWanted (4000, 4000);
-    CHECK (pumpUntil (all, [&] { return b2->getImage().getWidth() == 1920; }));
+    screen->setQuality ({ 1080, 10 });
+    CHECK (pumpUntil (all, [&] { return b2->getImage().getWidth() == 1920; }, 10000));
+    CHECK ((screen->getStep() == VideoStep { 1920, 1080, 10 }));
+    screen->setQuality ({ 720, 24 });
+    CHECK (pumpUntil (all, [&] { return b2->getImage().getWidth() == 1280; }, 10000));
+    {
+        const auto count = b2->getCount();
+        pumpUntil (all, [] { return false; }, 3000);
+        std::cout << "video: 720p, " << (b2->getCount() - count) / 3 << " pictures in a second" << std::endl;
+        CHECK (b2->getCount() - count > 30);
+    }
     // whoever comes later sees it soon
     auto c1 = std::make_unique<VideoWatcher> (s.address(), "Clara", c->myId(), a->myId(), 1);
     CHECK (pumpUntil (all, [&] { return c1->getCount() > 3; }, 6000));
@@ -8551,6 +8571,7 @@ struct DeskOnPaper : ai::Desk
         did.add ("quantise " + String (c.size()) + " " + String (grid));
         return {};
     }
+    String measure (const Render& r, bool spectrum) override   { did.add ("measure " + String (r.beats.getStart()) + "-" + String (r.beats.getEnd()) + " " + String (r.tracks.size()) + (spectrum ? " spectrum" : "")); return {}; }
     String render (const Render& r) override            { did.add ("render " + r.format + (r.plugins ? " with " : " without ") + String (r.beats.getStart()) + "-" + String (r.beats.getEnd()) + (r.tracks.empty() ? String() : " " + String (r.tracks.size()) + " tracks")); return {}; }
     void chat (const String& s) override                { did.add ("chat " + s); }
     bool loading = false;
@@ -9196,6 +9217,12 @@ void testAssistant()
     CHECK (isNear (automation::valueAt (automation::lineOf (d, volume), 64, 0), automation::faderOf (0), 1.0e-3) && isNear (automation::valueAt (automation::lineOf (d, volume), 80, 1), 0, 1.0e-3));
     CHECK (no (p.run ("change_track", R"({"track":"Guitar 1","volume_db":-3})")));
     CHECK (ok (p.run ("automate", R"({"track":"Guitar 1","what":"pan","points":[[1,-100],{"bar":5,"value":100}]})")) && automation::pointsOf (d, { volume.parent, "pan" }).size() >= 2);
+    CHECK (ok (p.run ("automate", R"({"track":"Guitar 1","what":"pan","points":"1=-100, 5=100","clear":true,"shape":"slow_start"})")));
+    {
+        const auto line = automation::lineOf (d, { volume.parent, "pan" });
+        CHECK (line.size() > 6 && automation::valueAt (line, 8, 0) < 0.3 && automation::valueAt (line, 15.99, 0) > 0.97);
+    }
+    CHECK (no (p.run ("automate", R"({"track":"Guitar 1","what":"pan","points":"1=-100, 5=100","shape":"zigzag"})")));
     CHECK (ok (p.run ("automate", R"({"track":"Guitar 1","what":"volume","clear":true})")) && automation::pointsOf (d, volume).empty() && no (p.run ("automate", R"({"track":"Guitar 1","what":"volume","points":"soon"})")));
     CHECK (ok (p.run ("marker", R"({"action":"add","name":"Chorus","bar":9})")) && no (p.run ("marker", R"({"action":"delete","name":"Verse"})")) && ok (p.run ("marker", R"({"action":"delete","name":"chorus"})")));
     CHECK (ok (p.run ("menu", R"({"command":"zoom to fit"})")) && p.chosen[0] == "Zoom to fit" && no (p.run ("menu", R"({"command":"format disk"})")));
@@ -9206,8 +9233,8 @@ void testAssistant()
     CHECK (description.contains ("\"Lead Vox\" audio, -3.0 dB, pan -50, muted") && description.contains ("plugins: COMP (off)") && description.contains ("[SELECTED]") && description.contains ("in \"Guitars\""));
     const auto size = juce::JSON::toString (ai::tools (p), true).length() + ai::instructions (p).length();
     std::cout << "tools and instructions: " << size << " characters" << std::endl;
-    CHECK (size < 16000);
-    CHECK (ai::tools (p).size() == 27);
+    CHECK (size < 16500);
+    CHECK (ai::tools (p).size() == 28);
 
     {
         // a plugin that is not there is not taken for another one that has the letters somewhere
@@ -9263,6 +9290,8 @@ void testAssistant()
         CHECK (ok (audio (R"(,"bar":3,"track":"Loop","bpm":82)")) && last() == "audio loop.wav on it 8 82");
         CHECK (no (audio (R"(,"track":"Keys")")) && no (audio (R"(,"bpm":3)")) && no (o.run ("add_audio", R"({"file":"loop.wav"})")) && no (o.run ("add_audio", R"({"file":"//server/loop.wav"})")));
         CHECK (ok (o.run ("render", R"({"tracks":"Keys, Loop"})")) && last().endsWith (" 2 tracks") && ok (o.run ("render", "{}")) && ! last().endsWith ("tracks") && no (o.run ("render", R"({"tracks":"Tuba"})")));
+        CHECK (ok (o.run ("measure", "{}")) && last() == "measure 0-0 0" && ok (o.run ("measure", R"({"tracks":"Keys, Loop","from_bar":2,"to_bar":4,"spectrum":true})")) && last() == "measure 4-12 2 spectrum");
+        CHECK (no (o.run ("measure", R"({"from_bar":4,"to_bar":2})")) && no (o.run ("measure", R"({"tracks":"Tuba"})")));
         o.after = { {}, "It is there" };
         CHECK (ai::answerAfter (o, "OK, done") == "OK, done\nIt is there" && ai::answerAfter (o, "OK, done") == "OK, done");
     }

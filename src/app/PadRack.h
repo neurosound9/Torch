@@ -62,6 +62,7 @@ private:
     int padWidth() const;
     int padHeight() const;
     int topHeight() const;
+    bool isFolded() const;                  ///< the sound of the pad is hidden, and the pads have its place
     juce::Rectangle<int> overviewArea() const;
     juce::Rectangle<int> padArea (int note) const;
     juce::Rectangle<int> muteArea (int note) const;

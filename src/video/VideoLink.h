@@ -13,6 +13,23 @@ namespace nd
 constexpr int videosEach = 2;
 constexpr size_t videoHead = 5;
 
+/** What the sender chose, 0: as the line and the computer allow. Whoever watches sees the same. Less is sent all the same if there is no room for it. */
+struct VideoQuality
+{
+    int height = 0, fps = 0;
+    bool operator== (const VideoQuality&) const = default;
+};
+/** What is sent at a rate. "cost": ms of work for a million pixels, 0: not known yet. "now": what is sent so far, so that it does not go to and fro. */
+struct VideoStep
+{
+    int width = 0, height = 0;
+    double fps = 0;
+    bool operator== (const VideoStep&) const = default;
+    /** Bits in a second that it takes to look well. */
+    double needs() const            { return 0.06 * width * height * fps; }
+};
+VideoStep videoStepFor (bool isScreen, const VideoQuality&, int rate, double cost, const VideoStep& now);
+
 /** What I show. It is taken even while nobody watches, so that I see myself. */
 class VideoSender
 {
@@ -30,8 +47,12 @@ public:
     int getWatching() const         { return watching; }
     int getRate() const             { return rate; }            ///< bits in a second it aims for
     int getSent() const             { return sent; }            ///< pictures
-    /** What I look like, small. */
-    juce::Image getPreview() const;
+    /** What I look like, not larger than this. As long as it is asked for, it is as smooth as for the others. */
+    juce::Image getPreview (int width = 640, int height = 360) const;
+    void setQuality (const VideoQuality&);
+    VideoQuality getQuality() const;
+    /** What is sent now. */
+    VideoStep getStep() const;
 
 private:
     const ServerAddress address;
@@ -42,6 +63,10 @@ private:
     mutable std::mutex lock;        // guards everything down to "flight"
     std::shared_ptr<FrameSocket> socket;
     juce::Image preview;
+    VideoQuality quality;
+    VideoStep step;
+    mutable juce::Point<int> previewSize { 640, 360 };
+    mutable double previewAsked = -1.0e9;
     InFlight flight;
 
     std::atomic<bool> online { false }, stop { false }, wantsKey { false }, slowThere { false };
